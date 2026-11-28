@@ -389,16 +389,17 @@ def run_plugin(command, set_RUN_TIMEOUT, plugin):
 def _plugin_produced_no_output(data_source: str, sql_params: list, subprocess_ok: bool) -> bool:
     """True when execute_plugin() has nothing trustworthy to pass to process_plugin_events().
 
-    A script plugin that completed without crashing/timing out but legitimately found zero
-    entries this cycle must still reach process_plugin_events() - otherwise previously-tracked
-    objects never transition to "missing-in-last-scan" when everything that plugin tracks
-    disappears at once. A crashed/timed-out subprocess, or any other data_source with zero
-    rows (which already returns early on its own failures before reaching this check), keeps
-    the original skip-and-log behavior.
+    For a script plugin, subprocess_ok alone decides this - sql_params may have been
+    populated by decode_and_rename_files() re-reading a *stale* result file left over from
+    the last successful cycle (local result files are never deleted between cycles, for the
+    SYNC plugin), so a crashed/timed-out subprocess must not be overridden by old rows that
+    weren't produced this cycle. Every other data_source has no subprocess step and already
+    returns early on its own failures before reaching this check, so it keeps the original
+    zero-rows-means-skip behavior.
     """
-    if len(sql_params) > 0:
-        return False
-    return not (data_source == "script" and subprocess_ok)
+    if data_source == "script":
+        return not subprocess_ok
+    return len(sql_params) == 0
 
 
 def execute_plugin(db, all_plugins, plugin):

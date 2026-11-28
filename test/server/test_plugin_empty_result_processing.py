@@ -51,8 +51,14 @@ class TestPluginProducedNoOutput:
         still be allowed to reach process_plugin_events()."""
         assert _plugin_produced_no_output("script", [], subprocess_ok=True) is False
 
-    def test_script_with_entries_is_never_no_output(self):
-        assert _plugin_produced_no_output("script", [("row",)], subprocess_ok=False) is False
+    def test_crashed_script_subprocess_is_no_output_even_with_stale_rows_present(self):
+        """A crashed/timed-out subprocess must win over sql_params populated by
+        decode_and_rename_files() re-reading a stale result file from the last
+        successful cycle - stale rows must never be reported as this cycle's success."""
+        assert _plugin_produced_no_output("script", [("row",)], subprocess_ok=False) is True
+
+    def test_successful_script_run_with_entries_is_not_no_output(self):
+        assert _plugin_produced_no_output("script", [("row",)], subprocess_ok=True) is False
 
     def test_non_script_plugin_behavior_is_unchanged(self):
         """app-db-query/sqlite-db-query have no subprocess step and already
