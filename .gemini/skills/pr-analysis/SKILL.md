@@ -65,6 +65,7 @@ For each comment, determine:
 - **No local DB helpers** — no `DummyDB`, `make_db`, or inline DDL defined outside `test/db_test_helpers.py`.
 - No inline imports — all imports at the top of the file.
 - Tests live under a subdirectory of `test/` matching the source path, not in `test/` root.
+- **New user-facing JS/PHP strings go through `getString()`/`lang()` + `en_us.json`, not a literal** — grep the diff for a new hardcoded string passed to anything the user actually reads (`.text(...)`, `.html(...)` with plain text, an `echo`/`alert()` of a literal) that isn't `console.*`. See `ux-design-patterns`' "Every user-facing string goes through translation" section — a real PR shipped six new hardcoded error strings this way, uncaught.
 - Secret scan (`runtime-tools-secret_scanning`) before committing.
 
 ## Stacked / Base-Branch Issues

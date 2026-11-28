@@ -759,7 +759,7 @@ def execute_plugin(db, all_plugins, plugin):
         # mylog('debug',   ['[Plugins] sqlParam entries: ', sqlParams])
 
         # create objects
-        process_plugin_events(db, plugin, sqlParams)
+        process_plugin_events(db, plugin, sqlParams, local_collection_ok=subprocess_ok)
 
         # update API endpoints
         endpoints = [
@@ -784,7 +784,16 @@ def execute_plugin(db, all_plugins, plugin):
 
 # -------------------------------------------------------------------------------
 # Check if watched values changed for the given plugin
-def process_plugin_events(db, plugin, plugEventsArr):
+def process_plugin_events(db, plugin, plugEventsArr, local_collection_ok: bool = True):
+    """Reconcile plugEventsArr against existing Plugins_Objects rows for this plugin.
+
+    local_collection_ok: False means this node's own local collection failed this
+    cycle (e.g. a crashed script subprocess) - existing objects with no
+    syncHubNodeName (this node's own, not a remote SYNC node's) are left untouched
+    by the missing-in-last-scan transition below, since we have no trustworthy
+    information about them this cycle, not evidence they're actually gone. Always
+    True for data sources with no subprocess step (app-db-query, sqlite-db-query).
+    """
     sql = db.sql
 
     # Access the connection from the DB instance
@@ -868,6 +877,14 @@ def process_plugin_events(db, plugin, plugEventsArr):
 
             # Loop thru events and check if previously available objects are missing
             for tmpObj in pluginObjects:
+                # Local collection failed this cycle - a local-origin object (no
+                # syncHubNodeName) has no trustworthy information this cycle, so
+                # leave it exactly as-is rather than infer it's missing. A remote
+                # (SYNC-delivered) object is unaffected by this node's own
+                # subprocess health and still reconciles normally below.
+                if not local_collection_ok and not tmpObj.syncHubNodeName:
+                    continue
+
                 isMissing = True
 
                 for tmpObjFromEvent in pluginEvents:

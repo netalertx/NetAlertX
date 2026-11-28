@@ -30,6 +30,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from db_test_helpers import (  # noqa: E402
     make_plugin_db,
     make_plugin_dict,
+    make_plugin_event_row,
     seed_plugin_object,
     plugin_objects_rows,
 )
@@ -131,3 +132,48 @@ class TestProcessPluginEventsWithEmptyList:
 
         row = plugin_objects_rows(conn, PREFIX)[0]
         assert row[10] == "missing-in-last-scan"  # "status" column
+
+
+class TestLocalCollectionOkGatesMissingTransitionBySource:
+    """Reconciliation must not mark a previously-tracked LOCAL object missing when
+    this cycle's local collection failed - we have no trustworthy information about
+    it this cycle, not evidence it's actually gone. A remote (SYNC-delivered) object
+    reported this same cycle is unaffected by the local node's own subprocess health
+    and must still reconcile normally."""
+
+    def test_local_object_unchanged_when_local_collection_failed_but_remote_data_arrived(self, plugin_db):
+        db, conn = plugin_db
+        cur = conn.cursor()
+        seed_plugin_object(cur, PREFIX, "aa:bb:cc:dd:ee:01", status="watched-not-changed", sync_hub_node_name=None)
+        seed_plugin_object(cur, PREFIX, "aa:bb:cc:dd:ee:02", status="watched-not-changed", sync_hub_node_name="Node_1")
+        conn.commit()
+
+        # Simulates execute_plugin() calling _trusted_script_sql_params() with the
+        # local subprocess crashed - no local rows survive the filter, only a valid
+        # remote row for the already-tracked Node_1 object.
+        remote_event = make_plugin_event_row(PREFIX, "aa:bb:cc:dd:ee:02", sync_hub_node_name="Node_1")
+
+        plugin = make_plugin_dict(PREFIX)
+        process_plugin_events(db, plugin, [remote_event], local_collection_ok=False)
+
+        rows = {row[2]: row for row in plugin_objects_rows(conn, PREFIX)}  # keyed by objectPrimaryId
+        assert rows["aa:bb:cc:dd:ee:01"][10] == "watched-not-changed", (
+            "local object must be left untouched when local collection failed this cycle"
+        )
+        assert rows["aa:bb:cc:dd:ee:02"][10] == "watched-not-changed", (
+            "remote object reported this cycle must still reconcile normally"
+        )
+
+    def test_local_object_still_marked_missing_when_local_collection_succeeded(self, plugin_db):
+        """Regression guard: the gate above must not suppress the normal
+        missing-transition when local collection actually succeeded this cycle."""
+        db, conn = plugin_db
+        cur = conn.cursor()
+        seed_plugin_object(cur, PREFIX, "aa:bb:cc:dd:ee:01", status="watched-not-changed", sync_hub_node_name=None)
+        conn.commit()
+
+        plugin = make_plugin_dict(PREFIX)
+        process_plugin_events(db, plugin, [], local_collection_ok=True)
+
+        row = plugin_objects_rows(conn, PREFIX)[0]
+        assert row[10] == "missing-in-last-scan"

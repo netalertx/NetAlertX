@@ -710,8 +710,13 @@ def make_plugin_event_row(prefix: str, primary_id: str, secondary_id="sec",
                           watched1="val1", watched2="", watched3="",
                           watched4="", changed="2026-01-01 00:00:00",
                           extra="", user_data="", foreign_key="",
-                          status="not-processed", help_val1=None, help_val4=None):
-    """Build a tuple mimicking a raw plugin output row (19 columns + index)."""
+                          status="not-processed", help_val1=None, help_val4=None,
+                          sync_hub_node_name=None):
+    """Build a tuple mimicking a raw plugin output row (19 columns + index).
+
+    sync_hub_node_name: pass a node name (e.g. "Node_1") to simulate a row received
+    from another NetAlertX instance via the SYNC plugin, rather than a local one.
+    """
     return (
         0,              # index (placeholder, not used for events)
         prefix,         # plugin
@@ -727,7 +732,7 @@ def make_plugin_event_row(prefix: str, primary_id: str, secondary_id="sec",
         extra,
         user_data,
         foreign_key,
-        None,           # syncHubNodeName
+        sync_hub_node_name,
         help_val1,
         None,           # helpVal2
         None,           # helpVal3
@@ -739,15 +744,20 @@ def seed_plugin_object(cur, prefix: str, primary_id: str,
                        secondary_id="sec", watched1="val1",
                        status="watched-not-changed",
                        changed="2026-01-01 00:00:00",
-                       watched2=""):
-    """Insert a row into Plugins_Objects to simulate a pre-existing object."""
+                       watched2="", sync_hub_node_name=None):
+    """Insert a row into Plugins_Objects to simulate a pre-existing object.
+
+    sync_hub_node_name: pass a node name (e.g. "Node_1") to simulate a pre-existing
+    object that originated from another NetAlertX instance via the SYNC plugin,
+    rather than this node's own local collection.
+    """
     cur.execute(
         """INSERT INTO Plugins_Objects
            (plugin, objectPrimaryId, objectSecondaryId, dateTimeCreated,
             dateTimeChanged, watchedValue1, watchedValue2, watchedValue3,
-            watchedValue4, status, extra, userData, foreignKey)
-           VALUES (?, ?, ?, ?, ?, ?, ?, '', '', ?, '', '', '')""",
-        (prefix, primary_id, secondary_id, changed, changed, watched1, watched2, status),
+            watchedValue4, status, extra, userData, foreignKey, syncHubNodeName)
+           VALUES (?, ?, ?, ?, ?, ?, ?, '', '', ?, '', '', '', ?)""",
+        (prefix, primary_id, secondary_id, changed, changed, watched1, watched2, status, sync_hub_node_name),
     )
 
 

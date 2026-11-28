@@ -264,3 +264,37 @@ def test_collect_data_reports_failure_when_normalization_fails():
 
     assert collected_ok is False
     assert len(plugin_objects) == 1
+
+
+def test_collect_data_reports_failure_when_devices_endpoint_call_fails():
+    """get_devices() itself returning response_type="error" (e.g. an HTTP error, not a
+    malformed-data normalize_data() failure) is a sibling failure mode to
+    normalize_data() raising - both mean "we don't actually have this site's data" and
+    must be reported as a genuine collection failure, not folded into "legitimately
+    found nothing". The clients endpoint's already-collected object must still be
+    preserved."""
+    client = {"mac": "aa:bb:cc:dd:ee:03", "ip": "192.168.0.50", "name": "laptop", "deviceType": "pc", "status": 1, "lastSeen": 0}
+    plugin_objects, collected_ok = _run_collect_data({
+        "auth": {"response_type": "success"},
+        "sites": {"response_type": "success"},
+        "active_sites": {"site-1": "Default"},
+        "devices": {"response_type": "error", "response_message": "HTTP 500"},
+        "clients": {"response_type": "success", "response_result": {"result": {"data": [client]}}},
+    })
+
+    assert collected_ok is False
+    assert len(plugin_objects) == 1
+
+
+def test_collect_data_reports_failure_when_clients_endpoint_call_fails():
+    """Same as the devices-endpoint-call-failure case above, for the clients endpoint."""
+    plugin_objects, collected_ok = _run_collect_data({
+        "auth": {"response_type": "success"},
+        "sites": {"response_type": "success"},
+        "active_sites": {"site-1": "Default"},
+        "devices": {"response_type": "success", "response_result": {"result": {"data": [_CONNECTED_AP]}}},
+        "clients": {"response_type": "error", "response_message": "HTTP 500"},
+    })
+
+    assert collected_ok is False
+    assert len(plugin_objects) == 1
