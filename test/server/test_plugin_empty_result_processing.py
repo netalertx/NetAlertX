@@ -1,6 +1,8 @@
 """
 Tests for execute_plugin()'s handling of a script plugin that runs
-successfully but legitimately finds zero entries this cycle.
+successfully but legitimately finds zero entries this cycle, and for
+distinguishing this node's own (possibly stale) local rows from node-sync
+rows received from another NetAlertX instance via the SYNC plugin.
 
 Before this fix, execute_plugin() treated "zero output rows" as a single
 case, whether caused by a crashed/timed-out subprocess or by a script that
@@ -11,8 +13,12 @@ normalized to zero rows, so previously-tracked objects never transitioned to
 at once (e.g. the omada_sdn_openapi plugin's include_offline filter making
 every device at a site offline at the same time).
 
-_plugin_produced_no_output() isolates the gating decision so it's directly
-testable without mocking subprocess/file I/O.
+A follow-up fix found that a naive "discard everything on a local crash"
+gate also discarded legitimate node-sync rows that have nothing to do with
+this node's own subprocess health. _trusted_script_sql_params() isolates
+that filtering decision, and _plugin_produced_no_output() isolates the
+gating decision, so both are directly testable without mocking
+subprocess/file I/O.
 """
 
 import sys
@@ -28,7 +34,11 @@ from db_test_helpers import (  # noqa: E402
     plugin_objects_rows,
 )
 
-from plugin import process_plugin_events, _plugin_produced_no_output  # noqa: E402
+from plugin import (  # noqa: E402
+    process_plugin_events,
+    _plugin_produced_no_output,
+    _trusted_script_sql_params,
+)
 
 PREFIX = "TESTPLG"
 
@@ -40,10 +50,33 @@ def plugin_db():
     conn.close()
 
 
-class TestPluginProducedNoOutput:
-    """Pure truth-table coverage for the extracted gating helper."""
+class TestTrustedScriptSqlParams:
+    """Pure truth-table coverage for the local/node-sync filtering helper.
 
-    def test_crashed_script_subprocess_is_treated_as_no_output(self):
+    sql_params reaching _plugin_produced_no_output() is assumed pre-filtered by this
+    function, so these cases are what actually enforces "a crashed local subprocess
+    discards its own stale rows but never a remote node's legitimate ones."""
+
+    def test_crashed_subprocess_discards_local_rows(self):
+        assert _trusted_script_sql_params([("local-row",)], [], subprocess_ok=False) == []
+
+    def test_healthy_subprocess_keeps_local_rows(self):
+        assert _trusted_script_sql_params([("local-row",)], [], subprocess_ok=True) == [("local-row",)]
+
+    def test_crashed_local_subprocess_still_keeps_node_sync_rows(self):
+        """A node-sync row has nothing to do with this node's own subprocess health -
+        it must survive a local crash, not be discarded alongside stale local rows."""
+        assert _trusted_script_sql_params([], [("node-row",)], subprocess_ok=False) == [("node-row",)]
+
+    def test_crashed_local_subprocess_discards_only_local_half_of_a_mixed_result(self):
+        result = _trusted_script_sql_params([("local-row",)], [("node-row",)], subprocess_ok=False)
+        assert result == [("node-row",)]
+
+
+class TestPluginProducedNoOutput:
+    """Pure truth-table coverage for the gating helper, given already-filtered sql_params."""
+
+    def test_crashed_script_subprocess_with_nothing_left_is_no_output(self):
         assert _plugin_produced_no_output("script", [], subprocess_ok=False) is True
 
     def test_successful_script_run_with_zero_entries_is_not_no_output(self):
@@ -51,11 +84,12 @@ class TestPluginProducedNoOutput:
         still be allowed to reach process_plugin_events()."""
         assert _plugin_produced_no_output("script", [], subprocess_ok=True) is False
 
-    def test_crashed_script_subprocess_is_no_output_even_with_stale_rows_present(self):
-        """A crashed/timed-out subprocess must win over sql_params populated by
-        decode_and_rename_files() re-reading a stale result file from the last
-        successful cycle - stale rows must never be reported as this cycle's success."""
-        assert _plugin_produced_no_output("script", [("row",)], subprocess_ok=False) is True
+    def test_node_sync_rows_surviving_a_local_crash_are_not_no_output(self):
+        """Once _trusted_script_sql_params() has already dropped the stale local
+        rows, any row still present (necessarily a node-sync row) is trustworthy
+        regardless of this node's own subprocess_ok - it must reach
+        process_plugin_events(), not be discarded a second time here."""
+        assert _plugin_produced_no_output("script", [("node-row",)], subprocess_ok=False) is False
 
     def test_successful_script_run_with_entries_is_not_no_output(self):
         assert _plugin_produced_no_output("script", [("row",)], subprocess_ok=True) is False

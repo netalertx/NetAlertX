@@ -386,20 +386,34 @@ def run_plugin(command, set_RUN_TIMEOUT, plugin):
 
 
 # -------------------------------------------------------------------------------
+def _trusted_script_sql_params(local_sql_params: list, node_sql_params: list, subprocess_ok: bool) -> list:
+    """Combine a script plugin's local and node-sync rows into what this cycle can trust.
+
+    Node-sync rows (received from another NetAlertX instance via the SYNC plugin, identified
+    by ".encoded."/".decoded." in the result filename) are independent of this node's own
+    subprocess health and are always included. Local rows (from this node's own result file)
+    are only included when the subprocess completed without crashing/timing out this cycle -
+    otherwise decode_and_rename_files() may have re-read a *stale* local result file left over
+    from the last successful cycle (local result files are never deleted between cycles, for
+    the SYNC plugin to forward), and those rows weren't actually produced this run.
+    """
+    return node_sql_params + (local_sql_params if subprocess_ok else [])
+
+
 def _plugin_produced_no_output(data_source: str, sql_params: list, subprocess_ok: bool) -> bool:
     """True when execute_plugin() has nothing trustworthy to pass to process_plugin_events().
 
-    For a script plugin, subprocess_ok alone decides this - sql_params may have been
-    populated by decode_and_rename_files() re-reading a *stale* result file left over from
-    the last successful cycle (local result files are never deleted between cycles, for the
-    SYNC plugin), so a crashed/timed-out subprocess must not be overridden by old rows that
-    weren't produced this cycle. Every other data_source has no subprocess step and already
-    returns early on its own failures before reaching this check, so it keeps the original
-    zero-rows-means-skip behavior.
+    For "script", sql_params is assumed already filtered by _trusted_script_sql_params() -
+    any rows still present here are trustworthy regardless of subprocess_ok, so a non-empty
+    result always means "has output." An empty result still counts as a legitimate "found
+    nothing this cycle" success when the subprocess didn't crash/time out, so previously-
+    tracked objects can correctly transition to "missing-in-last-scan". Every other
+    data_source has no subprocess step and already returns early on its own failures before
+    reaching this check, so it keeps the original zero-rows-means-skip behavior.
     """
-    if data_source == "script":
-        return not subprocess_ok
-    return len(sql_params) == 0
+    if len(sql_params) > 0:
+        return False
+    return not (data_source == "script" and subprocess_ok)
 
 
 def execute_plugin(db, all_plugins, plugin):
@@ -497,10 +511,19 @@ def execute_plugin(db, all_plugins, plugin):
         # Decode files, rename them, and get the list of files, this will return all files starting with the prefix, even if they are not encoded
         files_to_process = decode_and_rename_files(file_dir, file_prefix)
 
+        # Node-sync rows (from another NetAlertX instance via the SYNC plugin) are kept
+        # separate from this node's own local-subprocess rows, so a crashed/timed-out
+        # local subprocess can't discard node data that has nothing to do with it -
+        # see _trusted_script_sql_params().
+        local_sql_params = []
+        node_sql_params = []
+
         for filename in files_to_process:
             full_path = os.path.join(file_dir, filename)
 
             mylog("debug", [f'[Plugins] Processing file "{full_path}"'])
+
+            is_node_file = ".encoded." in filename or ".decoded." in filename
 
             # Open the decrypted file and process its contents
             with open(full_path, "r") as f:
@@ -566,15 +589,17 @@ def execute_plugin(db, all_plugins, plugin):
                     # Each value corresponds to a column in the table in the order of the columns.
                     # must match the Plugins_Objects and Plugins_Events database tables and can be used as input for the plugin_object_class.
 
-                    # Append the final parameters to sqlParams
-                    sqlParams.append(tuple(base_params))
+                    # Append the final parameters to the local or node-sync list
+                    (node_sql_params if is_node_file else local_sql_params).append(tuple(base_params))
 
             # Delete only files received from other nodes (identified by .encoded. or .decoded. in the name).
             # Local result files (e.g. last_result.ARPSCAN.log) are overwritten each cycle and must
             # survive so the SYNC plugin can read and forward them to the hub.
-            if (".encoded." in filename or ".decoded." in filename) and os.path.exists(full_path):
+            if is_node_file and os.path.exists(full_path):
                 os.remove(full_path)
                 mylog("verbose", f"[Plugins] Processed and deleted node-sync file: {full_path}")
+
+        sqlParams = _trusted_script_sql_params(local_sql_params, node_sql_params, subprocess_ok)
 
     # app-db-query
     if plugin["data_source"] == "app-db-query":
@@ -1146,6 +1171,14 @@ def process_plugin_events(db, plugin, plugEventsArr):
             updateState(
                 "Process scan: True", None, None, None, None, True
             )  # set processScan = True in the appState
+
+    elif plugin.get("mapped_to_table") == "CurrentScan":
+        # No pluginEvents this cycle (a legitimate empty result, not skipped by
+        # IMPORT_ON above) - there are no rows to INSERT, but scan/presence
+        # processing must still run so devices this plugin tracks can transition
+        # to missing/offline instead of silently freezing at their last state.
+        mylog("debug", f"[Plugins] No new CurrentScan rows for {pluginPref} this run - requesting scan processing anyway")
+        updateState("Process scan: True", None, None, None, None, True)
 
     db.commitDB()
 

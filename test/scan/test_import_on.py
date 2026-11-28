@@ -12,6 +12,7 @@ import sys
 import os
 
 import pytest
+from unittest.mock import MagicMock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from db_test_helpers import (  # noqa: E402
@@ -160,3 +161,48 @@ class TestImportOnScopedToCurrentScanOnly:
             "IMPORT_ON only gates CurrentScan promotion - a plugin mapping to "
             "any other destination table must still be written regardless of it"
         )
+
+
+class TestEmptyResultStillRequestsScanProcessing:
+    """A legitimate empty result (no pluginEvents, not skipped by IMPORT_ON) must still
+    request scan/presence processing for a CurrentScan-mapped plugin. Without this,
+    process_plugin_events() correctly marks the plugin's own Plugins_Objects rows
+    "missing-in-last-scan", but the actual device presence/missing evaluation that
+    depends on updateState("Process scan: True", ...) never runs, since that call
+    previously lived only inside the branch that requires rows to insert."""
+
+    def test_empty_events_still_requests_scan_processing(self, plugin_db, monkeypatch):
+        db, conn = plugin_db
+        monkeypatch.setattr("plugin.get_setting_value", _settings(None))
+        update_state_mock = MagicMock()
+        monkeypatch.setattr("plugin.updateState", update_state_mock)
+
+        plugin = _mapped_plugin_dict(PREFIX)
+        process_plugin_events(db, plugin, [])
+
+        update_state_mock.assert_called_once_with("Process scan: True", None, None, None, None, True)
+
+    def test_import_on_false_still_skips_scan_processing_on_empty_result(self, plugin_db, monkeypatch):
+        """The IMPORT_ON guard must still apply to the empty-result case too."""
+        db, conn = plugin_db
+        monkeypatch.setattr("plugin.get_setting_value", _settings(False))
+        update_state_mock = MagicMock()
+        monkeypatch.setattr("plugin.updateState", update_state_mock)
+
+        plugin = _mapped_plugin_dict(PREFIX)
+        process_plugin_events(db, plugin, [])
+
+        update_state_mock.assert_not_called()
+
+    def test_non_currentscan_mapping_does_not_trigger_scan_on_empty_result(self, plugin_db, monkeypatch):
+        """Only a CurrentScan-mapped plugin's empty result should request scan processing."""
+        db, conn = plugin_db
+        monkeypatch.setattr("plugin.get_setting_value", _settings(None))
+        update_state_mock = MagicMock()
+        monkeypatch.setattr("plugin.updateState", update_state_mock)
+
+        plugin = make_plugin_dict(PREFIX)
+        plugin["mapped_to_table"] = "OtherTable"
+        process_plugin_events(db, plugin, [])
+
+        update_state_mock.assert_not_called()

@@ -19,22 +19,52 @@ import logger as logger_mod  # noqa: E402
 import pytest  # noqa: E402
 
 
+def _snapshot_logger_state() -> dict:
+    """Capture the process-wide logger globals Logger()/setup_logging() mutate -
+    currentLevel and conf.LOG_LEVEL are set together by Logger.__init__, so a
+    restore that only covers one of them still leaks the other across tests."""
+    root_logger = logging.getLogger()
+    return {
+        "handlers": list(root_logger.handlers),
+        "level": root_logger.level,
+        "current_level": logger_mod.currentLevel,
+        "conf_log_level": logger_mod.conf.LOG_LEVEL,
+    }
+
+
+def _restore_logger_state(snapshot: dict) -> None:
+    root_logger = logging.getLogger()
+    root_logger.handlers = snapshot["handlers"]
+    root_logger.setLevel(snapshot["level"])
+    logger_mod.currentLevel = snapshot["current_level"]
+    logger_mod.conf.LOG_LEVEL = snapshot["conf_log_level"]
+
+
 @pytest.fixture(autouse=True)
 def _restore_logger_global_state():
-    """logger.py's currentLevel and the stdlib root logger's handlers/level
-    are process-wide globals that Logger()/setup_logging() mutate - restore
-    them after each test so these tests can't leak state into any other
-    test file collected in the same pytest session."""
-    root_logger = logging.getLogger()
-    saved_handlers = list(root_logger.handlers)
-    saved_level = root_logger.level
-    saved_current_level = logger_mod.currentLevel
+    """Restore the snapshotted logger globals after each test so these tests
+    can't leak state into any other test file collected in the same pytest
+    session."""
+    snapshot = _snapshot_logger_state()
     try:
         yield
     finally:
-        root_logger.handlers = saved_handlers
-        root_logger.setLevel(saved_level)
-        logger_mod.currentLevel = saved_current_level
+        _restore_logger_state(snapshot)
+
+
+def test_restoring_a_snapshot_also_restores_conf_log_level():
+    """Regression guard for the fixture above: currentLevel and conf.LOG_LEVEL
+    are set together by Logger.__init__ (see server/logger.py), so a snapshot/
+    restore that only covers currentLevel still leaks conf.LOG_LEVEL to the
+    next test file collected in the same pytest session."""
+    logger_mod.conf.LOG_LEVEL = "sentinel-original-value"
+    snapshot = _snapshot_logger_state()
+
+    logger_mod.Logger("debug")
+    assert logger_mod.conf.LOG_LEVEL == "debug"
+
+    _restore_logger_state(snapshot)
+    assert logger_mod.conf.LOG_LEVEL == "sentinel-original-value"
 
 
 def test_invalid_log_level_does_not_downgrade_existing_valid_level():

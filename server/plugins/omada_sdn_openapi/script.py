@@ -23,6 +23,7 @@ __version__ = 0.4       # Fix for Omada Controller versions >= 6.2.0.0 removing 
 __version__ = 0.5       # Fix for preventing None as IP
 __version__ = 0.6       # Fix for disconnected devices being reported as online
 __version__ = 0.7       # Distinguish collection failure from a successful empty scan
+__version__ = 0.8       # Report normalize_data() failures as collection failures too
 
 import os
 import sys
@@ -587,6 +588,12 @@ class OmadaData:
 
         OmadaHelper.minimal("Starting data collection process")
 
+        # True unless a normalize_data() call reports an error (e.g. a malformed API
+        # response) - tracked across all sites/types rather than aborting immediately,
+        # so a failure on one endpoint doesn't discard objects already added from
+        # another that succeeded.
+        normalization_ok = True
+
         # Loop through sites and collect data
         for site_id, site_name in active_sites.items():
             OmadaHelper.verbose(f"Processing site: {site_name} ({site_id})")
@@ -599,6 +606,8 @@ class OmadaData:
                 devices = devices_response["response_result"].get("result").get("data", [])
                 OmadaHelper.debug(f"Retrieved {len(devices)} device(s) from site: {site_name}")
                 devices = OmadaHelper.normalize_data(devices, "device", site_name, TIMEZONE, INCLUDE_OFFLINE_DEVICES)
+                if devices.get("response_type") != "success":
+                    normalization_ok = False
                 OmadaData.create_data(plugin_objects, devices)
 
             # Collect client data
@@ -609,13 +618,15 @@ class OmadaData:
                 clients = clients_response["response_result"].get("result").get("data", [])
                 OmadaHelper.debug(f"Retrieved {len(clients)} client(s) from site: {site_name}")
                 clients = OmadaHelper.normalize_data(clients, "client", site_name, TIMEZONE)
+                if clients.get("response_type") != "success":
+                    normalization_ok = False
                 OmadaData.create_data(plugin_objects, clients)
 
             OmadaHelper.verbose(f"Site complete: {site_name} ({site_id})")
 
         # Complete collection and return plugin object
         OmadaHelper.minimal("Completed data collection process")
-        return plugin_objects, True
+        return plugin_objects, normalization_ok
 
 
 def main():

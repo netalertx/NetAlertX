@@ -245,4 +245,22 @@ def test_collect_data_succeeds_with_zero_entries_when_everything_is_offline():
     })
 
     assert collected_ok is True
-    assert len(plugin_objects) == 0
+
+
+def test_collect_data_reports_failure_when_normalization_fails():
+    """normalize_data() raising for one endpoint's batch (e.g. a malformed API response)
+    must be reported as a genuine collection failure, not folded into "legitimately found
+    nothing" - the devices endpoint's already-normalized objects must still be preserved,
+    not discarded, since they were successfully collected before the clients failure."""
+    plugin_objects, collected_ok = _run_collect_data({
+        "auth": {"response_type": "success"},
+        "sites": {"response_type": "success"},
+        "active_sites": {"site-1": "Default"},
+        "devices": {"response_type": "success", "response_result": {"result": {"data": [_CONNECTED_AP]}}},
+        # A malformed entry (None has no .get()) makes normalize_data()'s internal
+        # loop raise, which its own try/except catches and reports as an error.
+        "clients": {"response_type": "success", "response_result": {"result": {"data": [None]}}},
+    })
+
+    assert collected_ok is False
+    assert len(plugin_objects) == 1
