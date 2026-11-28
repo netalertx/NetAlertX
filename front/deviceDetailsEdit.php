@@ -384,16 +384,16 @@ function getDeviceData() {
             hideSpinner();
             hideDetailsTabSkeleton();
             } catch (error) {
-              showDeviceDetailsInitError('Device details could not be rendered. Refresh the page to retry.', error);
+              showDeviceDetailsInitError(getString('DevDetail_Init_RenderError') + ' ' + getString('Gen_RefreshToRetry'), error);
             }
           },
           error: function(xhr, status, err) {
-            showDeviceDetailsInitError(`Settings request failed (${status}). Refresh the page to retry.`, err);
+            showDeviceDetailsInitError(getString('DevDetail_Init_SettingsRequestFailed') + ` (${status}). ` + getString('Gen_RefreshToRetry'), err);
           }
         }); // $.ajax (settings)
     }, // ajax success
     error: function(xhr, status, err) {
-      showDeviceDetailsInitError(`Device request failed (${status}). Refresh the page to retry.`, err);
+      showDeviceDetailsInitError(getString('DevDetail_Init_DeviceRequestFailed') + ` (${status}). ` + getString('Gen_RefreshToRetry'), err);
     }
   }); // $.ajax
 } // getDeviceData
@@ -576,6 +576,12 @@ function initdeviceDetailsPage() {
 
 /** Initialize the editor after shared scripts load and application caches are ready. */
 window.addEventListener('load', function initializeDeviceDetailsAfterDependencies() {
+  // The three messages below are deliberately plain English literals, not getString():
+  // each one fires exactly in a scenario where app-init.js's string cache
+  // (cacheStrings(), one of the steps ensureAppCacheInitialized() awaits) has no
+  // guarantee of having completed - getString() returns undefined synchronously
+  // when isAppInitialized() is false (see cache.js), with no later correction, so
+  // using it here risks showing blank/undefined text instead of a readable message.
   if (typeof isFakeMac !== 'function') {
     showDeviceDetailsInitError('Required UI component is unavailable. Refresh the page to retry.');
     return;
