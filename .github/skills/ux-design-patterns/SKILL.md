@@ -48,17 +48,21 @@ get the new key as an empty placeholder instead of silently drifting out of sync
 
 Real case: a device-details page init-failure flow added six new user-facing error messages,
 all hardcoded English literals passed straight to a `.text()` call, none caught by PR review.
-Three were safe to translate immediately (they fire only after the app's string cache already
-finished loading). The other three fire exactly in the scenario where that string cache has no
-guarantee of being ready yet - `getString()` returns `undefined` synchronously when
-`isAppInitialized()` is false (see `front/js/cache.js`), with no later correction once the cache
-does finish, so calling it there would show blank/`undefined` text instead of a readable
-message. Those three stayed as deliberate English-literal fallbacks, with a comment explaining
-why - not an oversight, but a tradeoff to make explicitly and call out in review, not discover by
-reading the diff absent-mindedly. Before adding any new user-facing string, check whether the
-code path it lives in is guaranteed to run after `ensureAppCacheInitialized()`'s string-caching
-step has resolved; if it isn't, that's the signal to document the plain-English fallback rather
-than translate it and risk a blank message.
+Three were safe to translate immediately (they fire only after the full
+`ensureAppCacheInitialized()` promise has resolved *and* the code re-checked `isAppInitialized()`
+itself - deviceDetailsEdit.php's own init chain does both before calling `getDeviceData()`). The
+other three fire exactly in the scenario where that guarantee doesn't hold yet - `getString()`
+returns `undefined` synchronously when `isAppInitialized()` is false (see `front/js/cache.js`),
+with no later correction once the cache does finish, so calling it there would show
+blank/`undefined` text instead of a readable message. Those three stayed as deliberate
+English-literal fallbacks, with a comment explaining why - not an oversight, but a tradeoff to
+make explicitly and call out in review, not discover by reading the diff absent-mindedly. Before
+adding any new user-facing string, check whether the code path it lives in has actually awaited
+the full `ensureAppCacheInitialized()` promise *and* confirmed `isAppInitialized()` (resolving
+partway through one of its five internal cache steps - `cacheApiConfig`, `cacheDevices`,
+`cacheSettings`, `cacheStrings`, `cachePluginStrings` - is not the same guarantee, since a later
+step can still fail); if it hasn't, that's the signal to document the plain-English fallback
+rather than translate it and risk a blank message.
 
 ## Priority order for design decisions
 

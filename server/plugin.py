@@ -875,6 +875,17 @@ def process_plugin_events(db, plugin, plugEventsArr, local_collection_ok: bool =
             # (only these will be recorded in Plugins_History)
             changed_this_cycle = set()
 
+            # Objects left completely untouched below because local collection
+            # failed this cycle - excluded from every persistence list further
+            # down, not just the missing-transition. Without this, a local object
+            # still carrying status "new" from its creation cycle (not yet
+            # reconfirmed by a second successful local cycle) would be unchanged
+            # by every loop below and fall into objects_to_insert again -
+            # Plugins_Objects has no UNIQUE constraint on (plugin, objectPrimaryId,
+            # objectSecondaryId), only an autoincrement index, so that silently
+            # creates a duplicate row instead of failing loudly.
+            preserved_local_hashes = set()
+
             # Loop thru events and check if previously available objects are missing
             for tmpObj in pluginObjects:
                 # Local collection failed this cycle - a local-origin object (no
@@ -883,6 +894,7 @@ def process_plugin_events(db, plugin, plugEventsArr, local_collection_ok: bool =
                 # (SYNC-delivered) object is unaffected by this node's own
                 # subprocess health and still reconciles normally below.
                 if not local_collection_ok and not tmpObj.syncHubNodeName:
+                    preserved_local_hashes.add(tmpObj.idsHash)
                     continue
 
                 isMissing = True
@@ -937,6 +949,12 @@ def process_plugin_events(db, plugin, plugEventsArr, local_collection_ok: bool =
             statuses_to_report_on = get_setting_value(pluginPref + "_REPORT_ON")
 
             for plugObj in pluginObjects:
+                # Left untouched above because local collection failed this cycle -
+                # don't re-persist it at all, not even as a no-op update (see
+                # preserved_local_hashes).
+                if plugObj.idsHash in preserved_local_hashes:
+                    continue
+
                 #  keep old createdTime time if the plugObj already was created before
                 createdTime = (
                     plugObj.changed if plugObj.status == "new" else plugObj.created

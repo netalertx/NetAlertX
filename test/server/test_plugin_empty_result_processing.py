@@ -177,3 +177,27 @@ class TestLocalCollectionOkGatesMissingTransitionBySource:
 
         row = plugin_objects_rows(conn, PREFIX)[0]
         assert row[10] == "missing-in-last-scan"
+
+    def test_preserved_new_status_local_object_is_not_duplicated(self, plugin_db):
+        """A local object created last cycle (status="new", persisted literally as
+        "new" since it hasn't yet been reconfirmed by a second successful local
+        cycle) must not be re-inserted as a second row when preserved untouched -
+        Plugins_Objects has no UNIQUE constraint on (plugin, objectPrimaryId,
+        objectSecondaryId), only an autoincrement index, so a plain re-INSERT of an
+        unmodified "new" object silently creates a duplicate row rather than
+        failing loudly."""
+        db, conn = plugin_db
+        cur = conn.cursor()
+        seed_plugin_object(cur, PREFIX, "aa:bb:cc:dd:ee:01", status="new", sync_hub_node_name=None)
+        seed_plugin_object(cur, PREFIX, "aa:bb:cc:dd:ee:02", status="watched-not-changed", sync_hub_node_name="Node_1")
+        conn.commit()
+
+        remote_event = make_plugin_event_row(PREFIX, "aa:bb:cc:dd:ee:02", sync_hub_node_name="Node_1")
+
+        plugin = make_plugin_dict(PREFIX)
+        process_plugin_events(db, plugin, [remote_event], local_collection_ok=False)
+
+        rows = plugin_objects_rows(conn, PREFIX)
+        local_rows = [r for r in rows if r[2] == "aa:bb:cc:dd:ee:01"]
+        assert len(local_rows) == 1, "preserved local object must not be duplicated"
+        assert local_rows[0][10] == "new"
