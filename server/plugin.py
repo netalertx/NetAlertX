@@ -847,11 +847,19 @@ def process_plugin_events(db, plugin, plugEventsArr, local_collection_ok: bool =
                     return
                 seen_by_hash[tmpObjFromEvent.idsHash] = tmpObjFromEvent
 
+            # idsHash -> index into pluginObjects, built once so the reconciliation
+            # passes below are O(len(pluginEvents) + len(pluginObjects)) instead of
+            # O(len(pluginEvents) * len(pluginObjects)). At production scale (10k+
+            # devices, tens of thousands of Plugins_Objects rows for a single
+            # plugin) the any()/nested-loop version this replaced was a real
+            # quadratic cost paid on every plugin run.
+            object_index_by_hash = {obj.idsHash: i for i, obj in enumerate(pluginObjects)}
+
             #  Loop thru all current events and update the status to "exists" if the event matches an existing object
             index = 0
             for tmpObjFromEvent in pluginEvents:
                 #  compare hash of the IDs for uniqueness
-                if any(x.idsHash == tmpObjFromEvent.idsHash for x in pluginObjects):
+                if tmpObjFromEvent.idsHash in object_index_by_hash:
                     pluginEvents[index].status = "exists"
                 index += 1
 
@@ -861,10 +869,8 @@ def process_plugin_events(db, plugin, plugEventsArr, local_collection_ok: bool =
             for tmpObjFromEvent in pluginEvents:
                 if tmpObjFromEvent.status == "exists":
                     #  compare hash of the changed watched columns for uniqueness - make sure you compare the values with the same idsHash before checking watchedHash
-                    if any(
-                        x.idsHash == tmpObjFromEvent.idsHash and x.watchedHash != tmpObjFromEvent.watchedHash
-                        for x in pluginObjects
-                    ):
+                    matchedObj = pluginObjects[object_index_by_hash[tmpObjFromEvent.idsHash]]
+                    if matchedObj.watchedHash != tmpObjFromEvent.watchedHash:
                         pluginEvents[index].status = "watched-changed"
 
                     else:
@@ -886,6 +892,10 @@ def process_plugin_events(db, plugin, plugEventsArr, local_collection_ok: bool =
             # creates a duplicate row instead of failing loudly.
             preserved_local_hashes = set()
 
+            # idsHash set for this cycle's events, built once so the missing-check
+            # below is a set lookup instead of a nested scan over pluginEvents.
+            event_hashes = {e.idsHash for e in pluginEvents}
+
             # Loop thru events and check if previously available objects are missing
             for tmpObj in pluginObjects:
                 # Local collection failed this cycle - a local-origin object (no
@@ -897,13 +907,7 @@ def process_plugin_events(db, plugin, plugEventsArr, local_collection_ok: bool =
                     preserved_local_hashes.add(tmpObj.idsHash)
                     continue
 
-                isMissing = True
-
-                for tmpObjFromEvent in pluginEvents:
-                    if tmpObj.idsHash == tmpObjFromEvent.idsHash:
-                        isMissing = False
-
-                if isMissing:
+                if tmpObj.idsHash not in event_hashes:
                     # if wasn't missing before, mark as changed
                     if tmpObj.status != "missing-in-last-scan":
                         tmpObj.changed = timeNowUTC()
@@ -922,19 +926,23 @@ def process_plugin_events(db, plugin, plugEventsArr, local_collection_ok: bool =
                     pluginObjects.append(tmpObjFromEvent)
                 # update data of existing objects
                 else:
-                    index = 0
-                    for plugObj in pluginObjects:
-                        # find corresponding object for the event and merge
-                        if plugObj.idsHash == tmpObjFromEvent.idsHash:
-                            if (
-                                plugObj.status == "missing-in-last-scan" or tmpObjFromEvent.status == "watched-changed"
-                            ):
-                                changed_this_cycle.add(tmpObjFromEvent.idsHash)
-                            pluginObjects[index] = combine_plugin_objects(
-                                plugObj, tmpObjFromEvent
-                            )
-
-                        index += 1
+                    obj_index = object_index_by_hash.get(tmpObjFromEvent.idsHash)
+                    if obj_index is not None:
+                        plugObj = pluginObjects[obj_index]
+                        if (
+                            plugObj.status == "missing-in-last-scan" or tmpObjFromEvent.status == "watched-changed"
+                        ):
+                            changed_this_cycle.add(tmpObjFromEvent.idsHash)
+                        pluginObjects[obj_index] = combine_plugin_objects(
+                            plugObj, tmpObjFromEvent
+                        )
+                        # idsHash doesn't encode syncHubNodeName, so a remote
+                        # event can collide here with a preserved (untouched)
+                        # local object's identity - the merge above just
+                        # replaced it with a fresh, trustworthy, event-sourced
+                        # object, so it must no longer be treated as "left
+                        # untouched" by the persistence loop below.
+                        preserved_local_hashes.discard(tmpObjFromEvent.idsHash)
 
             # Update the DB
             # ----------------------------

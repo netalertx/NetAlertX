@@ -23,6 +23,7 @@ subprocess/file I/O.
 
 import sys
 import os
+import time
 
 import pytest
 
@@ -201,3 +202,74 @@ class TestLocalCollectionOkGatesMissingTransitionBySource:
         local_rows = [r for r in rows if r[2] == "aa:bb:cc:dd:ee:01"]
         assert len(local_rows) == 1, "preserved local object must not be duplicated"
         assert local_rows[0][10] == "new"
+
+    def test_remote_event_matching_a_preserved_local_identity_is_still_persisted(self, plugin_db):
+        """idsHash is hash(primaryId, secondaryId) - it doesn't encode
+        syncHubNodeName, so a remote SYNC row reporting the exact same device
+        identity a local object was previously tracked under collides with the
+        preserved-local-object skip. The merge loop correctly replaces
+        pluginObjects[index] with the fresh, remote-sourced merged object before
+        the persistence loop runs - that update must survive into the DB, not be
+        discarded just because it shares an idsHash with the untouched-local-object
+        case preserved_local_hashes exists to protect."""
+        db, conn = plugin_db
+        cur = conn.cursor()
+        seed_plugin_object(cur, PREFIX, "aa:bb:cc:dd:ee:04", status="missing-in-last-scan", sync_hub_node_name=None)
+        conn.commit()
+
+        remote_event = make_plugin_event_row(PREFIX, "aa:bb:cc:dd:ee:04", sync_hub_node_name="Node_1")
+
+        plugin = make_plugin_dict(PREFIX)
+        process_plugin_events(db, plugin, [remote_event], local_collection_ok=False)
+
+        rows = plugin_objects_rows(conn, PREFIX)
+        assert len(rows) == 1, "the merged object must still be persisted, not discarded"
+        assert rows[0][10] == "watched-not-changed", "a fresh remote report must update the stale status"
+        assert rows[0][14] == "Node_1", "the merged object must carry the remote event's syncHubNodeName"
+
+
+class TestProcessPluginEventsStaysLinearAtScale:
+    """Regression guard for the O(N*M) -> O(N+M) rewrite: process_plugin_events()
+    used four separate any()/nested-loop passes to match objects by idsHash,
+    despite every object already carrying that hash precomputed. At production
+    scale (10k+ devices, tens of thousands of Plugins_Objects rows for one
+    plugin) that quadratic cost is a real, standing cost paid on every plugin
+    run - invisible in a test with a handful of fixture objects, which is why
+    this test uses a count large enough to actually discriminate: a quadratic
+    implementation takes several seconds here, a linear one takes well under one."""
+
+    def test_large_mixed_reconciliation_completes_quickly_and_correctly(self, plugin_db):
+        db, conn = plugin_db
+        cur = conn.cursor()
+        n = 4000
+
+        for i in range(n):
+            seed_plugin_object(cur, PREFIX, f"aa:bb:cc:dd:{i:04x}", status="watched-not-changed", watched1="v")
+        conn.commit()
+
+        events = []
+        # first half: unchanged -> stays watched-not-changed
+        for i in range(n // 2):
+            events.append(make_plugin_event_row(PREFIX, f"aa:bb:cc:dd:{i:04x}", watched1="v"))
+        # second half of existing objects gets no event at all -> missing-in-last-scan
+        # brand new identities -> status "new"
+        for i in range(n, n + n // 2):
+            events.append(make_plugin_event_row(PREFIX, f"aa:bb:cc:dd:{i:04x}", watched1="v"))
+
+        plugin = make_plugin_dict(PREFIX)
+
+        start = time.perf_counter()
+        process_plugin_events(db, plugin, events)
+        elapsed = time.perf_counter() - start
+
+        assert elapsed < 3.0, (
+            f"process_plugin_events() took {elapsed:.2f}s for {n} objects / {len(events)} events - "
+            "this should complete in well under a second; a multi-second runtime here means a "
+            "quadratic any()/nested-loop pattern has crept back in"
+        )
+
+        rows = {row[2]: row for row in plugin_objects_rows(conn, PREFIX)}
+        assert len(rows) == n + n // 2
+        assert rows[f"aa:bb:cc:dd:{0:04x}"][10] == "watched-not-changed"
+        assert rows[f"aa:bb:cc:dd:{(n // 2):04x}"][10] == "missing-in-last-scan"
+        assert rows[f"aa:bb:cc:dd:{n:04x}"][10] == "new"
