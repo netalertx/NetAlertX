@@ -52,10 +52,7 @@ from models.plugin_object_instance import PluginObjectInstance  # noqa: E402 [fl
 from models.user_events_queue_instance import UserEventsQueueInstance  # noqa: E402 [flake8 lint suppression]
 
 from models.event_instance import EventInstance  # noqa: E402 [flake8 lint suppression]
-# Import tool logic from the MCP/tools module to reuse behavior (no blueprints)
 from plugin_helper import is_mac, normalize_mac  # noqa: E402 [flake8 lint suppression]
-# is_mac is provided in mcp_endpoint and used by those handlers
-# mcp_endpoint contains helper functions; routes moved into this module to keep a single place for routes
 from messaging.in_app import (  # noqa: E402 [flake8 lint suppression]
     write_notification,
     mark_all_notifications_read,
@@ -65,8 +62,9 @@ from messaging.in_app import (  # noqa: E402 [flake8 lint suppression]
     mark_notification_as_read
 )
 from .mcp_endpoint import (
-    mcp_sse,
-    mcp_messages,
+    check_auth as check_mcp_auth,
+    _is_allowed_mcp_origin,
+    mcp_streamable_http,
     openapi_spec,
     get_openapi_spec,
 )
@@ -205,7 +203,7 @@ def handle_500_error(e):
 # Parse CORS origins from environment or use safe defaults
 _cors_origins_env = os.environ.get("CORS_ORIGINS", "")
 _cors_origins = [
-    origin.strip()
+    origin.strip().rstrip("/")
     for origin in _cors_origins_env.split(",")
     if origin.strip() and (origin.strip().startswith("http://") or origin.strip().startswith("https://"))
 ]
@@ -223,7 +221,20 @@ CORS(
     app,
     resources={r"/*": {"origins": _cors_origins}},
     supports_credentials=True,
-    allow_headers=["Authorization", "Content-Type", "Accept", "Origin", "X-Requested-With"],
+    allow_headers=[
+        "Authorization",
+        "Content-Type",
+        "Accept",
+        "Origin",
+        "X-Requested-With",
+        "Mcp-Session-Id",
+        "MCP-Protocol-Version",
+        "Last-Event-ID",
+    ],
+    expose_headers=[
+        "Mcp-Session-Id",
+        "MCP-Protocol-Version",
+    ],
     methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"]
 )
 
@@ -240,41 +251,31 @@ def is_authorized():
     if request.method == "OPTIONS":
         return True
 
-    expected_token = get_setting_value('API_TOKEN')
-
-    if not expected_token:
-        mylog("verbose", ["[api] API_TOKEN is not set. Access denied."])
+    raw_token = get_setting_value("API_TOKEN")
+    raw_token_str = str(raw_token).strip() if raw_token is not None else ""
+    if not raw_token_str or raw_token_str == "None":
+        mylog("minimal", ["[api] CRITICAL: API_TOKEN is not configured. Access denied."])
         return False
 
-    # Check Authorization header first (primary method)
-    auth_header = request.headers.get("Authorization", "")
-    header_token = auth_header.split()[-1] if auth_header.startswith("Bearer ") else ""
-
-    # Also check query string token (for SSE and other streaming endpoints)
-    query_token = request.args.get("token", "")
-
-    is_authorized_result = (header_token == expected_token) or (query_token == expected_token)
-
-    if not is_authorized_result:
+    if not check_mcp_auth(min_token_len=1):
         msg = "[api] Unauthorized access attempt - make sure your GRAPHQL_PORT and API_TOKEN settings are correct."
         write_notification(msg, "alert")
         mylog("verbose", [msg])
+        return False
 
-    return is_authorized_result
+    return True
 
 
-@app.route('/mcp/sse', methods=['GET', 'POST', 'OPTIONS'])
-def api_mcp_sse():
-    if not is_authorized():
+@app.route('/mcp', methods=['GET', 'POST', 'DELETE', 'OPTIONS'])
+def api_mcp_streamable_http():
+    if not _is_allowed_mcp_origin(request.headers.get("Origin")):
+        return jsonify({
+            "jsonrpc": "2.0",
+            "error": {"code": -32600, "message": "Forbidden: Origin not allowed"},
+        }), 403
+    if request.method != "OPTIONS" and not check_mcp_auth(require_bearer_encodable=True):
         return jsonify({"success": False, "message": "ERROR: Not authorized", "error": "Forbidden"}), 403
-    return mcp_sse()
-
-
-@app.route('/mcp/messages', methods=['POST', 'OPTIONS'])
-def api_mcp_messages():
-    if not is_authorized():
-        return jsonify({"success": False, "message": "ERROR: Not authorized", "error": "Forbidden"}), 403
-    return mcp_messages()
+    return mcp_streamable_http()
 
 
 # -------------------------------------------------------------------
@@ -289,9 +290,8 @@ def log_request_info():
     safe_headers = {k: v for k, v in request.headers.items() if k.lower() not in ('authorization', 'cookie', 'x-api-key')}
     mylog("debug", [f"[HTTP] Headers: {safe_headers}"])
     if request.method == "POST":
-        # Be careful with large bodies, but log first 1000 chars
-        data = request.get_data(as_text=True)
-        mylog("debug", [f"[HTTP] Body length: {len(data)} chars"])
+        # Avoid reading unbounded request bodies into memory before auth/size checks
+        mylog("debug", [f"[HTTP] Body content_length: {request.content_length or 0} bytes"])
 
 
 @app.errorhandler(404)
@@ -342,9 +342,6 @@ def graphql_endpoint():
         response["data"] = result.data
 
     return jsonify(response)
-
-
-# Tools endpoints are registered via `mcp_endpoint.tools_bp` blueprint.
 
 
 # --------------------------
@@ -514,7 +511,11 @@ def api_device_copy(payload=None):
 @validate_request(
     operation_id="update_device_column",
     summary="Update Device Column",
-    description="Update a specific database column for a device. Use this to mark devices as favorites (columnName='devFavorite', columnValue=1). See `get_favorite_devices` to retrieve them.",
+    description=(
+        "Update a specific database column for a device. "
+        "Use this to mark devices as favorites (columnName='devFavorite', columnValue=1). "
+        "See `get_favorite_devices` to retrieve them."
+    ),
     path_params=[{
         "name": "mac",
         "description": "Device MAC address",
@@ -741,7 +742,11 @@ def api_get_devices(payload: DeviceListAllRequest = None):
 @validate_request(
     operation_id="delete_devices",
     summary="Delete Devices (Bulk / All)",
-    description="Delete devices by MAC address. Provide a list of MACs to delete specific devices, set confirm_delete_all=true with an empty macs list to delete ALL devices. Supports wildcard '*' matching.",
+    description=(
+        "Delete devices by MAC address. Provide a list of MACs to delete specific devices, "
+        "set confirm_delete_all=true with an empty macs list to delete ALL devices. "
+        "Supports wildcard '*' matching."
+    ),
     request_model=DeleteDevicesRequest,
     tags=["devices"],
     auth_callable=is_authorized
@@ -1757,7 +1762,10 @@ def api_get_events_totals_named(payload=None):
 )
 def api_events_default_24h(payload=None):
     hours = 24
-    if request.args:
+    fields_set = getattr(payload, "model_fields_set", set()) if payload is not None else set()
+    if payload is not None and "hours" in fields_set and payload.hours is not None:
+        hours = payload.hours
+    elif request.args:
         try:
             hours = int(request.args.get("hours", 24))
         except (ValueError, TypeError):
