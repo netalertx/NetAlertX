@@ -273,3 +273,44 @@ class TestProcessPluginEventsStaysLinearAtScale:
         assert rows[f"aa:bb:cc:dd:{0:04x}"][10] == "watched-not-changed"
         assert rows[f"aa:bb:cc:dd:{(n // 2):04x}"][10] == "missing-in-last-scan"
         assert rows[f"aa:bb:cc:dd:{n:04x}"][10] == "new"
+
+
+class TestStaleDuplicateIdsHashDoesNotReinsertForever:
+    """Plugins_Objects has no UNIQUE constraint on (plugin, objectPrimaryId,
+    objectSecondaryId) - only an autoincrement index - so two rows can already
+    share an identity (and therefore an idsHash) from data that predates this
+    file's other dedup fixes, or any other bug not yet identified.
+    object_index_by_hash's dict comprehension keeps only one index per
+    idsHash, so a duplicate the dict doesn't point to is never looked up by
+    the merge loop. If that duplicate's frozen status happens to be "new",
+    nothing else in the reconciliation logic ever changes it - the
+    persistence loop's plain `status == "new"` check has no way to tell "a
+    freshly-discovered event object with no DB row yet" (index == 0, a real
+    insert) apart from "an existing DB row that happens to still say new"
+    (a real index already assigned), so it would re-INSERT that same stored
+    row as a brand new copy on every single cycle, forever."""
+
+    def test_stale_duplicate_new_row_is_updated_not_reinserted_across_cycles(self, plugin_db):
+        db, conn = plugin_db
+        cur = conn.cursor()
+        # Two pre-existing rows sharing the same identity (hence idsHash) -
+        # simulates a duplicate already present in Plugins_Objects.
+        seed_plugin_object(cur, PREFIX, "aa:bb:cc:dd:ee:09", status="new", watched1="orig")
+        seed_plugin_object(cur, PREFIX, "aa:bb:cc:dd:ee:09", status="watched-not-changed", watched1="orig")
+        conn.commit()
+
+        before_count = len(plugin_objects_rows(conn, PREFIX))
+        assert before_count == 2
+
+        plugin = make_plugin_dict(PREFIX)
+        event = make_plugin_event_row(PREFIX, "aa:bb:cc:dd:ee:09", watched1="orig")
+
+        # Simulate two successive plugin-run cycles with the same matching event.
+        process_plugin_events(db, plugin, [event])
+        process_plugin_events(db, plugin, [event])
+
+        after_count = len(plugin_objects_rows(conn, PREFIX))
+        assert after_count == before_count, (
+            f"expected the duplicate 'new' row to be updated in place across cycles, not "
+            f"re-inserted as a fresh row each time - started at {before_count} rows, now {after_count}"
+        )

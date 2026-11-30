@@ -963,9 +963,15 @@ def process_plugin_events(db, plugin, plugEventsArr, local_collection_ok: bool =
                 if plugObj.idsHash in preserved_local_hashes:
                     continue
 
-                #  keep old createdTime time if the plugObj already was created before
+                #  keep old createdTime time if the plugObj already was created before.
+                # A freshly built event object (index == 0) has no real dateTimeCreated
+                # yet (plugObj.created is the "null" placeholder - see base_params in
+                # execute_plugin()), so changed stands in for it. A DB-loaded row -
+                # including a stale duplicate frozen at status "new" - already has a
+                # real dateTimeCreated and must keep it, not have it stomped by today's
+                # changed timestamp on every reconciliation pass.
                 createdTime = (
-                    plugObj.changed if plugObj.status == "new" else plugObj.created
+                    plugObj.changed if plugObj.status == "new" and not plugObj.index else plugObj.created
                 )
                 #  19 values without Index
                 values = (
@@ -990,7 +996,19 @@ def process_plugin_events(db, plugin, plugEventsArr, local_collection_ok: bool =
                     plugObj.objectGUID,
                 )
 
-                if plugObj.status == "new":
+                # plugObj.index is the real Plugins_Objects autoincrement PK for an
+                # object loaded from the DB at the top of this function, and the
+                # literal placeholder 0 for one freshly built from this cycle's own
+                # event (see base_params in execute_plugin()). status == "new" alone
+                # isn't enough to mean "needs an INSERT" - a stale duplicate row
+                # (Plugins_Objects has no UNIQUE constraint on identity, only the
+                # autoincrement index) can already have a real index yet still carry
+                # a frozen "new" status if object_index_by_hash's one-index-per-hash
+                # map happened to point at a different duplicate this cycle. Without
+                # this check, that row's status never changes it away from "new"
+                # either, so it would be inserted again as a brand new row every
+                # single cycle, forever, instead of updated in place.
+                if plugObj.status == "new" and not plugObj.index:
                     objects_to_insert.append(values)
                 else:
                     objects_to_update.append(

@@ -9,6 +9,10 @@ description: How to analyze and respond to GitHub PR review comments in NetAlert
 
 If a review comment corrects something a skill *should* already cover, don't just fix that one instance — update the relevant skill as part of addressing the comment, same PR, same turn. If no skill covers it yet, that's the signal to create one. Check the skill first, though — sometimes it already covers the point and just wasn't consulted; the fix is in *applying* it, not in the skill being incomplete.
 
+## Required Lenses - Check Every One, Not Just Correctness
+
+This now lives in `CLAUDE.md`'s Code conventions section (always loaded for Claude Code, no skill invocation needed) rather than duplicated here - it applies to every implementation task, not just PR comments, so keeping it PR-scoped meant it only fired when a PR comment happened to be the trigger. For a non-Claude agent where `CLAUDE.md` isn't auto-loaded, read it directly before finishing a PR-comment fix. Short version: correctness, performance at scale (10,000+ devices), UX/translation (`getString()`/`lang()`), architecture/placement - run every PR-comment fix through all four, not just the one the comment raised.
+
 ## Code Style
 
 - **Prefer explicit, readable logic over compact-but-opaque expressions.** When a built-in/clever expression (e.g. a `max()`-based one-liner) saves a line or two but a reader has to reverse-engineer *why* it produces the right answer, write it out as plain conditional logic instead.
