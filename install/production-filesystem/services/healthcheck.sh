@@ -5,6 +5,37 @@
 
 set -e
 
+# HEALTHCHECK always execs as the image's configured USER (root - see
+# Dockerfile's final `USER "0"`), never as the PUID:PGID that root-entrypoint.sh
+# drops the rest of the container's process tree to. Runtime paths like
+# ${NETALERTX_API} end up chmod 700, owned by PUID:PGID, so under the
+# documented minimum production capability set (cap_drop: ALL plus only
+# SETUID/SETGID/NET_*/CHOWN - no DAC_OVERRIDE) root can't traverse into them
+# and the checks below would wrongly report files as missing. Re-exec as that
+# same PUID:PGID instead of requesting the broader DAC_OVERRIDE capability -
+# matches how root-entrypoint.sh already drops privilege for every other
+# process in the container, so pgrep/port checks below are unaffected.
+if [ "$(id -u)" -eq 0 ]; then
+    HC_PUID="${PUID:-${NETALERTX_UID:-20211}}"
+    HC_PGID="${PGID:-${NETALERTX_GID:-20211}}"
+    # PUID=0 means the whole container (including /tmp/api's ownership) is
+    # already root - no identity switch needed, and skipping it avoids an
+    # unnecessary dependency on su-exec working for a case where it's a no-op.
+    #
+    # `su-exec ... true` is a cheap dry run proving the switch actually works
+    # before committing to the real `exec`: once `exec` launches su-exec, bash
+    # has handed the process over - if su-exec then fails internally (e.g.
+    # SETUID/SETGID unexpectedly missing at runtime), the script doesn't get
+    # a chance to fall back, and every check below (and its diagnostic output)
+    # is lost to su-exec's own raw error instead. Falling through here (no
+    # loop in this script) runs the checks directly as root exactly once -
+    # there's nothing to retry.
+    if [ "${HC_PUID}" -ne 0 ] && command -v su-exec > /dev/null 2>&1 \
+       && su-exec "${HC_PUID}:${HC_PGID}" true 2>/dev/null; then
+        exec su-exec "${HC_PUID}:${HC_PGID}" "$0" "$@"
+    fi
+fi
+
 EXIT_CODE=0
 
 echo "[HEALTHCHECK] Starting comprehensive health check..."
