@@ -53,3 +53,31 @@ def test_healthcheck_passes_on_fresh_app_state():
 def test_healthcheck_fails_when_app_state_missing():
     result = _run_healthcheck("rm -f /tmp/api/app_state.json")
     assert "app_state.json not found" in result.stderr
+
+
+@pytest.mark.docker
+@pytest.mark.feature_complete
+def test_healthcheck_finds_app_state_without_dac_override():
+    """HEALTHCHECK always execs as the image's root USER (Dockerfile), not the
+    PUID:PGID the real entrypoint drops the app to. root-entrypoint.sh chowns
+    /tmp/api to PUID:PGID and 30-mandatory-folders.sh chmods it 700, so under
+    the documented minimum production capability set (cap_drop: ALL plus only
+    SETUID/SETGID/NET_*/CHOWN - no DAC_OVERRIDE) root can't traverse into it.
+    Reproduces that exact permission state directly (mkdir/chmod/touch done
+    as the netalertx UID via su-exec) without booting the full entrypoint
+    chain, and asserts healthcheck.sh still finds the file."""
+    name = f"netalertx-test-healthcheck-{uuid.uuid4().hex[:8]}".lower()
+    cmd = [
+        "docker", "run", "--rm", "--name", name,
+        "--entrypoint", "/bin/sh",
+        "--cap-drop", "ALL",
+        "--cap-add", "SETUID",
+        "--cap-add", "SETGID",
+        IMAGE, "-c",
+        'su-exec 20211:20211 sh -c "mkdir -p /tmp/api && chmod 700 /tmp/api && '
+        'touch /tmp/api/app_state.json && chmod 644 /tmp/api/app_state.json"; '
+        '/services/healthcheck.sh; true',
+    ]
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    assert "app_state.json not found" not in result.stderr
+    assert "app_state.json updated" in result.stdout
