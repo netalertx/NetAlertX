@@ -386,6 +386,36 @@ def run_plugin(command, set_RUN_TIMEOUT, plugin):
 
 
 # -------------------------------------------------------------------------------
+def _trusted_script_sql_params(local_sql_params: list, node_sql_params: list, subprocess_ok: bool) -> list:
+    """Combine a script plugin's local and node-sync rows into what this cycle can trust.
+
+    Node-sync rows (received from another NetAlertX instance via the SYNC plugin, identified
+    by ".encoded."/".decoded." in the result filename) are independent of this node's own
+    subprocess health and are always included. Local rows (from this node's own result file)
+    are only included when the subprocess completed without crashing/timing out this cycle -
+    otherwise decode_and_rename_files() may have re-read a *stale* local result file left over
+    from the last successful cycle (local result files are never deleted between cycles, for
+    the SYNC plugin to forward), and those rows weren't actually produced this run.
+    """
+    return node_sql_params + (local_sql_params if subprocess_ok else [])
+
+
+def _plugin_produced_no_output(data_source: str, sql_params: list, subprocess_ok: bool) -> bool:
+    """True when execute_plugin() has nothing trustworthy to pass to process_plugin_events().
+
+    For "script", sql_params is assumed already filtered by _trusted_script_sql_params() -
+    any rows still present here are trustworthy regardless of subprocess_ok, so a non-empty
+    result always means "has output." An empty result still counts as a legitimate "found
+    nothing this cycle" success when the subprocess didn't crash/time out, so previously-
+    tracked objects can correctly transition to "missing-in-last-scan". Every other
+    data_source has no subprocess step and already returns early on its own failures before
+    reaching this check, so it keeps the original zero-rows-means-skip behavior.
+    """
+    if len(sql_params) > 0:
+        return False
+    return not (data_source == "script" and subprocess_ok)
+
+
 def execute_plugin(db, all_plugins, plugin):
     """Run the plugin's CMD setting (script or SQL), then load its result files -
     including ones received from sync nodes - into the plugin tables."""
@@ -442,6 +472,12 @@ def execute_plugin(db, all_plugins, plugin):
     # build SQL query parameters to insert into the DB
     sqlParams = []
 
+    # Whether the script subprocess completed without crashing/timing out.
+    # Only meaningful for data_source == "script" - other data sources have
+    # no subprocess step and already return early on their own failures, so
+    # this stays True (unused) for them.
+    subprocess_ok = True
+
     # script
     if plugin["data_source"] == "script":
         # ------- prepare params --------
@@ -460,7 +496,9 @@ def execute_plugin(db, all_plugins, plugin):
 
             for future in as_completed(futures):
                 output = future.result()  # Get the output or error
-                if output is not None:
+                if output is None:
+                    subprocess_ok = False
+                else:
                     mylog("verbose", [f"[Plugins] Output: {output}"])
 
         # Initialize newLines
@@ -473,10 +511,19 @@ def execute_plugin(db, all_plugins, plugin):
         # Decode files, rename them, and get the list of files, this will return all files starting with the prefix, even if they are not encoded
         files_to_process = decode_and_rename_files(file_dir, file_prefix)
 
+        # Node-sync rows (from another NetAlertX instance via the SYNC plugin) are kept
+        # separate from this node's own local-subprocess rows, so a crashed/timed-out
+        # local subprocess can't discard node data that has nothing to do with it -
+        # see _trusted_script_sql_params().
+        local_sql_params = []
+        node_sql_params = []
+
         for filename in files_to_process:
             full_path = os.path.join(file_dir, filename)
 
             mylog("debug", [f'[Plugins] Processing file "{full_path}"'])
+
+            is_node_file = ".encoded." in filename or ".decoded." in filename
 
             # Open the decrypted file and process its contents
             with open(full_path, "r") as f:
@@ -542,15 +589,17 @@ def execute_plugin(db, all_plugins, plugin):
                     # Each value corresponds to a column in the table in the order of the columns.
                     # must match the Plugins_Objects and Plugins_Events database tables and can be used as input for the plugin_object_class.
 
-                    # Append the final parameters to sqlParams
-                    sqlParams.append(tuple(base_params))
+                    # Append the final parameters to the local or node-sync list
+                    (node_sql_params if is_node_file else local_sql_params).append(tuple(base_params))
 
             # Delete only files received from other nodes (identified by .encoded. or .decoded. in the name).
             # Local result files (e.g. last_result.ARPSCAN.log) are overwritten each cycle and must
             # survive so the SYNC plugin can read and forward them to the hub.
-            if (".encoded." in filename or ".decoded." in filename) and os.path.exists(full_path):
+            if is_node_file and os.path.exists(full_path):
                 os.remove(full_path)
                 mylog("verbose", f"[Plugins] Processed and deleted node-sync file: {full_path}")
+
+        sqlParams = _trusted_script_sql_params(local_sql_params, node_sql_params, subprocess_ok)
 
     # app-db-query
     if plugin["data_source"] == "app-db-query":
@@ -702,7 +751,7 @@ def execute_plugin(db, all_plugins, plugin):
                 mylog("none", "[Plugins] Skipped invalid sql result")
 
     # check if the subprocess / SQL query failed / there was no valid output
-    if len(sqlParams) == 0:
+    if _plugin_produced_no_output(plugin["data_source"], sqlParams, subprocess_ok):
         mylog("none", f'[Plugins] No output received from the plugin "{plugin["unique_prefix"]}"')
 
     else:
@@ -710,7 +759,7 @@ def execute_plugin(db, all_plugins, plugin):
         # mylog('debug',   ['[Plugins] sqlParam entries: ', sqlParams])
 
         # create objects
-        process_plugin_events(db, plugin, sqlParams)
+        process_plugin_events(db, plugin, sqlParams, local_collection_ok=subprocess_ok)
 
         # update API endpoints
         endpoints = [
@@ -735,7 +784,16 @@ def execute_plugin(db, all_plugins, plugin):
 
 # -------------------------------------------------------------------------------
 # Check if watched values changed for the given plugin
-def process_plugin_events(db, plugin, plugEventsArr):
+def process_plugin_events(db, plugin, plugEventsArr, local_collection_ok: bool = True):
+    """Reconcile plugEventsArr against existing Plugins_Objects rows for this plugin.
+
+    local_collection_ok: False means this node's own local collection failed this
+    cycle (e.g. a crashed script subprocess) - existing objects with no
+    syncHubNodeName (this node's own, not a remote SYNC node's) are left untouched
+    by the missing-in-last-scan transition below, since we have no trustworthy
+    information about them this cycle, not evidence they're actually gone. Always
+    True for data sources with no subprocess step (app-db-query, sqlite-db-query).
+    """
     sql = db.sql
 
     # Access the connection from the DB instance
@@ -789,11 +847,19 @@ def process_plugin_events(db, plugin, plugEventsArr):
                     return
                 seen_by_hash[tmpObjFromEvent.idsHash] = tmpObjFromEvent
 
+            # idsHash -> index into pluginObjects, built once so the reconciliation
+            # passes below are O(len(pluginEvents) + len(pluginObjects)) instead of
+            # O(len(pluginEvents) * len(pluginObjects)). At production scale (10k+
+            # devices, tens of thousands of Plugins_Objects rows for a single
+            # plugin) the any()/nested-loop version this replaced was a real
+            # quadratic cost paid on every plugin run.
+            object_index_by_hash = {obj.idsHash: i for i, obj in enumerate(pluginObjects)}
+
             #  Loop thru all current events and update the status to "exists" if the event matches an existing object
             index = 0
             for tmpObjFromEvent in pluginEvents:
                 #  compare hash of the IDs for uniqueness
-                if any(x.idsHash == tmpObjFromEvent.idsHash for x in pluginObjects):
+                if tmpObjFromEvent.idsHash in object_index_by_hash:
                     pluginEvents[index].status = "exists"
                 index += 1
 
@@ -803,10 +869,8 @@ def process_plugin_events(db, plugin, plugEventsArr):
             for tmpObjFromEvent in pluginEvents:
                 if tmpObjFromEvent.status == "exists":
                     #  compare hash of the changed watched columns for uniqueness - make sure you compare the values with the same idsHash before checking watchedHash
-                    if any(
-                        x.idsHash == tmpObjFromEvent.idsHash and x.watchedHash != tmpObjFromEvent.watchedHash
-                        for x in pluginObjects
-                    ):
+                    matchedObj = pluginObjects[object_index_by_hash[tmpObjFromEvent.idsHash]]
+                    if matchedObj.watchedHash != tmpObjFromEvent.watchedHash:
                         pluginEvents[index].status = "watched-changed"
 
                     else:
@@ -817,15 +881,33 @@ def process_plugin_events(db, plugin, plugEventsArr):
             # (only these will be recorded in Plugins_History)
             changed_this_cycle = set()
 
+            # Objects left completely untouched below because local collection
+            # failed this cycle - excluded from every persistence list further
+            # down, not just the missing-transition. Without this, a local object
+            # still carrying status "new" from its creation cycle (not yet
+            # reconfirmed by a second successful local cycle) would be unchanged
+            # by every loop below and fall into objects_to_insert again -
+            # Plugins_Objects has no UNIQUE constraint on (plugin, objectPrimaryId,
+            # objectSecondaryId), only an autoincrement index, so that silently
+            # creates a duplicate row instead of failing loudly.
+            preserved_local_hashes = set()
+
+            # idsHash set for this cycle's events, built once so the missing-check
+            # below is a set lookup instead of a nested scan over pluginEvents.
+            event_hashes = {e.idsHash for e in pluginEvents}
+
             # Loop thru events and check if previously available objects are missing
             for tmpObj in pluginObjects:
-                isMissing = True
+                # Local collection failed this cycle - a local-origin object (no
+                # syncHubNodeName) has no trustworthy information this cycle, so
+                # leave it exactly as-is rather than infer it's missing. A remote
+                # (SYNC-delivered) object is unaffected by this node's own
+                # subprocess health and still reconciles normally below.
+                if not local_collection_ok and not tmpObj.syncHubNodeName:
+                    preserved_local_hashes.add(tmpObj.idsHash)
+                    continue
 
-                for tmpObjFromEvent in pluginEvents:
-                    if tmpObj.idsHash == tmpObjFromEvent.idsHash:
-                        isMissing = False
-
-                if isMissing:
+                if tmpObj.idsHash not in event_hashes:
                     # if wasn't missing before, mark as changed
                     if tmpObj.status != "missing-in-last-scan":
                         tmpObj.changed = timeNowUTC()
@@ -844,19 +926,23 @@ def process_plugin_events(db, plugin, plugEventsArr):
                     pluginObjects.append(tmpObjFromEvent)
                 # update data of existing objects
                 else:
-                    index = 0
-                    for plugObj in pluginObjects:
-                        # find corresponding object for the event and merge
-                        if plugObj.idsHash == tmpObjFromEvent.idsHash:
-                            if (
-                                plugObj.status == "missing-in-last-scan" or tmpObjFromEvent.status == "watched-changed"
-                            ):
-                                changed_this_cycle.add(tmpObjFromEvent.idsHash)
-                            pluginObjects[index] = combine_plugin_objects(
-                                plugObj, tmpObjFromEvent
-                            )
-
-                        index += 1
+                    obj_index = object_index_by_hash.get(tmpObjFromEvent.idsHash)
+                    if obj_index is not None:
+                        plugObj = pluginObjects[obj_index]
+                        if (
+                            plugObj.status == "missing-in-last-scan" or tmpObjFromEvent.status == "watched-changed"
+                        ):
+                            changed_this_cycle.add(tmpObjFromEvent.idsHash)
+                        pluginObjects[obj_index] = combine_plugin_objects(
+                            plugObj, tmpObjFromEvent
+                        )
+                        # idsHash doesn't encode syncHubNodeName, so a remote
+                        # event can collide here with a preserved (untouched)
+                        # local object's identity - the merge above just
+                        # replaced it with a fresh, trustworthy, event-sourced
+                        # object, so it must no longer be treated as "left
+                        # untouched" by the persistence loop below.
+                        preserved_local_hashes.discard(tmpObjFromEvent.idsHash)
 
             # Update the DB
             # ----------------------------
@@ -871,9 +957,21 @@ def process_plugin_events(db, plugin, plugEventsArr):
             statuses_to_report_on = get_setting_value(pluginPref + "_REPORT_ON")
 
             for plugObj in pluginObjects:
-                #  keep old createdTime time if the plugObj already was created before
+                # Left untouched above because local collection failed this cycle -
+                # don't re-persist it at all, not even as a no-op update (see
+                # preserved_local_hashes).
+                if plugObj.idsHash in preserved_local_hashes:
+                    continue
+
+                #  keep old createdTime time if the plugObj already was created before.
+                # A freshly built event object (index == 0) has no real dateTimeCreated
+                # yet (plugObj.created is the "null" placeholder - see base_params in
+                # execute_plugin()), so changed stands in for it. A DB-loaded row -
+                # including a stale duplicate frozen at status "new" - already has a
+                # real dateTimeCreated and must keep it, not have it stomped by today's
+                # changed timestamp on every reconciliation pass.
                 createdTime = (
-                    plugObj.changed if plugObj.status == "new" else plugObj.created
+                    plugObj.changed if plugObj.status == "new" and not plugObj.index else plugObj.created
                 )
                 #  19 values without Index
                 values = (
@@ -898,14 +996,35 @@ def process_plugin_events(db, plugin, plugEventsArr):
                     plugObj.objectGUID,
                 )
 
-                if plugObj.status == "new":
+                # plugObj.index is the real Plugins_Objects autoincrement PK for an
+                # object loaded from the DB at the top of this function, and the
+                # literal placeholder 0 for one freshly built from this cycle's own
+                # event (see base_params in execute_plugin()). status == "new" alone
+                # isn't enough to mean "needs an INSERT" - a stale duplicate row
+                # (Plugins_Objects has no UNIQUE constraint on identity, only the
+                # autoincrement index) can already have a real index yet still carry
+                # a frozen "new" status if object_index_by_hash's one-index-per-hash
+                # map happened to point at a different duplicate this cycle. Without
+                # this check, that row's status never changes it away from "new"
+                # either, so it would be inserted again as a brand new row every
+                # single cycle, forever, instead of updated in place.
+                if plugObj.status == "new" and not plugObj.index:
                     objects_to_insert.append(values)
                 else:
                     objects_to_update.append(
                         values + (plugObj.index,)
                     )  # Include index for UPDATE
 
-                if plugObj.status in statuses_to_report_on:
+                # Report only on an actual transition this cycle, not on every cycle a
+                # reportable status happens to still hold - matching history_to_insert's
+                # existing changed_this_cycle gate just below. Without this, any object
+                # whose status change is "sticky" (never re-evaluated once set, e.g.
+                # missing-in-last-scan) - most of all a stale duplicate idsHash row
+                # object_index_by_hash never looks up again (see the objects_to_insert
+                # guard above) - would re-generate a Plugins_Events row, and therefore a
+                # fresh user notification, on every single cycle forever instead of once
+                # on the transition that actually earned it.
+                if plugObj.status in statuses_to_report_on and plugObj.idsHash in changed_this_cycle:
                     events_to_insert.append(values)
 
                 # Only record history for objects that actually changed this cycle
@@ -1122,6 +1241,14 @@ def process_plugin_events(db, plugin, plugEventsArr):
             updateState(
                 "Process scan: True", None, None, None, None, True
             )  # set processScan = True in the appState
+
+    elif plugin.get("mapped_to_table") == "CurrentScan":
+        # No pluginEvents this cycle (a legitimate empty result, not skipped by
+        # IMPORT_ON above) - there are no rows to INSERT, but scan/presence
+        # processing must still run so devices this plugin tracks can transition
+        # to missing/offline instead of silently freezing at their last state.
+        mylog("debug", f"[Plugins] No new CurrentScan rows for {pluginPref} this run - requesting scan processing anyway")
+        updateState("Process scan: True", None, None, None, None, True)
 
     db.commitDB()
 

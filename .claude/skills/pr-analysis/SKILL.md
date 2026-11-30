@@ -9,6 +9,10 @@ description: How to analyze and respond to GitHub PR review comments in NetAlert
 
 If a review comment corrects something a skill *should* already cover, don't just fix that one instance — update the relevant skill as part of addressing the comment, same PR, same turn. If no skill covers it yet, that's the signal to create one. Check the skill first, though — sometimes it already covers the point and just wasn't consulted; the fix is in *applying* it, not in the skill being incomplete.
 
+## Required Lenses - Check Every One, Not Just Correctness
+
+This now lives in `CLAUDE.md`'s Code conventions section (always loaded for Claude Code, no skill invocation needed) rather than duplicated here - it applies to every implementation task, not just PR comments, so keeping it PR-scoped meant it only fired when a PR comment happened to be the trigger. For a non-Claude agent where `CLAUDE.md` isn't auto-loaded, read it directly before finishing a PR-comment fix. Short version: correctness, performance at scale (10,000+ devices), UX/translation (`getString()`/`lang()`), architecture/placement - run every PR-comment fix through all four, not just the one the comment raised.
+
 ## Code Style
 
 - **Prefer explicit, readable logic over compact-but-opaque expressions.** When a built-in/clever expression (e.g. a `max()`-based one-liner) saves a line or two but a reader has to reverse-engineer *why* it produces the right answer, write it out as plain conditional logic instead.
@@ -66,6 +70,7 @@ For each comment, determine:
 - **No ad-hoc regex for a commonly-validated shape** (MAC, IP, email, etc.) — grep for an existing pattern for that shape before accepting a new or changed regex literal; a parallel copy is easy to get subtly wrong (e.g. a MAC regex missing the separator-consistency check another copy already had) without looking different enough to catch by eye. See `code-standards`' DRY Principle section.
 - No inline imports — all imports at the top of the file.
 - Tests live under a subdirectory of `test/` matching the source path, not in `test/` root.
+- **New user-facing JS/PHP strings go through `getString()`/`lang()` + `en_us.json`, not a literal** — grep the diff for a new hardcoded string passed to anything the user actually reads (`.text(...)`, `.html(...)` with plain text, an `echo`/`alert()` of a literal) that isn't `console.*`. The one exception: a string on a code path that can run before the app's string cache is guaranteed loaded (e.g. an early bootstrap-failure message) may stay a plain-English literal, since `getString()` can return `undefined` there instead of the real text - still flag it if there's no comment explaining why it's a deliberate fallback, not an oversight. See `ux-design-patterns`' "Every user-facing string goes through translation" section — a real PR shipped six new hardcoded error strings this way, uncaught.
 - Secret scan before committing.
 
 ## Stacked / Base-Branch Issues

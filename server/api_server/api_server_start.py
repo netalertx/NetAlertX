@@ -246,14 +246,14 @@ def is_authorized():
         mylog("verbose", ["[api] API_TOKEN is not set. Access denied."])
         return False
 
-    # Check Authorization header first (primary method)
+    # Only the Authorization header is trusted - a query-string token is far more
+    # likely to end up in server/proxy access logs, browser history, or a Referer
+    # header than a header value. The one deliberate exception (MCP SSE/streaming
+    # transport) lives in its own hardened check_auth() in mcp_endpoint.py, not here.
     auth_header = request.headers.get("Authorization", "")
     header_token = auth_header.split()[-1] if auth_header.startswith("Bearer ") else ""
 
-    # Also check query string token (for SSE and other streaming endpoints)
-    query_token = request.args.get("token", "")
-
-    is_authorized_result = (header_token == expected_token) or (query_token == expected_token)
+    is_authorized_result = header_token == expected_token
 
     if not is_authorized_result:
         msg = "[api] Unauthorized access attempt - make sure your GRAPHQL_PORT and API_TOKEN settings are correct."
@@ -265,15 +265,16 @@ def is_authorized():
 
 @app.route('/mcp/sse', methods=['GET', 'POST', 'OPTIONS'])
 def api_mcp_sse():
-    if not is_authorized():
-        return jsonify({"success": False, "message": "ERROR: Not authorized", "error": "Forbidden"}), 403
+    # mcp_sse() gates itself via check_auth() (mcp_endpoint.py) - the one place
+    # query-string token auth is deliberately kept, for MCP transport
+    # compatibility. Don't also gate here with the header-only is_authorized(),
+    # or a legitimate query-token MCP client would be rejected before reaching it.
     return mcp_sse()
 
 
 @app.route('/mcp/messages', methods=['POST', 'OPTIONS'])
 def api_mcp_messages():
-    if not is_authorized():
-        return jsonify({"success": False, "message": "ERROR: Not authorized", "error": "Forbidden"}), 403
+    # See api_mcp_sse() above - mcp_messages() gates itself via check_auth().
     return mcp_messages()
 
 

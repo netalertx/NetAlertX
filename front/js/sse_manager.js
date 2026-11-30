@@ -64,6 +64,15 @@ class NetAlertXStateManager {
       console.log("[NetAlertX State] Connected to SSE");
       this.sseConnectAttempts = 0;
 
+      // Catch up on any appState change that happened while this connection was
+      // down - the stream itself only pushes *future* changes, and the backend's
+      // "connected" event carries no state snapshot (sse_endpoint.py), so a
+      // change missed during a disconnect/reconnect gap is otherwise lost
+      // forever once the connection resumes. Without this, e.g. a settings save
+      // landing during that gap leaves the settings-pending nav badge stuck
+      // visible indefinitely, with nothing to ever correct it.
+      this.reconcileState();
+
       // Stream and parse SSE events
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
@@ -218,6 +227,21 @@ class NetAlertXStateManager {
     } catch (e) {
       console.error("[NetAlertX State] Failed to handle unread count update:", e);
     }
+  }
+
+  /**
+   * Fetch the current app_state.json once and apply it via handleStateUpdate() -
+   * called on every SSE (re)connect to catch up on a change that happened while
+   * disconnected, since the live stream only pushes changes going forward.
+   */
+  reconcileState() {
+    $.get(
+      "php/server/query_json.php",
+      { file: "app_state.json", nocache: Date.now() },
+      (appState) => this.handleStateUpdate(appState)
+    ).fail((xhr, status, err) => {
+      console.warn("[NetAlertX State] Reconcile fetch failed:", status, err);
+    });
   }
 
   /**

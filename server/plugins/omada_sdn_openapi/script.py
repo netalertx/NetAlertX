@@ -22,6 +22,9 @@ __version__ = 0.3       # Refactored data collection into a class, improved code
 __version__ = 0.4       # Fix for Omada Controller versions >= 6.2.0.0 removing the v1 clients endpoint
 __version__ = 0.5       # Fix for preventing None as IP
 __version__ = 0.6       # Fix for disconnected devices being reported as online
+__version__ = 0.7       # Distinguish collection failure from a successful empty scan
+__version__ = 0.8       # Report normalize_data() failures as collection failures too
+__version__ = 0.9       # Report a devices/clients endpoint call failure as a collection failure too
 
 import os
 import sys
@@ -545,8 +548,14 @@ class OmadaData:
             )
 
     @staticmethod
-    def collect_data(plugin_objects: Plugin_Objects) -> Plugin_Objects:
-        """Collects device and client data from Omada Controller."""
+    def collect_data(plugin_objects: Plugin_Objects) -> tuple:
+        """Collects device and client data from Omada Controller.
+
+        Returns (plugin_objects, collected_ok). collected_ok is False only when
+        authentication or site population failed outright, so main() can tell a
+        genuine collection failure apart from a successful run that legitimately
+        found zero devices/clients (e.g. every device at a site being offline).
+        """
         omada_api = OmadaAPI(OPTIONS)
 
         # Authenticate
@@ -554,8 +563,8 @@ class OmadaData:
         if auth_result["response_type"] == "error":
             OmadaHelper.minimal("Authentication failed, aborting data collection")
             OmadaHelper.debug(f"{auth_result['response_message']}")
-            return plugin_objects
-        
+            return plugin_objects, False
+
         # Controller status
         status_result = omada_api.get_controller_status()
         if status_result["response_type"] == "error":
@@ -568,7 +577,7 @@ class OmadaData:
         if sites_result["response_type"] == "error":
             OmadaHelper.minimal("Site population failed, aborting data collection")
             OmadaHelper.debug(f"{sites_result['response_message']}")
-            return plugin_objects
+            return plugin_objects, False
 
         requested_sites = omada_api.requested_sites()
         available_sites = omada_api.available_sites()
@@ -580,6 +589,12 @@ class OmadaData:
 
         OmadaHelper.minimal("Starting data collection process")
 
+        # True unless an endpoint call or its normalize_data() result reports an error
+        # (e.g. an HTTP failure, or a malformed API response) - tracked across all
+        # sites/types rather than aborting immediately, so a failure on one endpoint
+        # doesn't discard objects already added from another that succeeded.
+        collection_ok = True
+
         # Loop through sites and collect data
         for site_id, site_name in active_sites.items():
             OmadaHelper.verbose(f"Processing site: {site_name} ({site_id})")
@@ -588,27 +603,33 @@ class OmadaData:
             devices_response = omada_api.get_devices(site_id)
             if devices_response["response_type"] != "success":
                 OmadaHelper.minimal(f"Failed to retrieve devices for site: {site_name}")
+                collection_ok = False
             else:
                 devices = devices_response["response_result"].get("result").get("data", [])
                 OmadaHelper.debug(f"Retrieved {len(devices)} device(s) from site: {site_name}")
                 devices = OmadaHelper.normalize_data(devices, "device", site_name, TIMEZONE, INCLUDE_OFFLINE_DEVICES)
+                if devices.get("response_type") != "success":
+                    collection_ok = False
                 OmadaData.create_data(plugin_objects, devices)
 
             # Collect client data
             clients_response = omada_api.get_clients(site_id)
             if clients_response["response_type"] != "success":
                 OmadaHelper.minimal(f"Failed to retrieve clients for site {site_name}")
+                collection_ok = False
             else:
                 clients = clients_response["response_result"].get("result").get("data", [])
                 OmadaHelper.debug(f"Retrieved {len(clients)} client(s) from site: {site_name}")
                 clients = OmadaHelper.normalize_data(clients, "client", site_name, TIMEZONE)
+                if clients.get("response_type") != "success":
+                    collection_ok = False
                 OmadaData.create_data(plugin_objects, clients)
 
             OmadaHelper.verbose(f"Site complete: {site_name} ({site_id})")
 
         # Complete collection and return plugin object
         OmadaHelper.minimal("Completed data collection process")
-        return plugin_objects
+        return plugin_objects, collection_ok
 
 
 def main():
@@ -633,7 +654,14 @@ def main():
     OmadaHelper.verbose("Configuration options loaded")
 
     # Retrieve entries and write result
-    plugin_objects = OmadaData.collect_data(plugin_objects)
+    plugin_objects, collected_ok = OmadaData.collect_data(plugin_objects)
+    if not collected_ok:
+        # Genuine collection failure (auth/site population) - exit without
+        # overwriting the previous result file with an empty one, and with a
+        # non-zero status so the plugin runner treats this the same as a crash
+        # rather than a successful run that legitimately found nothing.
+        OmadaHelper.minimal("Collection failed - exiting without writing a result file")
+        sys.exit(1)
     plugin_objects.write_result_file()
 
     # Finish

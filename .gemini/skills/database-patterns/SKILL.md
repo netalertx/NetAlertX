@@ -1,6 +1,6 @@
 ---
 name: database-patterns
-description: NetAlertX database architecture patterns. Use this when designing features that write to the Devices table, implementing audit/history logging, or choosing between trigger-based vs Python-hook approaches.
+description: Read before designing a feature that writes to the Devices table, adding audit/history logging, or choosing between a SQLite trigger and a Python hook. Covers the full Devices write-path inventory, the FIELD_SOURCE_MAP *Source attribution system, and event-sourced vs snapshot audit logging tradeoffs.
 ---
 
 # Database Patterns
@@ -150,3 +150,15 @@ CREATE TABLE IF NOT EXISTS DevicesHistory (
 CREATE INDEX IF NOT EXISTS idx_devhist_guid_column ON DevicesHistory(devGUID, changedColumn);
 CREATE INDEX IF NOT EXISTS idx_devhist_timestamp   ON DevicesHistory(timestamp);
 ```
+
+---
+
+## In-Memory Reconciliation Loops Are Device-Scale Too, Not Just SQL Queries
+
+`prd-writing` (step 10) and `scan-pipeline` (point 3) both call out that production users run 10,000+ devices and a single `CurrentScan` cycle is routinely 20,000-50,000+ rows - but that framing is written in terms of SQL query plans and indexes. The same scale applies to any **Python-side loop that reconciles two in-memory collections sized by device/object count**, and a quadratic pattern there is invisible in a test with a handful of fixture objects.
+
+Watch for `any(x.key == y.key for x in collection)` or a nested `for x in A: for y in B:` used to find a matching identity, when one side already has (or could cheaply have) a hashable key. That's O(len(A) * len(B)); building a `key -> object` (or `key -> index`) dict once and doing O(1) lookups in every pass makes it O(len(A) + len(B)).
+
+Real case: `process_plugin_events()` (`server/plugin.py`) reconciles `Plugins_Objects` - potentially tens of thousands of rows for one plugin at device-scale - against each cycle's freshly-collected events. It used four separate `any(...)`/nested-loop passes to match objects by `idsHash`, despite every object already carrying that hash precomputed. Fixed by building one `idsHash -> index` dict before the reconciliation passes and using dict lookups in all four, dropping the function from O(N×M) to O(N+M). This wasn't caught across several earlier edits to the same function in the same session that were focused on correctness (duplicate-row, local-vs-remote preservation bugs) - a reminder that a correctness review doesn't automatically catch a complexity problem in the same code.
+
+This isn't limited to `server/scan/` - any plugin, model, or workflow code that loops over a device-scale (or Plugins_Objects-scale) collection to find matches by identity should use this pattern.

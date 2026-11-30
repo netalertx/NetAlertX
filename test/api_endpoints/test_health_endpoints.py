@@ -232,10 +232,14 @@ def test_health_delete_not_allowed(client, api_token):
 # QUERY TOKEN AUTHENTICATION TEST
 # ========================================================================
 
-def test_health_query_token_auth(client, api_token):
-    """Query token should also work for authentication."""
+def test_health_query_token_auth_is_rejected(client, api_token):
+    """A general route must not accept the API token as a URL query parameter -
+    only the Authorization header is trusted. A query string is far more likely
+    to end up in server/proxy access logs, browser history, or a Referer header
+    than a header value, so accepting it here would leak the one secret that
+    gates the entire API."""
     resp = client.get(f"/health?token={api_token}")
-    assert resp.status_code == 200
+    assert resp.status_code == 403
 
-    data = resp.get_json()
-    assert data.get("success") is True
+    resp = client.get("/health", headers=auth_headers(api_token))
+    assert resp.status_code == 200

@@ -26,6 +26,16 @@ const executeOnceStart = appInitSource.indexOf('async function executeOnce()');
 const executeOnceEnd = appInitSource.indexOf('// Function to handle successful completion', executeOnceStart);
 const executeOnceScript = appInitSource.slice(executeOnceStart, executeOnceEnd);
 
+// Mirrors the real en_us.json entries deviceDetailsEdit.php's getString() calls
+// depend on - keep in sync with front/php/templates/language/en_us.json.
+const DEVICE_DETAILS_STRINGS = {
+  DevDetail_Init_RenderError: 'Device details could not be rendered.',
+  DevDetail_Init_SettingsRequestFailed: 'Settings request failed',
+  DevDetail_Init_DeviceRequestFailed: 'Device request failed',
+  Gen_RefreshToRetry: 'Refresh the page to retry.',
+};
+const getString = key => DEVICE_DETAILS_STRINGS[key] || '';
+
 /** Create a VM page with controllable cache setup and observable AJAX/UI state. */
 function createPage(ensureAppCacheInitialized = () => Promise.resolve(), waitForGraphQLServer = () => Promise.resolve()) {
   let loadHandler;
@@ -56,6 +66,7 @@ function createPage(ensureAppCacheInitialized = () => Promise.resolve(), waitFor
     getSetting: key => key === 'API_TOKEN' ? 'test-token' : '',
     getApiBase: () => 'http://localhost/api',
     getMac: () => 'aa:bb:cc:dd:ee:01',
+    getString,
     showSpinner() {}, hideSpinner() {}, hideDetailsTabSkeleton() {},
     isAppInitialized: () => true,
     isAppCacheInitialized: () => true,
@@ -155,6 +166,7 @@ function createConcurrentStartupAndEditor() {
   context.document = {};
   context.isFakeMac = () => {};
   context.getMac = () => 'aa:bb:cc:dd:ee:01';
+  context.getString = getString;
   context.showSpinner = () => {};
   context.hideSpinner = () => {};
   context.hideDetailsTabSkeleton = () => {};

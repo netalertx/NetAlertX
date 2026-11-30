@@ -35,6 +35,35 @@ When a page needs two or more related views over the same underlying data (e.g. 
 
 A UI must not be made worse by omitting information - if data exists and is relevant, default to showing it (with a status/staleness indicator if needed) rather than hiding it outright to make a view look cleaner. Example: Session Info's "Known IPs" chip list originally filtered out any plugin entry with `status === 'missing-in-last-scan'`, which produced a confusing "sometimes shows No data" bug even when a plugin had reported the IP recently - the fix was a separate "IP History" list for those entries (mirroring Field View's own "Not Reported" status badge for the same status, rather than hiding it), not filtering them out of existence. Reserve actual omission for genuinely irrelevant data (e.g. a field the user has no permission to see), not for data that's merely uncertain, pending, or outdated.
 
+## Every user-facing string goes through translation, not a literal
+
+Any text a user can actually read on the page - not a `console.error()`/`console.log()`,
+which stays in English - must come from `getString('Key')` (JS) or `lang('Key')` (PHP), backed
+by a key in `front/php/templates/language/en_us.json`, never a hardcoded JS/PHP string literal.
+Search `en_us.json` for an existing key with the same text/purpose first, preferring a generic
+`Gen_*` key over a page-scoped one for genuinely generic text (e.g. a shared "Refresh the page
+to retry." suffix across several distinct error messages). After adding or changing any key,
+run `python3 front/php/templates/language/merge_translations.py` so the other 23 locale files
+get the new key as an empty placeholder instead of silently drifting out of sync.
+
+Real case: a device-details page init-failure flow added six new user-facing error messages,
+all hardcoded English literals passed straight to a `.text()` call, none caught by PR review.
+Three were safe to translate immediately (they fire only after the full
+`ensureAppCacheInitialized()` promise has resolved *and* the code re-checked `isAppInitialized()`
+itself - deviceDetailsEdit.php's own init chain does both before calling `getDeviceData()`). The
+other three fire exactly in the scenario where that guarantee doesn't hold yet - `getString()`
+returns `undefined` synchronously when `isAppInitialized()` is false (see `front/js/cache.js`),
+with no later correction once the cache does finish, so calling it there would show
+blank/`undefined` text instead of a readable message. Those three stayed as deliberate
+English-literal fallbacks, with a comment explaining why - not an oversight, but a tradeoff to
+make explicitly and call out in review, not discover by reading the diff absent-mindedly. Before
+adding any new user-facing string, check whether the code path it lives in has actually awaited
+the full `ensureAppCacheInitialized()` promise *and* confirmed `isAppInitialized()` (resolving
+partway through one of its five internal cache steps - `cacheApiConfig`, `cacheDevices`,
+`cacheSettings`, `cacheStrings`, `cachePluginStrings` - is not the same guarantee, since a later
+step can still fail); if it hasn't, that's the signal to document the plain-English fallback
+rather than translate it and risk a blank message.
+
 ## Priority order for design decisions
 
 When several options are all locally reasonable, resolve the choice in this order - highest wins on conflict:

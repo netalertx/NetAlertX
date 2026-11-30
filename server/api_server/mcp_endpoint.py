@@ -220,10 +220,14 @@ def check_auth() -> bool:
     # NOTE: Never log or include query_token value in debug output.
     query_token = request.args.get("token", "")
 
-    # Use constant-time comparison to prevent timing attacks
-    raw_token_str = str(raw_token)
-    header_match = header_token and secrets.compare_digest(header_token, raw_token_str)
-    query_match = query_token and secrets.compare_digest(query_token, raw_token_str)
+    # Use constant-time comparison to prevent timing attacks. Compared as UTF-8
+    # bytes, not str - secrets.compare_digest() raises TypeError on a non-ASCII
+    # str instead of returning False, which would surface as an unhandled 500
+    # for a malformed/non-ASCII credential instead of a clean 401. Bytes have
+    # no such restriction regardless of what characters they encode.
+    raw_token_bytes = str(raw_token).encode("utf-8")
+    header_match = bool(header_token) and secrets.compare_digest(header_token.encode("utf-8"), raw_token_bytes)
+    query_match = bool(query_token) and secrets.compare_digest(query_token.encode("utf-8"), raw_token_bytes)
 
     return header_match or query_match
 

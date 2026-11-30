@@ -117,8 +117,8 @@ $nax_WebProtection = strtolower(trim(getConfigLine('/^SETPWD_enable_password.*=/
 // Auth plugins force web protection when enabled
 if (strtolower(trim(getConfigLine('/^LDAP_enabled\s*=/', $configLines)[1] ?? 'false')) === 'true') $nax_WebProtection = 'true';
 
-$nax_Password = getConfigValue('/^SETPWD_password.*=/', $configLines);
-$api_token = getConfigValue('/^API_TOKEN.*=/', $configLines, "'");
+$nax_Password = getConfigValue('/^SETPWD_password\s*=/', $configLines);
+$api_token = getConfigValue('/^API_TOKEN\s*=/', $configLines, "'");
 
 $expectedToken = 'Bearer ' . $api_token;
 
