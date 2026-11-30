@@ -770,6 +770,15 @@ def plugin_history_rows(conn, prefix: str):
     return cur.fetchall()
 
 
+def plugin_events_rows(conn, prefix: str):
+    """Return all Plugins_Events rows for a given plugin prefix."""
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT * FROM Plugins_Events WHERE plugin = ?", (prefix,)
+    )
+    return cur.fetchall()
+
+
 def plugin_objects_rows(conn, prefix: str):
     """Return all Plugins_Objects rows for a given plugin prefix."""
     cur = conn.cursor()

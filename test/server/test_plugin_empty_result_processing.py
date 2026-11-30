@@ -34,6 +34,7 @@ from db_test_helpers import (  # noqa: E402
     make_plugin_event_row,
     seed_plugin_object,
     plugin_objects_rows,
+    plugin_events_rows,
 )
 
 from plugin import (  # noqa: E402
@@ -313,4 +314,41 @@ class TestStaleDuplicateIdsHashDoesNotReinsertForever:
         assert after_count == before_count, (
             f"expected the duplicate 'new' row to be updated in place across cycles, not "
             f"re-inserted as a fresh row each time - started at {before_count} rows, now {after_count}"
+        )
+
+    def test_stale_duplicate_frozen_at_a_reportable_status_does_not_spam_events(self, plugin_db, monkeypatch):
+        """The row-count fix above stops the duplicate from being re-INSERTed into
+        Plugins_Objects, but says nothing about Plugins_Events: object_index_by_hash
+        still never looks the orphaned duplicate up, so its status is never
+        reconciled away from whatever it was frozen at. events_to_insert.append() is
+        unconditional on `plugObj.status in statuses_to_report_on` - unlike
+        history_to_insert, which is correctly gated on changed_this_cycle - so a
+        duplicate frozen at a reportable status (e.g. the real-world REPORT_ON
+        default, ["new"]) generates a fresh Plugins_Events row, and therefore a
+        fresh user notification (notification_sections.py's "plugins" section reads
+        this table directly), on every single cycle it remains unreconciled."""
+        db, conn = plugin_db
+        cur = conn.cursor()
+        seed_plugin_object(cur, PREFIX, "aa:bb:cc:dd:ee:10", status="new", watched1="orig")
+        seed_plugin_object(cur, PREFIX, "aa:bb:cc:dd:ee:10", status="watched-not-changed", watched1="orig")
+        conn.commit()
+
+        def _report_on_new(key, default=""):
+            if key.endswith("_REPORT_ON"):
+                return ["new"]
+            return default
+
+        monkeypatch.setattr("plugin.get_setting_value", _report_on_new)
+
+        plugin = make_plugin_dict(PREFIX)
+        event = make_plugin_event_row(PREFIX, "aa:bb:cc:dd:ee:10", watched1="orig")
+
+        process_plugin_events(db, plugin, [event])
+        process_plugin_events(db, plugin, [event])
+
+        events = plugin_events_rows(conn, PREFIX)
+        assert len(events) <= 1, (
+            "the stale duplicate's frozen 'new' status must be reported at most once, "
+            f"not every cycle it remains unreconciled - got {len(events)} Plugins_Events "
+            "rows after 2 cycles"
         )

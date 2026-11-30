@@ -1015,7 +1015,16 @@ def process_plugin_events(db, plugin, plugEventsArr, local_collection_ok: bool =
                         values + (plugObj.index,)
                     )  # Include index for UPDATE
 
-                if plugObj.status in statuses_to_report_on:
+                # Report only on an actual transition this cycle, not on every cycle a
+                # reportable status happens to still hold - matching history_to_insert's
+                # existing changed_this_cycle gate just below. Without this, any object
+                # whose status change is "sticky" (never re-evaluated once set, e.g.
+                # missing-in-last-scan) - most of all a stale duplicate idsHash row
+                # object_index_by_hash never looks up again (see the objects_to_insert
+                # guard above) - would re-generate a Plugins_Events row, and therefore a
+                # fresh user notification, on every single cycle forever instead of once
+                # on the transition that actually earned it.
+                if plugObj.status in statuses_to_report_on and plugObj.idsHash in changed_this_cycle:
                     events_to_insert.append(values)
 
                 # Only record history for objects that actually changed this cycle
