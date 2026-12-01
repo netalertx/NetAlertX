@@ -223,7 +223,11 @@ function updateIconPreview(elem) {
       previewSpan.html(decodeIconHtml(value, "icon preview"));
       iconInput.off('change input').on('change input', function () {
         let newValue = $(elem).val();
-        previewSpan.html(decodeIconHtml(newValue, "icon preview"));
+        // Clearing the field is a normal edit action, not a corrupt value -
+        // decodeIconHtml() would otherwise show the invalid-icon warning for
+        // it, since isBase64('') is false. Only genuinely corrupt non-empty
+        // input should still show that warning.
+        previewSpan.html(newValue ? decodeIconHtml(newValue, "icon preview") : '');
       });
       return; // Stop retrying if successful
     }

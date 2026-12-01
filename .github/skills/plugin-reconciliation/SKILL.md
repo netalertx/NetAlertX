@@ -7,7 +7,7 @@ description: Read before touching process_plugin_events() or execute_plugin() (s
 
 ## Scope
 
-Covers `process_plugin_events()` and `execute_plugin()` in `server/plugin.py` - what happens to a plugin's result-file rows *before* any of them reach `CurrentScan`. This is the step `scan-pipeline` explicitly excludes ("that's the step *upstream* of `CurrentScan`"). Not plugin authoring (manifest, data contract) - see `plugin-development`. Not what happens *after* a row lands in `CurrentScan` (presence computation, event generation) - see `scan-pipeline`. Not the `*Source` attribution system - see `database-patterns`.
+Covers `process_plugin_events()` and `execute_plugin()` in `server/plugin.py` - what happens to a plugin's result-file rows *before* any of them reach `CurrentScan`. This is the step `scan-pipeline` explicitly excludes ("that's the step *upstream* of `CurrentScan`"). Not plugin authoring - see this repo's plugin-authoring skill (`plugin-development` for Gemini/Claude Code, `plugin-run-development` for Copilot). Not what happens *after* a row lands in `CurrentScan` (presence computation, event generation) - see `scan-pipeline`. Not the `*Source` attribution system - see `database-patterns`.
 
 ## Core concepts
 
@@ -41,7 +41,7 @@ Resolution (`_collision_winner()`): if the group is a genuine mix of local and s
 
 ## When to read this vs other skills
 
-- Writing or reviewing a plugin's `config.json`/data contract → `plugin-development`.
+- Writing or reviewing a plugin's `config.json`/data contract → this repo's plugin-authoring skill (`plugin-development` for Gemini/Claude Code, `plugin-run-development` for Copilot).
 - What happens *after* a row reaches `CurrentScan` (presence, connect/disconnect events, sessions) → `scan-pipeline`.
 - `*Source` attribution, SQLite audit triggers → `database-patterns`.
 - Implementing a change here → read `process_plugin_events()`/`execute_plugin()` directly first; this skill's function/line references are a map, not a guarantee, and drift as the code moves.

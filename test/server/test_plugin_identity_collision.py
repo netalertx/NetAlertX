@@ -163,16 +163,26 @@ class TestCollisionResolvesToWinnerNeverRejectsBatch:
         monkeypatch.setattr(plugin_module, "mylog", lambda level, msg: calls.append((level, msg)))
 
         plugin = make_plugin_dict(PREFIX)
+        # Explicit, ordered timestamps so the discarded entry (the older one,
+        # "v1") is deterministic by the most-recent-wins rule, not by
+        # incidentally relying on the list-order tie-break.
         events = [
-            make_plugin_event_row(PREFIX, "device_A", secondary_id="sec", watched1="v1"),
-            make_plugin_event_row(PREFIX, "device_A", secondary_id="sec", watched1="v2"),
+            make_plugin_event_row(
+                PREFIX, "device_A", secondary_id="sec", watched1="v1",
+                changed="2026-01-01 00:00:00",
+            ),
+            make_plugin_event_row(
+                PREFIX, "device_A", secondary_id="sec", watched1="v2",
+                changed="2026-01-01 00:05:00",
+            ),
         ]
 
         process_plugin_events(db, plugin, events)
 
-        assert any("v1" in str(msg) or "v2" in str(msg) for _level, msg in calls), (
-            "the discarded entry must be logged, not silently dropped"
-        )
+        assert any(
+            "identity collision" in str(msg) and "discarding" in str(msg) and "v1" in str(msg)
+            for _level, msg in calls
+        ), "the discarded entry (v1, the older one) must be logged by value, not silently dropped"
 
 
 class TestCrossSourceDuplicateLocalWins:

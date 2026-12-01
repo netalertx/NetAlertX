@@ -427,14 +427,17 @@ def _collision_winner(group: list):
     first built to catch) or sync-only (a same-source backlog duplicate, or
     two different SYNC nodes reporting the same device) has no cross-source
     distinction to make, so the most recently reported entry among the
-    candidates wins. list.index() breaks an exact dateTimeChanged tie
-    deterministically rather than leaving the winner to dict/set iteration
-    order.
+    candidates wins. An exact dateTimeChanged tie breaks on each event's
+    position in the original group order (earliest wins) - positions are
+    recorded in one enumerate() pass rather than calling group.index(ev)
+    from inside the max() key, which would re-scan the group once per
+    candidate.
     """
+    positions = {ev: i for i, ev in enumerate(group)}
     local_events = [ev for ev in group if not ev.syncHubNodeName]
     sync_events = [ev for ev in group if ev.syncHubNodeName]
     candidates = local_events if (local_events and sync_events) else group
-    return max(candidates, key=lambda ev: (ev.changed, -group.index(ev)))
+    return max(candidates, key=lambda ev: (ev.changed, -positions[ev]))
 
 
 def resolve_duplicate_identities(pluginEvents: list, pluginPref: str) -> list:
