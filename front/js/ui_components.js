@@ -220,10 +220,10 @@ function updateIconPreview(elem) {
     let value = iconInput.val();
 
     if (value) {
-      previewSpan.html(atob(value));
+      previewSpan.html(decodeIconHtml(value, "icon preview"));
       iconInput.off('change input').on('change input', function () {
         let newValue = $(elem).val();
-        previewSpan.html(atob(newValue));
+        previewSpan.html(decodeIconHtml(newValue, "icon preview"));
       });
       return; // Stop retrying if successful
     }

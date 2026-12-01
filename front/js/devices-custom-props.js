@@ -57,7 +57,7 @@ function renderCustomProps(custProps, device) {
                   data-notes="${encodeSpecialChars(notesPlain)}"
                   data-mac="${encodeSpecialChars(mac)}"
                   title="${encodeSpecialChars(`${namePlain} ${argsPlain}`)}">
-               ${atob(propMap["CUSTPROP_icon"])}
+               ${decodeIconHtml(propMap["CUSTPROP_icon"], `${mac} custom prop icon`)}
              </div>`;
   });
 

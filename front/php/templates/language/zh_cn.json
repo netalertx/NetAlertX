@@ -360,6 +360,7 @@
     "Gen_Flapping": "跳动",
     "Gen_Generate": "生成",
     "Gen_Hour": "",
+    "Gen_InvalidIcon": "",
     "Gen_InvalidMac": "无效的 Mac 地址。",
     "Gen_Invalid_Value": "输入了无效的值",
     "Gen_LockedDB": "错误 - DB 可能被锁定 - 检查 F12 开发工具 -> 控制台或稍后重试。",

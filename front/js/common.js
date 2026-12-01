@@ -363,6 +363,33 @@ function isBase64(value) {
   }
 }
 
+// Tracks (context, value) pairs we've already console.warn'd about for
+// invalid base64 icon data, so repeated re-renders (table redraws, tree
+// recalculation, etc.) don't spam the console with the same bad value.
+const warnedInvalidIconValues = new Set();
+
+/**
+ * Safely decode a base64-encoded icon HTML/SVG string for rendering (used
+ * for devIcon and custom-property icons). A device/property with corrupted
+ * or non-base64 icon data would otherwise throw an uncaught DOMException
+ * from atob() and crash rendering for every row in whatever loop/table/tree
+ * is drawing it, not just the one bad item - fall back to a visible warning
+ * icon instead. `context` identifies the caller for the dedup key and the
+ * console warning (e.g. a device MAC).
+ */
+function decodeIconHtml(value, context) {
+  if (isBase64(value)) {
+    return atob(value);
+  }
+
+  const warnKey = `${context}:${value}`;
+  if (!warnedInvalidIconValues.has(warnKey)) {
+    warnedInvalidIconValues.add(warnKey);
+    console.warn(`Invalid icon data (not valid base64) for ${context}:`, value);
+  }
+  return `<i class="fa-solid fa-triangle-exclamation text-yellow" title="${getString("Gen_InvalidIcon")}"></i>`;
+}
+
 
 // ----------------------------------------------------
 function isValidJSON(jsonString) {

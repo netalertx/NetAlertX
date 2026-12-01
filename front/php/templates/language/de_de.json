@@ -364,6 +364,7 @@
     "Gen_Flapping": "",
     "Gen_Generate": "Generieren",
     "Gen_Hour": "",
+    "Gen_InvalidIcon": "",
     "Gen_InvalidMac": "Ungültige MAC-Adresse.",
     "Gen_Invalid_Value": "Ein ungültiger Wert wurde eingegeben",
     "Gen_LockedDB": "ERROR - DB eventuell gesperrt - Nutze die Konsole in den Entwickler Werkzeugen (F12) zur Überprüfung oder probiere es später erneut.",

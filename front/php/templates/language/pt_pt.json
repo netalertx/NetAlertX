@@ -360,6 +360,7 @@
     "Gen_Flapping": "Flapping",
     "Gen_Generate": "Gerar",
     "Gen_Hour": "",
+    "Gen_InvalidIcon": "",
     "Gen_InvalidMac": "Endereço Mac inválido.",
     "Gen_Invalid_Value": "Um valor inválido foi inserido",
     "Gen_LockedDB": "ERRO - A base de dados pode estar bloqueada - Verifique F12 Ferramentas de desenvolvimento -> Console ou tente mais tarde.",
