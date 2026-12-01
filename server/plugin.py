@@ -416,6 +416,72 @@ def _plugin_produced_no_output(data_source: str, sql_params: list, subprocess_ok
     return not (data_source == "script" and subprocess_ok)
 
 
+def _collision_winner(group: list):
+    """Pick the one event to keep from a group of events sharing an idsHash.
+
+    Local wins outright over sync when the group is a genuine mix of both -
+    a node's own direct observation of a device is authoritative over any
+    remote node's view of it, regardless of timestamp. That preference only
+    applies when there's something to prefer local *over*; a group that's
+    local-only (the original single-local-run duplicate this mechanism was
+    first built to catch) or sync-only (a same-source backlog duplicate, or
+    two different SYNC nodes reporting the same device) has no cross-source
+    distinction to make, so the most recently reported entry among the
+    candidates wins. list.index() breaks an exact dateTimeChanged tie
+    deterministically rather than leaving the winner to dict/set iteration
+    order.
+    """
+    local_events = [ev for ev in group if not ev.syncHubNodeName]
+    sync_events = [ev for ev in group if ev.syncHubNodeName]
+    candidates = local_events if (local_events and sync_events) else group
+    return max(candidates, key=lambda ev: (ev.changed, -group.index(ev)))
+
+
+def resolve_duplicate_identities(pluginEvents: list, pluginPref: str) -> list:
+    """Collapse every group of events sharing an idsHash down to one winner,
+    logging every discarded loser - replaces the original Sept 2026 guard,
+    which rejected the plugin's *entire* run (persisting nothing, for any
+    device in the batch) the instant two events shared an idsHash.
+
+    idsHash is hash((primaryId, secondaryId)) only; it deliberately doesn't
+    encode syncHubNodeName, so two events can legitimately collide without
+    either side having a bug: a hub's local scan and a SYNC node both seeing
+    the same device in one cycle, two different SYNC nodes seeing the same
+    device, or - the case that motivated the original guard - a hub whose own
+    schedule is slower than a SYNC node's delivery cadence accumulating more
+    than one backlog file from that node between its own runs, with the same
+    node reporting the same device across two of them. None of these should
+    discard anything beyond the colliding identity itself, let alone every
+    other, unrelated device happening to be in the same run's batch.
+    """
+    by_hash = {}
+    for ev in pluginEvents:
+        by_hash.setdefault(ev.idsHash, []).append(ev)
+
+    result = []
+    for group in by_hash.values():
+        if len(group) == 1:
+            result.append(group[0])
+            continue
+
+        winner = _collision_winner(group)
+        result.append(winner)
+        winner_source = repr(winner.syncHubNodeName) if winner.syncHubNodeName else "local"
+        for loser in group:
+            if loser is winner:
+                continue
+            loser_source = repr(loser.syncHubNodeName) if loser.syncHubNodeName else "local"
+            mylog(
+                "none",
+                f"[Plugins] {pluginPref}: identity collision on "
+                f"({loser.primaryId!r}, {loser.secondaryId!r}) - keeping "
+                f"{winner_source} entry (watched1={winner.watched1!r}), discarding "
+                f"{loser_source} entry (watched1={loser.watched1!r}, changed={loser.changed!r}).",
+            )
+
+    return result
+
+
 def execute_plugin(db, all_plugins, plugin):
     """Run the plugin's CMD setting (script or SQL), then load its result files -
     including ones received from sync nodes - into the plugin tables."""
@@ -824,28 +890,13 @@ def process_plugin_events(db, plugin, plugEventsArr, local_collection_ok: bool =
             mylog("debug", f"[Plugins] Existing objects from Plugins_Objects: {len(pluginObjects)}")
             mylog("debug", f"[Plugins] Logged events from the plugin run    : {len(pluginEvents)}")
 
-            # Reject this run's whole batch if two of its own events share an
-            # idsHash - nothing in the merge loop below expects that, and
-            # merging both into the same object would silently conflate two
-            # distinct discovered identities. Only checked within this run's
-            # own events, not against pre-existing pluginObjects - matching
-            # an existing object there is the normal "exists" case, not a
-            # collision. Doesn't pick a winner and doesn't touch the merge
-            # loop itself; a run with no collision behaves exactly as before.
-            seen_by_hash = {}
-            for tmpObjFromEvent in pluginEvents:
-                prior = seen_by_hash.get(tmpObjFromEvent.idsHash)
-                if prior is not None:
-                    mylog(
-                        "none",
-                        f"[Plugins] {pluginPref}: identity-hash collision between "
-                        f"({prior.primaryId!r}, {prior.secondaryId!r}) and "
-                        f"({tmpObjFromEvent.primaryId!r}, {tmpObjFromEvent.secondaryId!r}) "
-                        f"in this run's events - rejecting all {len(pluginEvents)} events "
-                        "without persisting any of them.",
-                    )
-                    return
-                seen_by_hash[tmpObjFromEvent.idsHash] = tmpObjFromEvent
+            # Resolve any identity collision (two events sharing an idsHash -
+            # same-source backlog duplicate, cross-source duplicate, or two
+            # different SYNC nodes reporting the same device) down to one
+            # winner per identity, logging every loser - see
+            # resolve_duplicate_identities()'s docstring. Never rejects the
+            # run's batch; a run with no collision is unaffected.
+            pluginEvents = resolve_duplicate_identities(pluginEvents, pluginPref)
 
             # idsHash -> index into pluginObjects, built once so the reconciliation
             # passes below are O(len(pluginEvents) + len(pluginObjects)) instead of
@@ -1346,8 +1397,8 @@ class plugin_object_class:
         # Hashing the pair, not their concatenation - str(primaryId) + str(secondaryId)
         # would make ("ab", "c") and ("a", "bc") produce the identical string "abc"
         # and therefore the identical hash, wrongly treating two distinct identities
-        # as one (and, since seen_by_hash above compares idsHash too, wrongly
-        # rejecting a legitimate batch as a collision).
+        # as one (and, since resolve_duplicate_identities() groups events by this
+        # same idsHash, wrongly treating them as a collision to resolve between).
         self.idsHash = str(hash((str(self.primaryId), str(self.secondaryId))))
 
         self.watchedClmns = []
