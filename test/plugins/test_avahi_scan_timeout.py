@@ -9,11 +9,14 @@ automatically before the script is imported.
 """
 
 import os
+import signal
 import sys
 import time
 import tempfile
 import types
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 # ---------------------------------------------------------------------------
 # Stub NetAlertX-specific (and third-party) modules so tests can run outside
@@ -86,6 +89,37 @@ def test_resolve_mdns_name_does_not_hang_past_its_timeout():
 
     assert result == ""
     assert elapsed < 5, f"resolve_mdns_name() blocked for {elapsed:.1f}s past its 1s timeout"
+
+
+@pytest.mark.skipif(not hasattr(signal, "pthread_sigmask"), reason="requires pthread_sigmask (POSIX)")
+def test_resolve_mdns_name_bounded_when_resolver_ignores_signals():
+    """A resolver stuck in a blocking C call (e.g. musl on Alpine) can't be
+    interrupted by SIGALRM - the lookup must still be bounded by the
+    per-device timeout. Blocking SIGALRM in the calling thread while the fake
+    resolver sleeps reproduces that: a signal-based timeout only fires once
+    the call returns on its own."""
+
+    def uninterruptible(*args, **kwargs):
+        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
+        try:
+            time.sleep(4)
+        finally:
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
+        return ("should-not-be-reached", "")
+
+    with patch("avahi_scan.socket.getnameinfo", side_effect=uninterruptible):
+        started = time.monotonic()
+        result = avahi_scan.resolve_mdns_name("192.168.1.251", timeout=1)
+        elapsed = time.monotonic() - started
+
+    assert result == ""
+    assert elapsed < 3, f"resolve_mdns_name() blocked for {elapsed:.1f}s past its 1s timeout"
+
+
+def test_resolve_mdns_name_returns_empty_on_lookup_error():
+    """A resolver error (not a timeout) is logged and yields an empty name."""
+    with patch("avahi_scan.socket.getnameinfo", side_effect=OSError("no PTR")):
+        assert avahi_scan.resolve_mdns_name("192.168.1.11", timeout=2) == ""
 
 
 def test_resolve_mdns_name_still_returns_a_fast_result():

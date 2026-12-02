@@ -333,28 +333,22 @@ function isValidBase64(str) {
 function isBase64(value) {
   if (typeof value !== "string" || value.trim() === "") return false;
 
-  // atob() accepts unpadded Base64 (the WHATWG "forgiving-base64" decode
-  // algorithm all current browsers implement), so pad value up to a
-  // multiple of 4 before validating rather than rejecting a value atob()
-  // would happily decode. A remainder of 1 is never valid Base64 of any
-  // padding.
-  const padLength = (4 - (value.length % 4)) % 4;
-  if (padLength === 3) return false;
-  const padded = value + "=".repeat(padLength);
+  // Base64 length must be a multiple of 4, otherwise short plain-text values
+  // (e.g. "abcde") would be misclassified as already-encoded settings.
+  if (value.length % 4 !== 0) return false;
 
   // Valid Base64 characters
   const base64Regex = /^[A-Za-z0-9+/]+={0,2}$/;
-  if (!base64Regex.test(padded)) return false;
+  if (!base64Regex.test(value)) return false;
 
 
   try {
     const decoded = atob(value);
 
-    // Re-encode and compare against the normalized (padded) form - btoa()
-    // always emits canonical padding even when the original input omitted it.
+    // Re-encode and compare to detect non-canonical input
     const reencoded = btoa(decoded);
 
-    if (reencoded !== padded) return false;
+    if (reencoded !== value) return false;
 
     // Extra verification:
     // Ensure decoding didn't silently drop bytes (atob bug)
@@ -385,8 +379,14 @@ const warnedInvalidIconValues = new Set();
  * console warning (e.g. a device MAC).
  */
 function decodeIconHtml(value, context) {
-  if (isBase64(value)) {
-    return atob(value);
+  // atob() accepts unpadded Base64, so re-pad before validating icon data
+  // (a remainder of 1 is never valid). isBase64() itself stays strict because
+  // settings encoding relies on its length requirement.
+  if (typeof value === "string" && value.length % 4 !== 1) {
+    const padded = value + "=".repeat((4 - (value.length % 4)) % 4);
+    if (isBase64(padded)) {
+      return atob(padded);
+    }
   }
 
   const warnKey = `${context}:${value}`;

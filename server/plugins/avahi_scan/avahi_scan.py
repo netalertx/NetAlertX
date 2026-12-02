@@ -2,7 +2,7 @@
 import os
 import sys
 import socket
-import signal
+import threading
 import ipaddress
 from zeroconf import Zeroconf
 
@@ -37,12 +37,37 @@ plugin_objects = Plugin_Objects(RESULT_FILE)
 # =============================================================================
 
 class _MDNSLookupTimeout(Exception):
-    """Raised by the SIGALRM handler below when a single lookup exceeds its
-    per-device budget."""
+    """Raised when a single lookup exceeds its per-device budget."""
 
 
-def _raise_mdns_timeout(signum, frame):
-    raise _MDNSLookupTimeout()
+def _getnameinfo_bounded(ip: str, timeout: int) -> str:
+    """
+    Runs socket.getnameinfo() in a daemon thread and waits at most `timeout`
+    seconds for it, so the caller returns on time even if the libc resolver
+    never does (e.g. musl on Alpine).
+
+    Raises:
+        _MDNSLookupTimeout: if the lookup did not finish within `timeout`.
+        Exception: any error raised by getnameinfo itself.
+    """
+    outcome = {}
+
+    def _worker():
+        """Performs the lookup and stores the hostname or the raised error in `outcome`."""
+        try:
+            outcome["hostname"] = socket.getnameinfo((ip, 0), socket.NI_NAMEREQD)[0]
+        except Exception as e:
+            outcome["error"] = e
+
+    worker = threading.Thread(target=_worker, daemon=True)
+    worker.start()
+    worker.join(max(1, int(timeout)))
+
+    if worker.is_alive():
+        raise _MDNSLookupTimeout()
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome["hostname"]
 
 
 def resolve_mdns_name(ip: str, timeout: int = 5) -> str:
@@ -73,17 +98,16 @@ def resolve_mdns_name(ip: str, timeout: int = 5) -> str:
 
     # socket.getnameinfo() talks directly to the libc resolver and never
     # goes through a Python socket object, so socket.setdefaulttimeout()
-    # has no effect on it - a SIGALRM is the only portable way to bound a
-    # single slow/unreachable host's lookup. Without this, one unresponsive
-    # device can silently eat the entire run's shared RUN_TIMEOUT budget
-    # (scaled across the device list via config.json's "timeoutMultiplier"),
-    # getting the whole script SIGKILLed with no partial results written.
-    previous_handler = signal.signal(signal.SIGALRM, _raise_mdns_timeout)
-    signal.alarm(max(1, int(timeout)))
+    # has no effect on it, and a SIGALRM handler can't run until the blocking
+    # C call returns. Bounding it from a separate thread keeps one
+    # unresponsive device from eating the entire run's shared RUN_TIMEOUT
+    # budget (scaled across the device list via config.json's
+    # "timeoutMultiplier") and getting the whole script SIGKILLed with no
+    # partial results written.
+    zeroconf = None
     try:
         zeroconf = Zeroconf()
-        hostname = socket.getnameinfo((ip, 0), socket.NI_NAMEREQD)[0]
-        zeroconf.close()
+        hostname = _getnameinfo_bounded(ip, timeout)
         if hostname and hostname != ip:
             mylog("debug", [f"[{pluginName}] Found mDNS name (rev_name): {hostname} ({rev_name})"])
             return hostname
@@ -92,12 +116,11 @@ def resolve_mdns_name(ip: str, timeout: int = 5) -> str:
     except Exception as e:
         mylog("debug", [f"[{pluginName}] Zeroconf lookup failed for {ip}: {e}"])
     finally:
-        signal.alarm(0)
-        signal.signal(signal.SIGALRM, previous_handler)
-        try:
-            zeroconf.close()
-        except Exception:
-            pass
+        if zeroconf is not None:
+            try:
+                zeroconf.close()
+            except Exception:
+                pass
 
     return ""
 
