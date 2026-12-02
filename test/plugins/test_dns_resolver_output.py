@@ -4,45 +4,51 @@ Tests for dig_scan/digscan.py and nslookup_scan/nslookup.py resolver output pars
     pytest test/plugins/test_dns_resolver_output.py -v
 """
 
-import os
+import importlib.util
 import sys
-import tempfile
 import types
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-_tmp_log = tempfile.mkdtemp()
 
-_stubbed_module_names = []
+def _load_plugin_module(module_name, script_path):
+    """Import a plugin script with temporary dependency stubs, then restore sys.modules."""
+    missing_module = object()
+    previous_modules = {}
+
+    def stub(name, **attributes):
+        previous_modules[name] = sys.modules.get(name, missing_module)
+        module = types.ModuleType(name)
+        for attribute, value in attributes.items():
+            setattr(module, attribute, value)
+        sys.modules[name] = module
+
+    stub("pytz", timezone=lambda tz: tz)
+    stub("conf", tz=None)
+    stub("const", logPath="/tmp")
+    stub("plugin_helper", Plugin_Objects=MagicMock)
+    stub("logger", mylog=lambda *a: None, Logger=MagicMock)
+    stub("helper", get_setting_value=lambda key: "UTC")
+    stub("models")
+    stub("models.device_instance", DeviceInstance=MagicMock)
+
+    spec = importlib.util.spec_from_file_location(module_name, script_path)
+    module = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        for name, previous_module in previous_modules.items():
+            if previous_module is missing_module:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = previous_module
+
+    return module
 
 
-def _stub(name: str, **attrs):
-    """Register a placeholder module in sys.modules if the real one is absent."""
-    if name not in sys.modules:
-        mod = types.ModuleType(name)
-        for k, v in attrs.items():
-            setattr(mod, k, v)
-        sys.modules[name] = mod
-        _stubbed_module_names.append(name)
-
-
-_stub("pytz", timezone=lambda tz: tz)
-_stub("conf", tz=None)
-_stub("const", logPath=_tmp_log)
-_stub("plugin_helper", Plugin_Objects=MagicMock)
-_stub("logger", mylog=lambda *a: None, Logger=MagicMock)
-_stub("helper", get_setting_value=lambda k, default="": "")
-_stub("models")
-_stub("models.device_instance", DeviceInstance=MagicMock)
-
-_test_root = os.path.join(os.path.dirname(__file__), "..", "..", "server", "plugins")
-sys.path.insert(0, os.path.join(_test_root, "dig_scan"))
-sys.path.insert(0, os.path.join(_test_root, "nslookup_scan"))
-
-import digscan  # noqa: E402
-import nslookup  # noqa: E402
-
-for _name in _stubbed_module_names:
-    sys.modules.pop(_name, None)
+_plugins_root = Path(__file__).resolve().parents[2] / "server" / "plugins"
+digscan = _load_plugin_module("digscan", _plugins_root / "dig_scan" / "digscan.py")
+nslookup = _load_plugin_module("nslookup", _plugins_root / "nslookup_scan" / "nslookup.py")
 
 IP = "192.168.10.10"
 

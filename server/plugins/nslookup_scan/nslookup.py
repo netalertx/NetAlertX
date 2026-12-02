@@ -96,7 +96,7 @@ def execute_nslookup(ip, timeout):
         output = subprocess.check_output(
             nslookup_args,
             universal_newlines=True,
-            stderr=subprocess.STDOUT,
+            stderr=subprocess.PIPE,
             timeout=(timeout),
             text=True
         )
@@ -125,10 +125,12 @@ def execute_nslookup(ip, timeout):
 
     except subprocess.CalledProcessError as e:
         # An error occurred, handle it
-        if "NXDOMAIN" in e.output:
+        error_output = e.output or ''
+        error_stderr = e.stderr or ''
+        if "NXDOMAIN" in error_output + error_stderr:
             mylog('verbose', [f'[{pluginName}]', f"No PTR record found for IP: {ip}"])
         else:
-            mylog('verbose', [f'[{pluginName}]', e.output])
+            mylog('verbose', [f'[{pluginName}]', f'{error_output} | stderr: {error_stderr}'])
             # Handle other errors here
         # mylog('verbose', [f'[{pluginName}] ⚠ ERROR - check logs'])
 

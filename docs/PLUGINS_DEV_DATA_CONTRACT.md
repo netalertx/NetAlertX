@@ -11,7 +11,7 @@ Plugins communicate with NetAlertX by writing results to a **pipe-delimited log 
 
 **File Location:** `/tmp/log/plugins/last_result.<PREFIX>.log`
 
-**Format:** Pipe-delimited (`|`), one record per line
+**Format:** Pipe-delimited (`|`), one record per line. Values cannot contain `|`, carriage returns, or newlines; `Plugin_Objects` replaces these delimiter characters with spaces when serializing rows.
 
 **Required Columns:** 9 (mandatory) + up to 4 optional helper columns = 13 total
 

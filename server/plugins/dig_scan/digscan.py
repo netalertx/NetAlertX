@@ -76,6 +76,15 @@ def main():
     return 0
 
 
+def parse_dig_short_output(output):
+    """Return the first non-diagnostic answer line from dig +short output."""
+    for line in output.splitlines():
+        hostname = line.strip()
+        if hostname and not hostname.startswith(';;'):
+            return hostname
+    return ''
+
+
 # ===============================================================================
 # Execute scan
 # ===============================================================================
@@ -96,14 +105,14 @@ def execute_name_lookup(ip, timeout):
         output = subprocess.check_output(
             args,
             universal_newlines=True,
-            stderr=subprocess.STDOUT,
+            stderr=subprocess.PIPE,
             timeout=(timeout),
             text=True
         ).strip()
 
         mylog('verbose', [f'[{pluginName}] DEBUG OUTPUT : {output}'])
 
-        domain_name = output
+        domain_name = parse_dig_short_output(output)
         dns_server = ''
 
         mylog('verbose', [f'[{pluginName}] Domain Name: {domain_name}'])
@@ -111,7 +120,7 @@ def execute_name_lookup(ip, timeout):
         return domain_name, dns_server
 
     except subprocess.CalledProcessError as e:
-        mylog('verbose', [f'[{pluginName}] ⚠ ERROR - {e.output}'])
+        mylog('verbose', [f'[{pluginName}] ⚠ ERROR - {e.output} | stderr: {e.stderr}'])
 
     except subprocess.TimeoutExpired:
         mylog('verbose', [f'[{pluginName}] TIMEOUT - the process forcefully terminated as timeout reached'])

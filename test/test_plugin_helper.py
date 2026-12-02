@@ -1,4 +1,4 @@
-from server.plugins.plugin_helper import Plugin_Object, is_mac, normalize_mac, per_item_timeout, sanitize_plugin_text
+from server.plugins.plugin_helper import Plugin_Object, Plugin_Objects, is_mac, normalize_mac, per_item_timeout, sanitize_plugin_text
 
 
 def test_is_mac_accepts_wildcard():
@@ -84,18 +84,20 @@ def test_sanitize_plugin_text_passes_none_through():
     assert sanitize_plugin_text(None) is None
 
 
-def test_plugin_object_write_cannot_embed_row_or_column_delimiters():
-    obj = Plugin_Object(
+def test_plugin_objects_result_file_cannot_embed_row_or_column_delimiters(tmp_path):
+    result_file = tmp_path / "last_result.TEST.log"
+    plugin_objects = Plugin_Objects(str(result_file))
+    plugin_objects.add_object(
         primaryId="aa:bb:cc:dd:ee:ff",
         secondaryId="192.168.1.10",
         watched1="",
         watched2="bad\nname|pipe",
     )
 
-    line = obj.write()
-    row = line.rstrip("\n")
-    columns = row.split("|")
+    plugin_objects.write_result_file()
 
-    assert line.count("\n") == 1
+    lines = result_file.read_text().splitlines()
+    assert len(lines) == 1
+    columns = lines[0].split("|")
     assert len(columns) == 13
     assert columns[4] == "bad name pipe"
