@@ -57,6 +57,12 @@ def locked_notifications_file(callback):
             f.seek(0)
             f.truncate()
             json.dump(data, f, indent=4)
+            # flock is purely advisory and has no relation to Python's own
+            # write buffering - a concurrent locker that acquires the lock
+            # right after LOCK_UN below would otherwise be free to read
+            # before this write has actually reached the OS, seeing a
+            # truncated file even though the lock was held the whole time.
+            f.flush()
 
             return result
         finally:

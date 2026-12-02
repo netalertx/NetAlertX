@@ -333,21 +333,28 @@ function isValidBase64(str) {
 function isBase64(value) {
   if (typeof value !== "string" || value.trim() === "") return false;
 
-  // Must have valid length
-  if (value.length % 4 !== 0) return false;
+  // atob() accepts unpadded Base64 (the WHATWG "forgiving-base64" decode
+  // algorithm all current browsers implement), so pad value up to a
+  // multiple of 4 before validating rather than rejecting a value atob()
+  // would happily decode. A remainder of 1 is never valid Base64 of any
+  // padding.
+  const padLength = (4 - (value.length % 4)) % 4;
+  if (padLength === 3) return false;
+  const padded = value + "=".repeat(padLength);
 
   // Valid Base64 characters
   const base64Regex = /^[A-Za-z0-9+/]+={0,2}$/;
-  if (!base64Regex.test(value)) return false;
+  if (!base64Regex.test(padded)) return false;
 
 
   try {
     const decoded = atob(value);
 
-    // Re-encode
+    // Re-encode and compare against the normalized (padded) form - btoa()
+    // always emits canonical padding even when the original input omitted it.
     const reencoded = btoa(decoded);
 
-    if (reencoded !== value) return false;
+    if (reencoded !== padded) return false;
 
     // Extra verification:
     // Ensure decoding didn't silently drop bytes (atob bug)

@@ -25,16 +25,25 @@ from unittest.mock import MagicMock, patch
 # ---------------------------------------------------------------------------
 _tmp_log = tempfile.mkdtemp()
 
-_stubbed_module_names = []
+# name -> whatever (real or previously-stubbed) module object was in
+# sys.modules before this file's stub, or _MISSING if there was none - so it
+# can be restored exactly afterward, not just deleted. A plain presence
+# check ("only stub if absent") isn't enough here: pytz in particular may
+# already be the REAL module by the time this file is collected (e.g. a
+# different test file imported messaging.in_app first, which pulls in real
+# pytz via utils.datetime_utils) - real pytz.timezone("") raises
+# UnknownTimeZoneError, since this file's stubbed get_setting_value always
+# returns "". This file's own stub must win regardless of import order.
+_MISSING = object()
+_previous_modules = {}
 
 
 def _stub(name: str, **attrs):
-    if name not in sys.modules:
-        mod = types.ModuleType(name)
-        for k, v in attrs.items():
-            setattr(mod, k, v)
-        sys.modules[name] = mod
-        _stubbed_module_names.append(name)
+    _previous_modules[name] = sys.modules.get(name, _MISSING)
+    mod = types.ModuleType(name)
+    for k, v in attrs.items():
+        setattr(mod, k, v)
+    sys.modules[name] = mod
 
 
 _stub("zeroconf", Zeroconf=MagicMock)
@@ -51,8 +60,11 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "server",
 
 import avahi_scan  # noqa: E402
 
-for _name in _stubbed_module_names:
-    sys.modules.pop(_name, None)
+for _name, _previous in _previous_modules.items():
+    if _previous is _MISSING:
+        sys.modules.pop(_name, None)
+    else:
+        sys.modules[_name] = _previous
 
 
 def test_resolve_mdns_name_does_not_hang_past_its_timeout():
