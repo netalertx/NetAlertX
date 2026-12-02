@@ -2,7 +2,6 @@ import os
 import sys
 import json
 import uuid
-import time
 import fcntl
 
 from flask import jsonify
@@ -21,6 +20,21 @@ NOTIFICATION_API_FILE = apiPath + 'user_notifications.json'
 
 
 def locked_notifications_file(callback):
+    """Run callback(data) under an exclusive lock on the notifications file,
+    then persist whatever in-place mutation callback made back to disk.
+
+    This is the only safe way to read-modify-write
+    NOTIFICATION_API_FILE - every other function in this module that touches
+    the file (read-only or read-modify-write) must go through this or
+    read_notifications_file() below, never open() it directly. A direct
+    open() races against this function's seek(0)+truncate()+dump(): a
+    reader can observe a momentarily-empty file (a bare open("w") truncates
+    before any content is written) or a half-written one, surfacing as
+    json.JSONDecodeError with wildly different messages ("Expecting value:
+    line 1 column 1" for the empty case, a mid-structure error at some large
+    byte offset for the half-written case) depending on exactly when the
+    race lands.
+    """
     # Ensure file exists
     if not os.path.exists(NOTIFICATION_API_FILE):
         with open(NOTIFICATION_API_FILE, "w") as f:
@@ -45,6 +59,31 @@ def locked_notifications_file(callback):
             json.dump(data, f, indent=4)
 
             return result
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
+
+
+def read_notifications_file():
+    """Read-only, lock-protected access to the notifications file.
+
+    Takes a shared lock, so concurrent reads don't block each other, but
+    still excludes locked_notifications_file()'s exclusive write lock - see
+    its docstring for why a plain open() here would be unsafe. Returns an
+    empty list for a missing or corrupt file rather than raising, matching
+    locked_notifications_file()'s own reset-on-corruption behavior.
+    """
+    if not os.path.exists(NOTIFICATION_API_FILE):
+        return []
+
+    with open(NOTIFICATION_API_FILE, "r") as f:
+        fcntl.flock(f, fcntl.LOCK_SH)
+        try:
+            raw = f.read().strip() or "[]"
+            try:
+                return json.loads(raw)
+            except json.JSONDecodeError:
+                mylog("none", "[Notification] Corrupted JSON detected while reading.")
+                return []
         finally:
             fcntl.flock(f, fcntl.LOCK_UN)
 
@@ -80,7 +119,7 @@ def write_notification(content, level="alert", timestamp=None):
     locked_notifications_file(update)
 
     try:
-        unread_count = sum(1 for n in locked_notifications_file(lambda n: n) if n.get("read", 0) == 0)
+        unread_count = sum(1 for n in read_notifications_file() if n.get("read", 0) == 0)
         broadcast_unread_notifications_count(unread_count)
     except Exception as e:
         mylog("none", [f"[Notification] Failed to broadcast unread count: {e}"])
@@ -102,39 +141,24 @@ def remove_old(keepNumberOfEntries):
         mylog("info", "[Notification] No notifications file to clean.")
         return
 
-    # Load existing notifications
+    def trim(notifications):
+        if not isinstance(notifications, list):
+            mylog("none", "[Notification] Invalid format: not a list")
+            return
+        try:
+            notifications.sort(key=lambda x: x["timestamp"], reverse=True)
+        except KeyError:
+            mylog("none", "[Notification] Missing timestamp in one or more entries")
+            return
+        del notifications[keepNumberOfEntries:]
+
     try:
-        with open(NOTIFICATION_API_FILE, "r") as file:
-            file_contents = file.read().strip()
-            if file_contents == "":
-                notifications = []
-            else:
-                notifications = json.loads(file_contents)
-    except Exception as e:
-        mylog("none", f"[Notification] Error reading notifications file: {e}")
+        locked_notifications_file(trim)
+    except OSError as e:
+        mylog("none", f"[Notification] Error reading/writing notifications file: {e}")
         return
 
-    if not isinstance(notifications, list):
-        mylog("none", "[Notification] Invalid format: not a list")
-        return
-
-    # Sort by timestamp descending
-    try:
-        notifications.sort(key=lambda x: x["timestamp"], reverse=True)
-    except KeyError:
-        mylog("none", "[Notification] Missing timestamp in one or more entries")
-        return
-
-    # Trim to the latest entries
-    trimmed = notifications[:keepNumberOfEntries]
-
-    # Write back the trimmed list
-    try:
-        with open(NOTIFICATION_API_FILE, "w") as file:
-            json.dump(trimmed, file, indent=4)
-        mylog("verbose", f"[Notification] Trimmed notifications to latest {keepNumberOfEntries}",)
-    except Exception as e:
-        mylog("none", f"Error writing trimmed notifications file: {e}")
+    mylog("verbose", f"[Notification] Trimmed notifications to latest {keepNumberOfEntries}")
 
 
 def mark_all_notifications_read():
@@ -152,37 +176,13 @@ def mark_all_notifications_read():
     if not os.path.exists(NOTIFICATION_API_FILE):
         return {"success": True}
 
+    def mark_all_read(notifications):
+        for n in notifications:
+            n["read"] = 1
+
     try:
-        # Open file in read/write mode and acquire exclusive lock
-        with open(NOTIFICATION_API_FILE, "r+") as f:
-            fcntl.flock(f, fcntl.LOCK_EX)
-
-            try:
-                # Read file contents
-                file_contents = f.read().strip()
-                if file_contents == "":
-                    notifications = []
-                else:
-                    try:
-                        notifications = json.loads(file_contents)
-                    except json.JSONDecodeError as e:
-                        mylog("none", f"[Notification] Corrupted notifications JSON: {e}")
-                        notifications = []
-
-                # Mark all notifications as read
-                for n in notifications:
-                    n["read"] = 1
-
-                # Rewrite file safely
-                f.seek(0)
-                f.truncate()
-                json.dump(notifications, f, indent=4)
-
-            finally:
-                # Always release file lock
-                fcntl.flock(f, fcntl.LOCK_UN)
-
-    except Exception as e:
+        locked_notifications_file(mark_all_read)
+    except OSError as e:
         mylog("none", f"[Notification] Failed to read/write notifications: {e}")
         return {"success": False, "error": str(e)}
 
@@ -204,9 +204,8 @@ def delete_notifications():
     Returns:
         A JSON response with {"success": True}.
     """
-    with open(NOTIFICATION_API_FILE, "w") as f:
-        json.dump([], f, indent=4)
-        mylog("debug", "[Notification] All notifications deleted.")
+    locked_notifications_file(lambda notifications: notifications.clear())
+    mylog("debug", "[Notification] All notifications deleted.")
 
     # Broadcast unread count update
     try:
@@ -224,63 +223,45 @@ def get_unread_notifications():
     Returns:
         A JSON array of unread notification objects.
     """
-    if not os.path.exists(NOTIFICATION_API_FILE):
-        return jsonify([])
-
-    with open(NOTIFICATION_API_FILE, "r") as f:
-        notifications = json.load(f)
-
+    notifications = read_notifications_file()
     unread = [n for n in notifications if n.get("read", 0) == 0]
     return unread
 
 
-def mark_notification_as_read(guid=None, max_attempts=3):
+def mark_notification_as_read(guid=None):
     """
     Mark a notification as read based on GUID.
     If guid is None, mark all notifications as read.
 
     Args:
         guid (str, optional): The GUID of the notification to mark. Defaults to None.
-        max_attempts (int, optional): Number of attempts to read/write file. Defaults to 3.
 
     Returns:
         dict: {"success": True} on success, {"success": False, "error": "..."} on failure
     """
-    attempts = 0
+    if not os.path.exists(NOTIFICATION_API_FILE):
+        return {"success": True}
 
-    while attempts < max_attempts:
-        try:
-            if os.path.exists(NOTIFICATION_API_FILE) and os.access(
-                NOTIFICATION_API_FILE, os.R_OK | os.W_OK
-            ):
-                with open(NOTIFICATION_API_FILE, "r") as f:
-                    notifications = json.load(f)
+    def mark_read(notifications):
+        for notification in notifications:
+            if guid is None or notification.get("guid") == guid:
+                notification["read"] = 1
+        return notifications
 
-                if notifications is not None:
-                    for notification in notifications:
-                        if guid is None or notification.get("guid") == guid:
-                            notification["read"] = 1
+    try:
+        notifications = locked_notifications_file(mark_read)
+    except OSError as e:
+        error_msg = f"Failed to read/write notification file: {e}"
+        mylog("none", f"[Notification] {error_msg}")
+        return {"success": False, "error": error_msg}
 
-                    with open(NOTIFICATION_API_FILE, "w") as f:
-                        json.dump(notifications, f, indent=4)
+    try:
+        unread_count = sum(1 for n in notifications if n.get("read", 0) == 0)
+        broadcast_unread_notifications_count(unread_count)
+    except Exception as e:
+        mylog("none", [f"[Notification] Failed to broadcast unread count: {e}"])
 
-                    # Broadcast unread count update
-                    try:
-                        unread_count = sum(1 for n in notifications if n.get("read", 0) == 0)
-                        broadcast_unread_notifications_count(unread_count)
-                    except Exception as e:
-                        mylog("none", [f"[Notification] Failed to broadcast unread count: {e}"])
-
-                    return {"success": True}
-        except Exception as e:
-            mylog("none", f"[Notification] Attempt {attempts + 1} failed: {e}")
-
-        attempts += 1
-        time.sleep(0.5)  # Sleep 0.5 seconds before retrying
-
-    error_msg = f"Failed to read/write notification file after {max_attempts} attempts."
-    mylog("none", f"[Notification] {error_msg}")
-    return {"success": False, "error": error_msg}
+    return {"success": True}
 
 
 def update_unread_notifications_count():
@@ -306,26 +287,21 @@ def delete_notification(guid):
     if not os.path.exists(NOTIFICATION_API_FILE):
         return {"success": True}  # Nothing to delete
 
+    def remove_guid(notifications):
+        notifications[:] = [n for n in notifications if n.get("guid") != guid]
+        return notifications
+
     try:
-        with open(NOTIFICATION_API_FILE, "r") as f:
-            notifications = json.load(f)
-
-        # Filter out the notification with the specified GUID
-        filtered_notifications = [n for n in notifications if n.get("guid") != guid]
-
-        # Write the updated notifications back
-        with open(NOTIFICATION_API_FILE, "w") as f:
-            json.dump(filtered_notifications, f, indent=4)
-
-        # Broadcast unread count update
-        try:
-            unread_count = sum(1 for n in filtered_notifications if n.get("read", 0) == 0)
-            broadcast_unread_notifications_count(unread_count)
-        except Exception as e:
-            mylog("none", [f"[Notification] Failed to broadcast unread count: {e}"])
-
-        return {"success": True}
-
-    except Exception as e:
+        filtered_notifications = locked_notifications_file(remove_guid)
+    except OSError as e:
         mylog("none", f"[Notification] Failed to delete notification {guid}: {e}")
         return {"success": False, "error": str(e)}
+
+    # Broadcast unread count update
+    try:
+        unread_count = sum(1 for n in filtered_notifications if n.get("read", 0) == 0)
+        broadcast_unread_notifications_count(unread_count)
+    except Exception as e:
+        mylog("none", [f"[Notification] Failed to broadcast unread count: {e}"])
+
+    return {"success": True}
