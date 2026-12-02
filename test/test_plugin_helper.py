@@ -82,3 +82,20 @@ def test_sanitize_plugin_text_passes_through_clean_text_unchanged():
 
 def test_sanitize_plugin_text_passes_none_through():
     assert sanitize_plugin_text(None) is None
+
+
+def test_plugin_object_write_cannot_embed_row_or_column_delimiters():
+    obj = Plugin_Object(
+        primaryId="aa:bb:cc:dd:ee:ff",
+        secondaryId="192.168.1.10",
+        watched1="",
+        watched2="bad\nname|pipe",
+    )
+
+    line = obj.write()
+    row = line.rstrip("\n")
+    columns = row.split("|")
+
+    assert line.count("\n") == 1
+    assert len(columns) == 13
+    assert columns[4] == "bad name pipe"
