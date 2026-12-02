@@ -102,6 +102,16 @@ class Logger:
             file_print(*args)
 
     def isAbove(self, requestedDebugLevel):
+        # Re-read the live global rather than trusting self.setLvl's
+        # construction-time snapshot - mirrors mylog()'s own self.setLvl =
+        # self._to_num(currentLevel) above. A long-lived instance (e.g. a
+        # module-level `lggr = Logger(get_setting_value(...))` built before
+        # settings have actually loaded) would otherwise stay frozen at
+        # whatever level was active at construction time for the rest of the
+        # process's life, never reflecting a later, correct update to
+        # currentLevel from a different Logger construction once settings
+        # are available.
+        self.setLvl = self._to_num(currentLevel)
         return self.setLvl >= self._to_num(requestedDebugLevel)
 
 
