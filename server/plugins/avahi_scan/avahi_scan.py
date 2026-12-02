@@ -2,6 +2,7 @@
 import os
 import sys
 import socket
+import signal
 import ipaddress
 from zeroconf import Zeroconf
 
@@ -35,6 +36,15 @@ plugin_objects = Plugin_Objects(RESULT_FILE)
 # Helper functions
 # =============================================================================
 
+class _MDNSLookupTimeout(Exception):
+    """Raised by the SIGALRM handler below when a single lookup exceeds its
+    per-device budget."""
+
+
+def _raise_mdns_timeout(signum, frame):
+    raise _MDNSLookupTimeout()
+
+
 def resolve_mdns_name(ip: str, timeout: int = 5) -> str:
     """
     Attempts to resolve a hostname via multicast DNS using the Zeroconf library.
@@ -61,6 +71,15 @@ def resolve_mdns_name(ip: str, timeout: int = 5) -> str:
     else:
         rev_name = ipaddress.ip_address(ip).reverse_pointer
 
+    # socket.getnameinfo() talks directly to the libc resolver and never
+    # goes through a Python socket object, so socket.setdefaulttimeout()
+    # has no effect on it - a SIGALRM is the only portable way to bound a
+    # single slow/unreachable host's lookup. Without this, one unresponsive
+    # device can silently eat the entire run's shared RUN_TIMEOUT budget
+    # (scaled across the device list via config.json's "timeoutMultiplier"),
+    # getting the whole script SIGKILLed with no partial results written.
+    previous_handler = signal.signal(signal.SIGALRM, _raise_mdns_timeout)
+    signal.alarm(max(1, int(timeout)))
     try:
         zeroconf = Zeroconf()
         hostname = socket.getnameinfo((ip, 0), socket.NI_NAMEREQD)[0]
@@ -68,9 +87,13 @@ def resolve_mdns_name(ip: str, timeout: int = 5) -> str:
         if hostname and hostname != ip:
             mylog("debug", [f"[{pluginName}] Found mDNS name (rev_name): {hostname} ({rev_name})"])
             return hostname
+    except _MDNSLookupTimeout:
+        mylog("debug", [f"[{pluginName}] mDNS lookup for {ip} exceeded {timeout}s, skipping"])
     except Exception as e:
         mylog("debug", [f"[{pluginName}] Zeroconf lookup failed for {ip}: {e}"])
     finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous_handler)
         try:
             zeroconf.close()
         except Exception:
