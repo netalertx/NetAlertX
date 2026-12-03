@@ -289,6 +289,17 @@ def sanitize_plugin_text(value):
 
 
 # -------------------------------------------------------------------
+_RESULT_ROW_DELIMITERS_RE = re.compile(r'[\r\n|]')
+
+
+def sanitize_plugin_result_value(value):
+    """Replace result-file row and column delimiter characters with spaces."""
+    if value is None:
+        return value
+    return _RESULT_ROW_DELIMITERS_RE.sub(' ', str(value))
+
+
+# -------------------------------------------------------------------
 def per_item_timeout(run_timeout, item_count, floor=1):
     """
     Divide a RUN_TIMEOUT budget evenly across `item_count` sequential
@@ -359,21 +370,25 @@ class Plugin_Object:
         Write the object details as a string in the
         format required to write the result file.
         """
-        line = "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}\n".format(
-            self.primaryId,
-            self.secondaryId,
-            self.created,
-            self.watched1,
-            self.watched2,
-            self.watched3,
-            self.watched4,
-            self.extra,
-            self.foreignKey,
-            self.helpVal1,
-            self.helpVal2,
-            self.helpVal3,
-            self.helpVal4
-        )
+        values = [
+            sanitize_plugin_result_value(value)
+            for value in (
+                self.primaryId,
+                self.secondaryId,
+                self.created,
+                self.watched1,
+                self.watched2,
+                self.watched3,
+                self.watched4,
+                self.extra,
+                self.foreignKey,
+                self.helpVal1,
+                self.helpVal2,
+                self.helpVal3,
+                self.helpVal4
+            )
+        ]
+        line = "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}\n".format(*values)
         return line
 
 
