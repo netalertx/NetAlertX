@@ -20,16 +20,35 @@ The container has a `security_opt: - no-new-privileges:true` entry (directly in 
 - **File capabilities** - the image sets `+eip` capabilities directly on `arp-scan`, `nmap`, `nbtscan`, and similar binaries (see [Missing capabilities](missing-capabilities.md)). `no-new-privileges` blocks a setcap'd binary from actually using those capabilities on exec.
 - **setuid escalation** - a workaround like setting `ARPSCAN_ARGS` to prefix the command with `sudo` is blocked the same way, since `sudo`'s own privilege escalation is also an exec-time privilege gain.
 
-A fresh `docker exec` session is **not** a fork/exec descendant of PID 1 - it's a separate process the container runtime attaches directly - so it isn't subject to the same flag. This is exactly why manual testing (`docker exec netalertx arp-scan ...`, even as a non-root user) succeeds while the plugin running inside the actual service process fails with the identical command.
+Whether a `docker exec` session inherits the same restriction is not guaranteed - it depends on your Docker/container runtime version and configuration, and some versions apply `no-new-privileges` to exec sessions too. Don't treat "manual `docker exec arp-scan` works, the plugin doesn't" as proof by itself; confirm directly instead:
+
+```bash
+# Main service process (PID 1)
+docker exec netalertx cat /proc/1/status | grep NoNewPrivs
+
+# The exec session itself
+docker exec netalertx sh -c 'cat /proc/self/status | grep NoNewPrivs'
+```
+
+`1` means the restriction is active for that process; `0` means it isn't. If both report `1`, `no-new-privileges` is affecting exec sessions too on your setup, and the permission error has a different cause - re-check `cap_add` and [Missing capabilities](missing-capabilities.md) before assuming this page applies.
 
 ## How to Correct the Issue
 
-Remove the restriction from your docker-compose.yml:
+Remove or change only the `no-new-privileges` entry in your docker-compose.yml - leave any other `security_opt` entries (a custom seccomp profile, AppArmor profile, etc.) in place:
 
 ```yaml
 security_opt:
-  - no-new-privileges:false   # or just remove the security_opt block entirely
+  - no-new-privileges:false   # change or remove just this entry
+  - seccomp:unconfined        # keep other security_opt entries you rely on
 ```
+
+Editing the compose file alone doesn't change an already-running container - recreate it for the new setting to take effect:
+
+```bash
+docker compose up -d
+```
+
+(`docker compose restart` is not enough - it reuses the existing container's configuration rather than picking up the compose file change.)
 
 If your orchestrator or NAS UI enforces `no-new-privileges` at the host level and you can't override it per-container, the only reliable workaround is to bypass the capability mechanism entirely by running as root:
 
