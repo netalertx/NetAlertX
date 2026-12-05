@@ -293,7 +293,13 @@ umount "${INSTALL_DIR}/log" 2>/dev/null || true
 umount "${INSTALL_DIR}/api" 2>/dev/null || true
 
 printf "%b\n" "Creating log api folders if they don't exist"
-mkdir -p "${INSTALL_DIR}/log" "${INSTALL_DIR}/api"
+mkdir -p "${INSTALL_DIR}/log"
+if [ -L "${INSTALL_DIR}/api" ]; then
+    # Git tracks api as a symlink to /tmp/api, whose target may not exist yet.
+    mkdir -p "$(readlink -f "${INSTALL_DIR}/api")"
+else
+    mkdir -p "${INSTALL_DIR}/api"
+fi
 
 printf "%b\n" "--------------------------------------------------------------------------"
 printf "%b\n" "${GREEN}[INSTALLING]                          ${RESET}Mounting log and api folders as tmpfs"
