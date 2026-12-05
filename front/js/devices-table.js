@@ -430,7 +430,7 @@ function initializeDatatable (status) {
         'createdCell': function (td, cellData, rowData, row, col) {
 
           if (!emptyArr.includes(cellData)){
-            $(td).html (atob(cellData));
+            $(td).html (decodeIconHtml(cellData, rowData[mapIndx(COL.devMac)]));
           } else {
             $(td).html ('');
           }

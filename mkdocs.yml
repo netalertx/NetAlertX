@@ -28,6 +28,7 @@ nav:
         - Mount issues: docker-troubleshooting/mount-configuration-issues.md
         - Network mode: docker-troubleshooting/network-mode.md
         - Nginx mount: docker-troubleshooting/nginx-configuration-mount.md
+        - No new privileges: docker-troubleshooting/no-new-privileges.md
         - Port conflicts: docker-troubleshooting/port-conflicts.md
         - Read only: docker-troubleshooting/read-only-filesystem.md
         - Running as root: docker-troubleshooting/running-as-root.md

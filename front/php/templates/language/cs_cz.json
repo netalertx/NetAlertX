@@ -360,6 +360,7 @@
     "Gen_Flapping": "Nestabilní",
     "Gen_Generate": "Nechat vytvořit",
     "Gen_Hour": "Hodina",
+    "Gen_InvalidIcon": "",
     "Gen_InvalidMac": "Neplatná MAC adresa.",
     "Gen_Invalid_Value": "Zadána neplatná hodnota",
     "Gen_LockedDB": "CHYBA – databáze je možná zamčená – Podívejte se do F12 -> Nástroje pro vývojáře -> Konzole. Nebo to zkuste později.",

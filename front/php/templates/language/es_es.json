@@ -362,6 +362,7 @@
     "Gen_Flapping": "Agitado",
     "Gen_Generate": "Generar",
     "Gen_Hour": "",
+    "Gen_InvalidIcon": "",
     "Gen_InvalidMac": "Dirección MAC inválida.",
     "Gen_Invalid_Value": "Un valor inválido fue ingresado",
     "Gen_LockedDB": "Fallo - La base de datos puede estar bloqueada - Pulsa F1 -> Ajustes de desarrolladores -> Consola o prueba más tarde.",

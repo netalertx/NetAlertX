@@ -48,6 +48,7 @@ Procedural knowledge lives in `.github/skills/`. Load the appropriate skill when
 | Coding standards | `code-standards` |
 | Devices table write paths, SQLite triggers, audit logging, `*Source` attribution | `database-patterns` |
 | `process_scan()` call order, CurrentScan/Events/Sessions internals, device presence lifecycle | `scan-pipeline` |
+| `process_plugin_events()`/`execute_plugin()`, idsHash collision resolution, SYNC backlog relay | `plugin-reconciliation` |
 | Write a PRD, design doc, or feature proposal | `prd-writing` |
 
 ## Execution Protocol
