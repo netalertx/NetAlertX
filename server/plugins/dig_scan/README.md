@@ -9,4 +9,5 @@ Plugin for device name discovery via reverse DNS (PTR) lookups, using the [dig](
 ### Notes
 
 - Only useful if your network's DNS server actually has PTR records for local devices (e.g. via your router's DHCP-to-DNS integration); many home networks don't, in which case this plugin will find little to nothing.
+- If the resolver itself times out or refuses connections, the plugin aborts that run without writing results so existing name data is not mistaken for a legitimate empty scan.
 - See the [Name resolution guide](https://docs.netalertx.com/NAME_RESOLUTION) for how this fits alongside the other naming plugins (`AVAHISCAN`, `NBTSCAN`, `NSLOOKUP`).

@@ -11,7 +11,7 @@ import re
 INSTALL_PATH = os.getenv('NETALERTX_APP', '/app')
 sys.path.extend([f"{INSTALL_PATH}/server/plugins", f"{INSTALL_PATH}/server"])
 
-from plugin_helper import Plugin_Objects  # noqa: E402 [flake8 lint suppression]
+from plugin_helper import Plugin_Objects, is_dns_resolver_error  # noqa: E402 [flake8 lint suppression]
 from logger import mylog, Logger  # noqa: E402 [flake8 lint suppression]
 from helper import get_setting_value  # noqa: E402 [flake8 lint suppression]
 from const import logPath  # noqa: E402 [flake8 lint suppression]
@@ -33,6 +33,7 @@ RESULT_FILE = os.path.join(LOG_PATH, f'last_result.{pluginName}.log')
 
 
 def main():
+    """Run reverse DNS lookups and write results unless the resolver itself fails."""
 
     mylog('verbose', [f'[{pluginName}] In script'])
 
@@ -56,7 +57,11 @@ def main():
     # execute_name_lookup('192.168.1.121', timeout)
 
     for device in devices:
-        domain_name, dns_server = execute_nslookup(device['devLastIP'], timeout)
+        domain_name, dns_server, resolver_failed = execute_nslookup(device['devLastIP'], timeout)
+
+        if resolver_failed:
+            mylog('minimal', [f'[{pluginName}] DNS resolver failure for {device["devLastIP"]}; skipping result import for this run'])
+            return 1
 
         if domain_name != '':
             plugin_objects.add_object(
@@ -82,29 +87,26 @@ def main():
 # Execute scan
 # ===============================================================================
 def execute_nslookup(ip, timeout):
-    """
-    Execute the NSLOOKUP command on IP.
-    """
+    """Execute NSLOOKUP for an IP and report whether the resolver itself failed."""
 
     nslookup_args = ['nslookup', ip]
 
     # Execute command
-    output = ""
-
     try:
         # try runnning a subprocess with a forced (timeout)  in case the subprocess hangs
-        output = subprocess.check_output(
+        result = subprocess.run(
             nslookup_args,
-            universal_newlines=True,
-            stderr=subprocess.PIPE,
+            capture_output=True,
             timeout=(timeout),
             text=True
         )
 
+        output = result.stdout or ''
+        error_output = result.stderr or ''
+        combined_output_lower = (output + error_output).lower()
+
         domain_name = ''
         dns_server = ''
-
-        # mylog('verbose', [f'[{pluginName}] DEBUG OUTPUT : {output}'])
 
         # Parse output using case-insensitive regular expressions
         domain_pattern = re.compile(r'name\s*=\s*([^\s]+)', re.IGNORECASE)
@@ -121,31 +123,29 @@ def execute_nslookup(ip, timeout):
             dns_server = server_match.group(1)
             mylog('verbose', [f'[{pluginName}] DNS Server: {dns_server}'])
 
-        return domain_name, dns_server
+        negative_answer = any(
+            marker in combined_output_lower
+            for marker in ('nxdomain', 'non-existent domain', 'no answer')
+        )
+        resolver_failed = False
+        if domain_name == '':
+            resolver_failed = is_dns_resolver_error(combined_output_lower) or (result.returncode != 0 and not negative_answer)
 
-    except subprocess.CalledProcessError as e:
-        # An error occurred, handle it
-        error_output = e.output or ''
-        error_stderr = e.stderr or ''
-        if "NXDOMAIN" in error_output + error_stderr:
-            mylog('verbose', [f'[{pluginName}]', f"No PTR record found for IP: {ip}"])
-        else:
-            mylog('verbose', [f'[{pluginName}]', f'{error_output} | stderr: {error_stderr}'])
-            # Handle other errors here
-        # mylog('verbose', [f'[{pluginName}] ⚠ ERROR - check logs'])
+        if result.returncode != 0:
+            if negative_answer:
+                mylog('verbose', [f'[{pluginName}]', f"No PTR record found for IP: {ip}"])
+            else:
+                mylog('verbose', [f'[{pluginName}]', f'{output} | stderr: {error_output}'])
+
+        return domain_name, dns_server, resolver_failed
 
     except subprocess.TimeoutExpired:
         mylog('verbose', [f'[{pluginName}] TIMEOUT - the process forcefully terminated as timeout reached'])
-
-    if output != "":  # check if the subprocess failed
-
-        mylog('verbose', [f'[{pluginName}] Scan: SUCCESS'])
-
-    return '', ''
+        return '', '', True
 
 
 # ===============================================================================
 # BEGIN
 # ===============================================================================
 if __name__ == '__main__':
-    main()
+    sys.exit(main())
