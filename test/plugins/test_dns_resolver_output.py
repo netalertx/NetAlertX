@@ -4,55 +4,33 @@ Tests for dig_scan/digscan.py and nslookup_scan/nslookup.py resolver output pars
     pytest test/plugins/test_dns_resolver_output.py -v
 """
 
+import contextlib
 import importlib.util
 import sys
+import tempfile
 import types
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 
-def _is_dns_resolver_error(output):
-    """Mirror the pure plugin_helper resolver-error predicate for isolated plugin imports."""
-    if not output:
-        return False
-    output_lower = str(output).lower()
-    return any(
-        marker in output_lower
-        for marker in (
-            "communications error",
-            "connection refused",
-            "no servers could be reached",
-            "no response from server",
-            "timed out",
-        )
-    )
-
-
-def _load_plugin_module(module_name, script_path):
-    """Import a plugin script with temporary dependency stubs, then restore sys.modules."""
+@contextlib.contextmanager
+def _temporary_modules(module_definitions):
+    """Install temporary module objects or attribute dictionaries, then restore sys.modules."""
     missing_module = object()
     previous_modules = {}
 
-    def stub(name, **attributes):
+    for name, definition in module_definitions.items():
         previous_modules[name] = sys.modules.get(name, missing_module)
-        module = types.ModuleType(name)
-        for attribute, value in attributes.items():
-            setattr(module, attribute, value)
+        if isinstance(definition, types.ModuleType):
+            module = definition
+        else:
+            module = types.ModuleType(name)
+            for attribute, value in definition.items():
+                setattr(module, attribute, value)
         sys.modules[name] = module
 
-    stub("pytz", timezone=lambda tz: tz)
-    stub("conf", tz=None)
-    stub("const", logPath="/tmp")
-    stub("plugin_helper", Plugin_Objects=MagicMock, is_dns_resolver_error=_is_dns_resolver_error)
-    stub("logger", mylog=lambda *a: None, Logger=MagicMock)
-    stub("helper", get_setting_value=lambda key: "UTC")
-    stub("models")
-    stub("models.device_instance", DeviceInstance=MagicMock)
-
-    spec = importlib.util.spec_from_file_location(module_name, script_path)
-    module = importlib.util.module_from_spec(spec)
     try:
-        spec.loader.exec_module(module)
+        yield
     finally:
         for name, previous_module in previous_modules.items():
             if previous_module is missing_module:
@@ -60,14 +38,60 @@ def _load_plugin_module(module_name, script_path):
             else:
                 sys.modules[name] = previous_module
 
+
+def _exec_module_from_path(module_name, script_path):
+    """Execute a Python file as a module without registering it in sys.modules."""
+    spec = importlib.util.spec_from_file_location(module_name, script_path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
     return module
 
 
+def _load_production_plugin_helper(script_path):
+    """Import the production plugin helper with only its import-time runtime dependencies stubbed."""
+    with tempfile.TemporaryDirectory() as temp_dir:
+        config_path = Path(temp_dir) / "app.conf"
+        config_path.write_text('TIMEZONE = "UTC"\n', encoding="utf-8")
+        datetime_utils = types.ModuleType("utils.datetime_utils")
+        datetime_utils.timeNowUTC = lambda: "now"
+
+        with _temporary_modules({
+            "pytz": {"timezone": lambda tz: tz, "all_timezones": ["UTC"]},
+            "const": {"default_tz": "UTC", "fullConfPath": str(config_path)},
+            "logger": {"mylog": lambda *a: None, "Logger": MagicMock},
+            "utils": {"__path__": [], "datetime_utils": datetime_utils},
+            "utils.datetime_utils": datetime_utils,
+            "helper": {"get_setting_value": lambda key: "UTC"},
+        }):
+            return _exec_module_from_path("production_plugin_helper", script_path)
+
+
+def _load_plugin_module(module_name, script_path, plugin_helper_module):
+    """Import a plugin script with temporary dependency stubs, then restore sys.modules."""
+    with _temporary_modules({
+        "pytz": {"timezone": lambda tz: tz},
+        "conf": {"tz": None},
+        "const": {"logPath": "/tmp"},
+        "plugin_helper": plugin_helper_module,
+        "logger": {"mylog": lambda *a: None, "Logger": MagicMock},
+        "helper": {"get_setting_value": lambda key: "UTC"},
+        "models": {"__path__": []},
+        "models.device_instance": {"DeviceInstance": MagicMock},
+    }):
+        return _exec_module_from_path(module_name, script_path)
+
+
 _plugins_root = Path(__file__).resolve().parents[2] / "server" / "plugins"
-digscan = _load_plugin_module("digscan", _plugins_root / "dig_scan" / "digscan.py")
-nslookup = _load_plugin_module("nslookup", _plugins_root / "nslookup_scan" / "nslookup.py")
+production_plugin_helper = _load_production_plugin_helper(_plugins_root / "plugin_helper.py")
+digscan = _load_plugin_module("digscan", _plugins_root / "dig_scan" / "digscan.py", production_plugin_helper)
+nslookup = _load_plugin_module("nslookup", _plugins_root / "nslookup_scan" / "nslookup.py", production_plugin_helper)
 
 IP = "192.168.10.10"
+
+
+def test_plugins_use_production_resolver_error_predicate():
+    assert digscan.is_dns_resolver_error is production_plugin_helper.is_dns_resolver_error
+    assert nslookup.is_dns_resolver_error is production_plugin_helper.is_dns_resolver_error
 
 
 def _run_main_with_lookup(module, lookup_function_name, lookup_result):
