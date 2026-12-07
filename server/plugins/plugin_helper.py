@@ -300,6 +300,24 @@ def sanitize_plugin_result_value(value):
 
 
 # -------------------------------------------------------------------
+_DNS_RESOLVER_ERROR_MARKERS = (
+    'communications error',
+    'connection refused',
+    'no servers could be reached',
+    'no response from server',
+    'timed out',
+)
+
+
+def is_dns_resolver_error(output):
+    """Return True when command output indicates the DNS resolver itself could not be reached."""
+    if not output:
+        return False
+    output_lower = str(output).lower()
+    return any(marker in output_lower for marker in _DNS_RESOLVER_ERROR_MARKERS)
+
+
+# -------------------------------------------------------------------
 def per_item_timeout(run_timeout, item_count, floor=1):
     """
     Divide a RUN_TIMEOUT budget evenly across `item_count` sequential
