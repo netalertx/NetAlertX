@@ -22,8 +22,8 @@ Use the official installation guides at first and use community content as suppl
 
 Community-built companion hardware/firmware that works with NetAlertX, maintained independently of this repo. Open an issue in the respective project's repo for support, not here.
 
-- 📦 [netalertx_cyd_satellite](https://github.com/mauricio-camayo/netalertx_cyd_satellite) - ESP32 CYD firmware that runs `WIFICANARY` checks and an ARP sweep, pushing both to a hub via the [`SYNC` plugin](https://docs.netalertx.com/plugins/sync). No prebuilt binaries - build it yourself with PlatformIO.
-- 📦 [netalertx_rpi0_satellite](https://github.com/mauricio-camayo/netalertx_rpi0_satellite) - Raspberry Pi Zero W build that runs NetAlertX natively (no Docker) with `ARPSCAN` + `WIFICANARY` + `SYNC`, with an optional e-ink display and web page. Requires NetAlertX v26.11.0 or newer on the hub (`WIFICANARY` scan-timeout fix). The "Update NetAlertX" web button hasn't been tested on real hardware yet - see the project's README.
+- 📦 [NetAlertX_cyd_satellite](https://github.com/netalertx/NetAlertX_cyd_satellite) - ESP32 CYD firmware that runs `WIFICANARY` checks and an ARP sweep, pushing both to a hub via the [`SYNC` plugin](https://docs.netalertx.com/plugins/sync). No prebuilt binaries - build it yourself with PlatformIO.
+- 📦 [NetAlertX_rpi0_satellite](https://github.com/netalertx/NetAlertX_rpi0_satellite) - Raspberry Pi Zero W build that runs NetAlertX natively (no Docker) with `ARPSCAN` + `WIFICANARY` + `SYNC`, with an optional e-ink display and web page. Requires NetAlertX v26.11.0 or newer on the hub (`WIFICANARY` scan-timeout fix). The "Update NetAlertX" web button hasn't been tested on real hardware yet - see the project's README.
 
 Maintainer and point of contact for both: [mauricio-camayo](https://github.com/mauricio-camayo).
 
