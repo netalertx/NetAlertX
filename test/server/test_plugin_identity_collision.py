@@ -1,12 +1,27 @@
 """
-Tests for the identity-hash collision guard in process_plugin_events().
+Tests for resolve_duplicate_identities() in process_plugin_events() - what
+happens when two or more events in the same plugin run resolve to the same
+idsHash (same sanitized primaryId + secondaryId).
 
-If two events in the same plugin run resolve to the same idsHash (same
-sanitized primaryId + secondaryId), nothing in the merge loop expects that -
-merging both into the same Plugins_Objects row would silently conflate two
-distinct discovered identities. process_plugin_events() now rejects the
-whole run's batch (persists nothing) when this happens, without picking a
-winner, and leaves a run with no collision unaffected.
+Originally (Sept 2026), this was a fatal guard: any such collision rejected
+the whole run's batch, persisting nothing, logging once. That was meant to
+catch a plugin script bug duplicating its own output within one run. It
+turned out to also fire on a completely legitimate case once SYNC entered the
+picture: a hub whose own schedule is slower than a SYNC node's delivery
+cadence accumulates more than one backlog file from that node between its own
+runs, and decode_and_rename_files() processes all of them in one pass - the
+same node reporting the same device across two backlog files is normal, not a
+bug, but it collided on idsHash exactly like the thing the guard was built to
+catch. Worse, because the guard rejected the *entire* batch rather than just
+the colliding identity, it took every *other* device in that cycle's batch
+down with it - sync-sourced or purely local, related to the backlog or not.
+
+Fixed by never rejecting: pick a deterministic winner for a colliding group,
+log every loser, and let every other device in the batch persist normally.
+Local wins over sync (a node's own direct observation is authoritative over
+a remote node's view of the same device); otherwise the most recently
+reported (`dateTimeChanged`) entry wins, with list order as the final
+tie-break for an exact timestamp tie.
 
 Run from inside the NetAlertX container - server/plugin.py isn't importable
 standalone outside it (real conf/database/api imports).
@@ -55,24 +70,71 @@ def _no_report_on(key, default=""):
     return default
 
 
-class TestCollisionRejectsWholeBatch:
-    def test_colliding_events_persist_nothing(self, plugin_db, monkeypatch):
+class TestCollisionResolvesToWinnerNeverRejectsBatch:
+    """The core behavior change: a colliding identity resolves to one winner
+    instead of discarding the whole run."""
+
+    def test_identical_colliding_events_persist_once(self, plugin_db, monkeypatch):
+        """Two events for the same identity with identical data (the common
+        SYNC backlog case - the same node's two accumulated files both
+        reporting the same, unchanged device) - no real ambiguity, keep one."""
         db, conn = plugin_db
         monkeypatch.setattr("plugin.get_setting_value", _no_report_on)
 
         plugin = make_plugin_dict(PREFIX)
         events = [
-            make_plugin_event_row(PREFIX, "device_A", secondary_id="sec"),
-            make_plugin_event_row(PREFIX, "device_A", secondary_id="sec", watched1="different"),
+            make_plugin_event_row(PREFIX, "device_A", secondary_id="sec", watched1="v1"),
+            make_plugin_event_row(PREFIX, "device_A", secondary_id="sec", watched1="v1"),
         ]
 
         process_plugin_events(db, plugin, events)
 
-        assert plugin_objects_rows(conn, PREFIX) == []
+        rows = plugin_objects_rows(conn, PREFIX)
+        assert len(rows) == 1
+        assert rows[0][2] == "device_A"
+
+    def test_differing_colliding_events_most_recent_wins(self, plugin_db, monkeypatch):
+        db, conn = plugin_db
+        monkeypatch.setattr("plugin.get_setting_value", _no_report_on)
+
+        plugin = make_plugin_dict(PREFIX)
+        events = [
+            make_plugin_event_row(
+                PREFIX, "device_A", secondary_id="sec", watched1="older",
+                changed="2026-01-01 00:00:00",
+            ),
+            make_plugin_event_row(
+                PREFIX, "device_A", secondary_id="sec", watched1="newer",
+                changed="2026-01-01 00:05:00",
+            ),
+        ]
+
+        process_plugin_events(db, plugin, events)
+
+        rows = plugin_objects_rows(conn, PREFIX)
+        assert len(rows) == 1
+        assert rows[0][6] == "newer"  # watchedValue1
+
+    def test_unrelated_device_in_same_batch_survives_a_collision(self, plugin_db, monkeypatch):
+        """The whole point of the fix: a collision between two unrelated
+        identities must never collateral-damage a third, uninvolved device in
+        the same batch - this is what "reject the whole batch" used to break."""
+        db, conn = plugin_db
+        monkeypatch.setattr("plugin.get_setting_value", _no_report_on)
+
+        plugin = make_plugin_dict(PREFIX)
+        events = [
+            make_plugin_event_row(PREFIX, "device_A", secondary_id="sec", watched1="v1"),
+            make_plugin_event_row(PREFIX, "device_A", secondary_id="sec", watched1="v2"),
+            make_plugin_event_row(PREFIX, "device_C", watched1="unrelated"),
+        ]
+
+        process_plugin_events(db, plugin, events)
+
+        ids = {r[2] for r in plugin_objects_rows(conn, PREFIX)}
+        assert "device_C" in ids, "an unrelated device must survive a collision elsewhere in the batch"
 
     def test_collision_does_not_touch_preexisting_objects(self, plugin_db, monkeypatch):
-        """A rejected batch must not modify unrelated, already-persisted
-        objects from prior runs either."""
         db, conn = plugin_db
         monkeypatch.setattr("plugin.get_setting_value", _no_report_on)
 
@@ -90,24 +152,112 @@ class TestCollisionRejectsWholeBatch:
         process_plugin_events(db, plugin, events)
 
         rows = plugin_objects_rows(conn, PREFIX)
-        assert len(rows) == 1
-        assert rows[0][2] == "existing_device"
+        ids = {r[2] for r in rows}
+        assert "existing_device" in ids
+        assert "device_A" in ids, "the colliding identity itself must still resolve and persist, not just survive unrelated rows"
 
-    def test_collision_logged_via_mylog_none(self, plugin_db, monkeypatch):
+    def test_collision_logs_the_loser(self, plugin_db, monkeypatch):
         db, conn = plugin_db
         monkeypatch.setattr("plugin.get_setting_value", _no_report_on)
         calls = []
         monkeypatch.setattr(plugin_module, "mylog", lambda level, msg: calls.append((level, msg)))
 
         plugin = make_plugin_dict(PREFIX)
+        # Explicit, ordered timestamps so the discarded entry (the older one,
+        # "v1") is deterministic by the most-recent-wins rule, not by
+        # incidentally relying on the list-order tie-break.
         events = [
-            make_plugin_event_row(PREFIX, "device_A", secondary_id="sec"),
-            make_plugin_event_row(PREFIX, "device_A", secondary_id="sec"),
+            make_plugin_event_row(
+                PREFIX, "device_A", secondary_id="sec", watched1="v1",
+                changed="2026-01-01 00:00:00",
+            ),
+            make_plugin_event_row(
+                PREFIX, "device_A", secondary_id="sec", watched1="v2",
+                changed="2026-01-01 00:05:00",
+            ),
         ]
 
         process_plugin_events(db, plugin, events)
 
-        assert any(level == "none" and "collision" in msg for level, msg in calls)
+        assert any(
+            "identity collision" in str(msg) and "discarding" in str(msg) and "v1" in str(msg)
+            for _level, msg in calls
+        ), "the discarded entry (v1, the older one) must be logged by value, not silently dropped"
+
+
+class TestCrossSourceDuplicateLocalWins:
+    """A hub's own local collection and a SYNC-relayed node both reporting the
+    same real device in one cycle - the common case whenever they share
+    network visibility. idsHash doesn't encode syncHubNodeName, so this
+    collides exactly like the backlog case above; local must win."""
+
+    def test_local_and_sync_event_for_same_device_both_persist(self, plugin_db, monkeypatch):
+        db, conn = plugin_db
+        monkeypatch.setattr("plugin.get_setting_value", _no_report_on)
+
+        plugin = make_plugin_dict(PREFIX)
+        events = [
+            make_plugin_event_row(PREFIX, "device_A", sync_hub_node_name=None),
+            make_plugin_event_row(PREFIX, "device_A", sync_hub_node_name="Node_1"),
+            make_plugin_event_row(PREFIX, "device_B"),
+        ]
+
+        process_plugin_events(db, plugin, events)
+
+        rows = plugin_objects_rows(conn, PREFIX)
+        ids = {r[2] for r in rows}
+        assert ids == {"device_A", "device_B"}
+
+    def test_local_event_wins_when_local_and_sync_disagree(self, plugin_db, monkeypatch):
+        """Local wins regardless of timestamp - a node's own direct
+        observation is authoritative over a remote node's view of it, even if
+        the remote event happens to be more recent."""
+        db, conn = plugin_db
+        monkeypatch.setattr("plugin.get_setting_value", _no_report_on)
+
+        plugin = make_plugin_dict(PREFIX)
+        events = [
+            make_plugin_event_row(
+                PREFIX, "device_A", watched1="local-value",
+                sync_hub_node_name=None, changed="2026-01-01 00:00:00",
+            ),
+            make_plugin_event_row(
+                PREFIX, "device_A", watched1="sync-value",
+                sync_hub_node_name="Node_1", changed="2026-01-01 00:05:00",
+            ),
+        ]
+
+        process_plugin_events(db, plugin, events)
+
+        rows = plugin_objects_rows(conn, PREFIX)
+        assert len(rows) == 1
+        assert rows[0][6] == "local-value"
+
+    def test_two_sync_nodes_reporting_same_device_most_recent_wins(self, plugin_db, monkeypatch):
+        """Two different SYNC nodes reporting the same device (e.g. it's
+        visible from both node segments) - no local entry to prefer, so this
+        falls back to the same most-recent-wins rule as a same-node backlog
+        collision."""
+        db, conn = plugin_db
+        monkeypatch.setattr("plugin.get_setting_value", _no_report_on)
+
+        plugin = make_plugin_dict(PREFIX)
+        events = [
+            make_plugin_event_row(
+                PREFIX, "device_A", watched1="v1",
+                sync_hub_node_name="Node_1", changed="2026-01-01 00:00:00",
+            ),
+            make_plugin_event_row(
+                PREFIX, "device_A", watched1="v2",
+                sync_hub_node_name="Node_2", changed="2026-01-01 00:05:00",
+            ),
+        ]
+
+        process_plugin_events(db, plugin, events)
+
+        rows = plugin_objects_rows(conn, PREFIX)
+        assert len(rows) == 1
+        assert rows[0][6] == "v2"
 
 
 class TestNoCollisionBehavesAsBefore:

@@ -360,6 +360,7 @@
     "Gen_Flapping": "",
     "Gen_Generate": "",
     "Gen_Hour": "",
+    "Gen_InvalidIcon": "",
     "Gen_InvalidMac": "",
     "Gen_Invalid_Value": "",
     "Gen_LockedDB": "FEIL - DB kan være låst - Sjekk F12 Dev tools -> Konsoll eller prøv senere.",

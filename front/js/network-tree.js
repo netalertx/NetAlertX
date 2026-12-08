@@ -266,7 +266,7 @@ function initTree(myHierarchy)
         // Build HTML for individual nodes in the network diagram
         deviceIcon = (!emptyArr.includes(nodeData.data.devIcon)) ?
                   `<div class="netIcon">
-                        ${atob(nodeData.data.devIcon)}
+                        ${decodeIconHtml(nodeData.data.devIcon, nodeData.data.devMac)}
                   </div>` : "";
         devicePort = `<div  class="netPort"
                             style="width:${emSize}em;height:${emSize}em">

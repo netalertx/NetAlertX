@@ -360,6 +360,7 @@
     "Gen_Flapping": "フラッピング",
     "Gen_Generate": "生成",
     "Gen_Hour": "時",
+    "Gen_InvalidIcon": "",
     "Gen_InvalidMac": "無効なMacアドレス。",
     "Gen_Invalid_Value": "無効な値が入力されました",
     "Gen_LockedDB": "エラー - DBがロックされている可能性があります - F12で開発者ツール→コンソールを確認するか、後で試してください。",

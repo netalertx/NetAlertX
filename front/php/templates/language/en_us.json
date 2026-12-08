@@ -360,6 +360,7 @@
     "Gen_Flapping": "Flapping",
     "Gen_Generate": "Generate",
     "Gen_Hour": "Hour",
+    "Gen_InvalidIcon": "Invalid icon data",
     "Gen_InvalidMac": "Invalid Mac address.",
     "Gen_Invalid_Value": "An invalid value was entered",
     "Gen_LockedDB": "ERROR - DB might be locked - Check F12 Dev tools -> Console or try later.",

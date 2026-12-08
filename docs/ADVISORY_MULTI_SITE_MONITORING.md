@@ -45,6 +45,15 @@ Some environments cannot be scanned directly due to:
 
 [Sync Nodes](./REMOTE_NETWORKS.md) solve this by running discovery locally and forwarding only inventory and monitoring data to the hub.
 
+#### Example: Dedicated Hardware Sync Nodes
+
+A Sync Node doesn't need to be a full server - it can be purpose-built, low-cost hardware dedicated to one remote site. Two community projects (maintained independently of this repo) implement the Node role on minimal hardware:
+
+* An ESP32-based ([CYD](https://github.com/netalertx/NetAlertX_cyd_satellite)) node running an ARP sweep and [`WIFICANARY`](https://github.com/netalertx/NetAlertX/blob/main/server/plugins/wificanary/) rogue-AP checks, pushing both to the hub over `SYNC` - useful for a branch or customer site where you want coverage without any always-on server.
+* A Raspberry Pi Zero W ([RPI0](https://github.com/netalertx/NetAlertX_rpi0_satellite)) node running NetAlertX itself natively (no Docker) with `ARPSCAN` + `WIFICANARY` + `SYNC`, plus an optional e-ink display for on-site status at a glance.
+
+Both are concrete implementations of the Node role above, scanning locally and forwarding only inventory/monitoring data to the hub - see [Community Projects](./COMMUNITY_GUIDES.md#community-projects) for details and maintainer contact.
+
 ---
 
 ## Architecture Overview

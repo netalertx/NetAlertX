@@ -11,6 +11,7 @@ from selenium.webdriver.chrome.service import Service
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
+from selenium.common.exceptions import WebDriverException
 
 # Configuration
 BASE_URL = os.getenv("UI_BASE_URL", "http://localhost:20211")
@@ -126,10 +127,19 @@ def api_post(endpoint, api_token, data=None, timeout=5):
 
 # --- Page load and element wait helpers (used by UI tests) ---
 def wait_for_page_load(driver, timeout=10):
-    """Wait until the browser reports the document readyState is 'complete'."""
-    WebDriverWait(driver, timeout).until(
-        lambda d: d.execute_script("return document.readyState") == "complete"
-    )
+    """Wait until the browser reports the document readyState is 'complete'.
+    Treats the transient WebDriverException Chrome raises when execute_script
+    races the tail end of an in-flight navigation ("aborted by navigation: Not
+    attached to an active page") as "not ready yet" rather than a hard
+    failure - a single poll landing in that window shouldn't fail the whole
+    wait, since the next poll (bounded by the same timeout) succeeds once the
+    navigation actually settles."""
+    def _ready(d):
+        try:
+            return d.execute_script("return document.readyState") == "complete"
+        except WebDriverException:
+            return False
+    WebDriverWait(driver, timeout).until(_ready)
 
 
 def wait_for_element_by_css(driver, css_selector, timeout=10):

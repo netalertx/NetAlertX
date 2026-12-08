@@ -333,7 +333,8 @@ function isValidBase64(str) {
 function isBase64(value) {
   if (typeof value !== "string" || value.trim() === "") return false;
 
-  // Must have valid length
+  // Base64 length must be a multiple of 4, otherwise short plain-text values
+  // (e.g. "abcde") would be misclassified as already-encoded settings.
   if (value.length % 4 !== 0) return false;
 
   // Valid Base64 characters
@@ -344,7 +345,7 @@ function isBase64(value) {
   try {
     const decoded = atob(value);
 
-    // Re-encode
+    // Re-encode and compare to detect non-canonical input
     const reencoded = btoa(decoded);
 
     if (reencoded !== value) return false;
@@ -361,6 +362,39 @@ function isBase64(value) {
   } catch (e) {
     return false;
   }
+}
+
+// Tracks (context, value) pairs we've already console.warn'd about for
+// invalid base64 icon data, so repeated re-renders (table redraws, tree
+// recalculation, etc.) don't spam the console with the same bad value.
+const warnedInvalidIconValues = new Set();
+
+/**
+ * Safely decode a base64-encoded icon HTML/SVG string for rendering (used
+ * for devIcon and custom-property icons). A device/property with corrupted
+ * or non-base64 icon data would otherwise throw an uncaught DOMException
+ * from atob() and crash rendering for every row in whatever loop/table/tree
+ * is drawing it, not just the one bad item - fall back to a visible warning
+ * icon instead. `context` identifies the caller for the dedup key and the
+ * console warning (e.g. a device MAC).
+ */
+function decodeIconHtml(value, context) {
+  // atob() accepts unpadded Base64, so re-pad before validating icon data
+  // (a remainder of 1 is never valid). isBase64() itself stays strict because
+  // settings encoding relies on its length requirement.
+  if (typeof value === "string" && value.length % 4 !== 1) {
+    const padded = value + "=".repeat((4 - (value.length % 4)) % 4);
+    if (isBase64(padded)) {
+      return atob(padded);
+    }
+  }
+
+  const warnKey = `${context}:${value}`;
+  if (!warnedInvalidIconValues.has(warnKey)) {
+    warnedInvalidIconValues.add(warnKey);
+    console.warn(`Invalid icon data (not valid base64) for ${context}:`, value);
+  }
+  return `<i class="fa-solid fa-triangle-exclamation text-yellow" title="${getString("Gen_InvalidIcon")}"></i>`;
 }
 
 

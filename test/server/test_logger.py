@@ -90,6 +90,38 @@ def test_valid_log_level_still_updates_current_level():
     assert logger_mod.currentLevel == "debug"
 
 
+def test_isAbove_reflects_a_later_currentLevel_update_not_a_construction_time_snapshot():
+    """Regression for the SYNC plugin notification-spam bug: a module-level
+    Logger instance built during startup, before settings have actually
+    loaded (table_settings.json lives on ephemeral tmpfs and doesn't exist
+    yet at that point - e.g. server/api_server/sync_endpoint.py's own
+    module-level `lggr = Logger(get_setting_value('LOG_LEVEL'))`), gets an
+    invalid/empty LOG_LEVEL input. Per
+    test_invalid_log_level_does_not_downgrade_existing_valid_level above,
+    that correctly keeps whatever currentLevel already was at that point -
+    conf.py's hardcoded "verbose" baseline, since nothing valid has loaded
+    yet. Later in the same startup sequence, plugin_manager's own
+    Logger(get_setting_value("LOG_LEVEL")) construction (server/plugin.py)
+    correctly updates currentLevel to the user's real setting once settings
+    have actually loaded. mylog() re-reads currentLevel fresh on every call
+    and picks this up correctly; isAbove() did not - it trusted its own
+    construction-time self.setLvl snapshot, so any long-lived instance built
+    during the early race stayed frozen at the stale level for the rest of
+    the process's life, regardless of what the user configures afterward."""
+    logger_mod.currentLevel = "verbose"  # conf.py's hardcoded baseline pre-settings-load
+    stale_instance = logger_mod.Logger("")  # get_setting_value() pre-importConfigs()
+
+    # Later in startup, a different Logger construction (plugin_manager's own)
+    # correctly learns the user's real setting.
+    logger_mod.Logger("minimal")
+
+    assert not stale_instance.isAbove("verbose"), (
+        "a Logger instance built before settings loaded must reflect a later, "
+        "correct currentLevel update - not stay frozen at its construction-time "
+        "snapshot for the rest of the process's life"
+    )
+
+
 def test_none_level_blocks_root_logger_for_third_party_loggers(monkeypatch):
     """LOG_LEVEL='none' (including the invalid-input fallback when there is
     no prior valid level) must actually block third-party library logging

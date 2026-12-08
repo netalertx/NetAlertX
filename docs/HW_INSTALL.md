@@ -87,3 +87,9 @@ wget https://raw.githubusercontent.com/jokob-sk/NetAlertX/main/install/ubuntu24/
 ```bash
 wget https://raw.githubusercontent.com/jokob-sk/NetAlertX/main/install/proxmox/proxmox-install-netalertx.sh -O proxmox-install-netalertx.sh && chmod +x proxmox-install-netalertx.sh && ./proxmox-install-netalertx.sh
 ```
+
+## 📥 Raspberry Pi Zero W (Satellite Sync Node)
+
+> [!NOTE]
+> A separate, independently-maintained project - not this repo's install script. Runs NetAlertX natively (no Docker) as a lightweight [Sync Node](./ADVISORY_MULTI_SITE_MONITORING.md#example-dedicated-hardware-sync-nodes) with `ARPSCAN` + `WIFICANARY` + `SYNC`, plus an optional e-ink display and web page. Requires NetAlertX v26.11.0 or newer on the hub.
+> Maintained by [mauricio-camayo](https://github.com/mauricio-camayo) - see [NetAlertX_rpi0_satellite](https://github.com/netalertx/NetAlertX_rpi0_satellite) for installation instructions.

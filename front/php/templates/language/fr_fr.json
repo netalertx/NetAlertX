@@ -360,6 +360,7 @@
     "Gen_Flapping": "Bagotage",
     "Gen_Generate": "Générer",
     "Gen_Hour": "Heure",
+    "Gen_InvalidIcon": "",
     "Gen_InvalidMac": "Adresse MAC invalide.",
     "Gen_Invalid_Value": "Une valeur invalide a été renseignée",
     "Gen_LockedDB": "Erreur - La base de données est peut-être verrouillée - Vérifier avec les outils de dév via F12 -> Console ou essayer plus tard.",

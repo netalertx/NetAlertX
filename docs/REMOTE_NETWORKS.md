@@ -58,7 +58,7 @@ Using supplementing plugins that employ alternate discovery methods is one of th
 
 ### Workaround: Multiple NetAlertX Instances if you have servers in all networks
 
-If you have servers in different networks, you can set up separate NetAlertX instances on those subnets and synchronize the results into one instance using the [`SYNC` plugin](https://docs.netalertx.com/plugins/sync).
+If you have servers in different networks, you can set up separate NetAlertX instances on those subnets and synchronize the results into one instance using the [`SYNC` plugin](https://docs.netalertx.com/plugins/sync). You don't need a full server at each site either - see [Dedicated Hardware Sync Nodes](./ADVISORY_MULTI_SITE_MONITORING.md#example-dedicated-hardware-sync-nodes) for community-built examples running on an ESP32 or Raspberry Pi Zero.
 
 > [!TIP]
 > The [`SYNC_BEHAVIOR`](https://docs.netalertx.com/plugins/sync#hub-device-write-behavior-sync_behavior) setting controls how the hub handles newly discovered devices from nodes - whether it inherits node config, overwrites on every sync, or applies its own `NEWDEV` defaults.

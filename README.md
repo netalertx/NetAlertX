@@ -100,7 +100,7 @@ The [workflows module](https://docs.netalertx.com/WORKFLOWS) automates IT govern
 
 ### MSP & Multi-Site Monitoring
 
-NetAlertX enables centralized monitoring across remote sites and isolated environments through Sync Nodes for VLANs and branch offices, providing unified visibility of assets across multiple networks. It supports [NOC-style wallboard dashboards](https://docs.netalertx.com/ADVISORY_EYES_ON_GLASS/), [Prometheus metrics export](https://docs.netalertx.com/API_METRICS/), workflow automation for device governance, and distributed discovery with centralized alerting for scalable network operations.
+NetAlertX enables centralized monitoring across remote sites and isolated environments through Sync Nodes for VLANs and branch offices, providing unified visibility of assets across multiple networks. It supports [NOC-style wallboard dashboards](https://docs.netalertx.com/ADVISORY_EYES_ON_GLASS/), [Prometheus metrics export](https://docs.netalertx.com/API_METRICS/), workflow automation for device governance, and distributed discovery with centralized alerting for scalable network operations. A Sync Node can run on dedicated hardware instead of a full server - see [community-built node examples](https://docs.netalertx.com/ADVISORY_MULTI_SITE_MONITORING/#example-dedicated-hardware-sync-nodes) (ESP32, Raspberry Pi Zero W).
 
 
 ## Documentation
