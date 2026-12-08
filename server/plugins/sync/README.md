@@ -182,8 +182,8 @@ Initially, I had one virtual machine (VM) with 6 network cards, one for each VLA
 
 A node doesn't need to be a VM or full server - two community-built, independently-maintained projects run the Node role on dedicated hardware:
 
-- [netalertx_cyd_satellite](https://github.com/mauricio-camayo/netalertx_cyd_satellite) - ESP32 CYD firmware running `WIFICANARY` checks and an ARP sweep, pushed to the hub via this plugin.
-- [netalertx_rpi0_satellite](https://github.com/mauricio-camayo/netalertx_rpi0_satellite) - Raspberry Pi Zero W running NetAlertX natively (no Docker) with `ARPSCAN` + `WIFICANARY` + `SYNC`.
+- [NetAlertX_cyd_satellite](https://github.com/netalertx/NetAlertX_cyd_satellite) - ESP32 CYD firmware running `WIFICANARY` checks and an ARP sweep, pushed to the hub via this plugin.
+- [NetAlertX_rpi0_satellite](https://github.com/netalertx/NetAlertX_rpi0_satellite) - Raspberry Pi Zero W running NetAlertX natively (no Docker) with `ARPSCAN` + `WIFICANARY` + `SYNC`.
 
 Maintainer and point of contact for both: [mauricio-camayo](https://github.com/mauricio-camayo).
 
