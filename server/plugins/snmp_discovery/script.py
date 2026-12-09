@@ -30,6 +30,11 @@ RESULT_FILE = os.path.join(LOG_PATH, f'last_result.{pluginName}.log')
 
 
 def main():
+    """
+    Query each configured router's SNMP arp table, write discovered devices
+    to the result file, and exit non-zero without overwriting that file if
+    every router's snmpwalk failed/timed out this cycle.
+    """
     mylog('verbose', f"[{pluginName}] In script ")
 
     # init global variables
@@ -48,11 +53,13 @@ def main():
 
     plugin_objects = Plugin_Objects(RESULT_FILE)
 
-    # True if any router's snmpwalk failed/timed out - distinct from a
-    # router legitimately returning no entries, so a partial run (some
-    # routers failed, others succeeded) doesn't look identical to a clean
-    # "found nothing" result that's safe for the core runner to trust.
-    any_failed = False
+    # failed_count tracks routers whose snmpwalk failed/timed out - distinct
+    # from a router legitimately returning no entries, since a real failure
+    # isn't the same as a clean "found nothing" result. Only treated as a
+    # fully untrusted run (see below) when every router failed - a partial
+    # failure still has real, trustworthy data from the routers that worked.
+    failed_count = 0
+    total_commands = 0
 
     if values.routers:
         snmpWalkCmds = values.routers.split('=')[1].replace('\'', '')
@@ -61,6 +68,8 @@ def main():
             commands = snmpWalkCmds.split(',')
         else:
             commands = [snmpWalkCmds]
+
+        total_commands = len(commands)
 
         for cmd in commands:
             mylog('verbose', [f"[{pluginName}] Router snmpwalk command: ", cmd])
@@ -79,11 +88,11 @@ def main():
                         timeout=(timeoutSetting)
                     )
                 except subprocess.CalledProcessError as e:
-                    any_failed = True
+                    failed_count += 1
                     mylog('none', [f"[{pluginName}] ERROR: ", e.output])
                     continue
                 except subprocess.TimeoutExpired:
-                    any_failed = True
+                    failed_count += 1
                     mylog('none', [f"[{pluginName}] TIMEOUT - snmpwalk forcefully terminated for: ", cmd])
                     continue
 
@@ -170,14 +179,22 @@ def main():
                                 foreignKey  = handleEmpty(macAddress)
                             )
 
+    if failed_count > 0:
+        mylog('none', [f"[{pluginName}] One or more routers failed/timed out this cycle."])
+
+    if total_commands > 0 and failed_count == total_commands:
+        # Every router failed - there's no trustworthy data at all this run.
+        # Don't overwrite the last known-good result file (sync.py forwards
+        # whatever's on disk with no awareness of this script's exit code)
+        # and exit non-zero so the core runner's subprocess_ok tracking
+        # excludes this cycle locally too - same all-or-nothing semantics a
+        # full script crash already has today.
+        mylog('none', [f"[{pluginName}] Every router failed - not overwriting the last known-good result."])
+        sys.exit(1)
+
     mylog('verbose', [f"[{pluginName}] Entries found: ", len(plugin_objects)])
 
     plugin_objects.write_result_file()
-
-    if any_failed:
-        msg = f"[{pluginName}] One or more routers failed/timed out this cycle - exiting non-zero so this run's results aren't trusted as complete."
-        mylog('none', [msg])
-        sys.exit(1)
 
 
 # BEGIN

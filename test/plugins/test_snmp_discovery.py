@@ -109,10 +109,14 @@ def test_numeric_oid_branch_tolerates_repeated_whitespace_between_bytes():
     assert call_kwargs["foreignKey"] == "2c:f4:32:18:61:43"
 
 
-def test_timeout_does_not_crash_the_script():
-    """Verify that a timed-out snmpwalk command does not raise or add any
-    discovery objects, and that main() still exits non-zero so the core
-    runner's subprocess_ok tracking excludes this incomplete run."""
+def test_total_failure_exits_and_does_not_overwrite_last_result():
+    """When every router in the run times out, there's no trustworthy data
+    at all - main() must exit non-zero (matching the framework's existing
+    full-crash semantics) and must not call write_result_file(), since
+    server/plugins/sync/sync.py forwards whatever's on disk to the hub with
+    no awareness of this script's own exit code - overwriting a real
+    previous result with an empty one would make the hub trust a false
+    "found nothing" snapshot."""
     plugin_objects = MagicMock()
 
     with patch.object(snmp_discovery, "Plugin_Objects", return_value=plugin_objects), \
@@ -123,19 +127,22 @@ def test_timeout_does_not_crash_the_script():
 
     assert exc_info.value.code != 0
     plugin_objects.add_object.assert_not_called()
+    plugin_objects.write_result_file.assert_not_called()
 
 
 def test_one_failed_router_does_not_hide_a_successful_one():
     """A timeout/error on one router in a comma-separated list must not be
-    indistinguishable from "queried fine, found nothing" - main() must still
-    exit non-zero even though a different router in the same run succeeded,
-    so the core runner doesn't trust this cycle's partial result as complete."""
+    indistinguishable from "queried fine, found nothing", but it also must
+    not make main() discard the *other*, successful router's real data -
+    that would be a worse outcome than today's per-router failure handling,
+    not a safer one. Partial failure: write the real data, don't exit."""
     plugin_objects = MagicMock()
     good_output = 'mib-2.3.1.1.2.15.1.192.168.1.14 "2C F4 32 18 61 43 "\n'
 
     calls = {"n": 0}
 
     def fake_check_output(*args, **kwargs):
+        """Time out on the first router, succeed on every call after that."""
         calls["n"] += 1
         if calls["n"] == 1:
             raise subprocess.TimeoutExpired(cmd=ROUTER_CMD, timeout=60)
@@ -144,11 +151,10 @@ def test_one_failed_router_does_not_hide_a_successful_one():
     with patch.object(snmp_discovery, "Plugin_Objects", return_value=plugin_objects), \
          patch("subprocess.check_output", side_effect=fake_check_output), \
          patch.object(sys, "argv", ["script.py", f"routers={ROUTER_CMD},{ROUTER_CMD}"]):
-        with pytest.raises(SystemExit) as exc_info:
-            snmp_discovery.main()
+        snmp_discovery.main()  # must not raise
 
-    assert exc_info.value.code != 0
     assert plugin_objects.add_object.call_count == 1  # the successful router's device is still kept
+    plugin_objects.write_result_file.assert_called_once()
 
 
 def test_all_three_output_formats_agree_on_mac_case():

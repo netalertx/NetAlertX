@@ -32,7 +32,10 @@ RESULT_FILE = os.path.join(LOG_PATH, f'last_result.{pluginName}.log')
 
 
 def main():
-
+    """
+    Run nmap's broadcast-dhcp-discover script to find DHCP servers on the
+    local network and write each discovered server as a plugin object.
+    """
     mylog('verbose', ['[DHCPSRVS] In script'])
 
     last_run_logfile = open(RESULT_FILE, 'a')
