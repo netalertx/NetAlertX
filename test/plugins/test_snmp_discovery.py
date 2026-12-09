@@ -14,6 +14,7 @@ modules are stubbed out automatically before the script is imported.
 """
 
 import importlib.util
+import subprocess
 import sys
 import types
 from pathlib import Path
@@ -104,6 +105,21 @@ def test_numeric_oid_branch_tolerates_repeated_whitespace_between_bytes():
     call_kwargs = plugin_objects.add_object.call_args_list[0].kwargs
     assert call_kwargs["primaryId"] == "2c:f4:32:18:61:43"
     assert call_kwargs["foreignKey"] == "2c:f4:32:18:61:43"
+
+
+def test_timeout_does_not_crash_the_script():
+    """subprocess.check_output() raising TimeoutExpired must not propagate
+    uncaught - it previously had no try/except at all, so a single slow
+    router's snmpwalk call crashed the whole script, losing results for
+    every other router in the same `routers` argument too."""
+    plugin_objects = MagicMock()
+
+    with patch.object(snmp_discovery, "Plugin_Objects", return_value=plugin_objects), \
+         patch("subprocess.check_output", side_effect=subprocess.TimeoutExpired(cmd=ROUTER_CMD, timeout=60)), \
+         patch.object(sys, "argv", ["script.py", f"routers={ROUTER_CMD}"]):
+        snmp_discovery.main()  # must not raise
+
+    plugin_objects.add_object.assert_not_called()
 
 
 def test_all_three_output_formats_agree_on_mac_case():

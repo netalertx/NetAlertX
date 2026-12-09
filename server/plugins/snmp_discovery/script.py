@@ -65,12 +65,19 @@ def main():
             probes = 1  # N probes
 
             for _ in range(probes):
-                output = subprocess.check_output(
-                    snmpwalkArgs,
-                    universal_newlines=True,
-                    stderr=subprocess.STDOUT,
-                    timeout=(timeoutSetting)
-                )
+                try:
+                    output = subprocess.check_output(
+                        snmpwalkArgs,
+                        universal_newlines=True,
+                        stderr=subprocess.STDOUT,
+                        timeout=(timeoutSetting)
+                    )
+                except subprocess.CalledProcessError as e:
+                    mylog('none', [f"[{pluginName}] ERROR: ", e.output])
+                    continue
+                except subprocess.TimeoutExpired:
+                    mylog('none', [f"[{pluginName}] TIMEOUT - snmpwalk forcefully terminated for: ", cmd])
+                    continue
 
                 mylog('verbose', [f"[{pluginName}] output: ", output])
 

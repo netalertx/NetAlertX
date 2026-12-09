@@ -41,7 +41,7 @@ def main():
     plugin_objects = Plugin_Objects(RESULT_FILE)
     timeoutSec = get_setting_value('DHCPSRVS_RUN_TIMEOUT')
 
-    nmapArgs = ['sudo', 'nmap', '--privileged', '--script', 'broadcast-dhcp-discover']
+    nmapArgs = ['nmap', '--privileged', '--script', 'broadcast-dhcp-discover']
 
     try:
         # Number of DHCP discovery probes to send

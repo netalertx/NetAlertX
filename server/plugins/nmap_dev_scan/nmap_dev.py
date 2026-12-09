@@ -122,6 +122,9 @@ def execute_scan_on_interface(interface, timeout, args):
         error_type = type(e).__name__
         result = ""
         mylog('verbose', [f'[{pluginName}] ERROR: ', error_type])
+    except subprocess.TimeoutExpired:
+        result = ""
+        mylog('verbose', [f'[{pluginName}] TIMEOUT - nmap forcefully terminated for interface: ', interface])
 
     return result
 
