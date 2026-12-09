@@ -137,7 +137,7 @@ def test_one_failed_router_does_not_hide_a_successful_one():
     that would be a worse outcome than today's per-router failure handling,
     not a safer one. Partial failure: write the real data, don't exit."""
     plugin_objects = MagicMock()
-    good_output = 'mib-2.3.1.1.2.15.1.192.168.1.14 "2C F4 32 18 61 43 "\n'
+    good_output = 'mib-2.3.1.1.2.15.1.192.168.1.14 "2c f4 32 18 61 43 "\n'
 
     calls = {"n": 0}
 
