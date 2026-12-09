@@ -23,6 +23,9 @@ _previous_modules = {}
 
 
 def _stub(name: str, **attrs):
+    """Replace sys.modules[name] with a bare module carrying the given attributes,
+    recording whatever was there before (a real module, or _MISSING) so it can be
+    restored exactly afterward instead of just deleted."""
     _previous_modules[name] = sys.modules.get(name, _MISSING)
     mod = types.ModuleType(name)
     for k, v in attrs.items():
@@ -70,3 +73,38 @@ def test_execute_scan_on_interface_still_returns_output_on_success():
         result = nmap_dev.execute_scan_on_interface("--interface=eth0", 5, "nmap --privileged -sn")
 
     assert result == "<xml>ok</xml>"
+
+
+def test_execute_scan_reports_failure_when_any_interface_times_out():
+    """A per-interface timeout must not be indistinguishable from "scanned fine,
+    found nothing" - execute_scan() must report that this run was incomplete
+    even when other interfaces succeeded, so main() can exit non-zero and the
+    core runner's subprocess_ok tracking excludes this cycle's local rows
+    rather than trusting a partial scan as a clean zero-devices result."""
+    calls = {"n": 0}
+
+    def fake_check_output(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise subprocess.TimeoutExpired(cmd="nmap", timeout=5)
+        return "<xml><host/></xml>"
+
+    with patch("nmap_dev.subprocess.check_output", side_effect=fake_check_output), \
+         patch("nmap_dev.parse_nmap_xml", return_value=[{"ip": "1.2.3.4", "mac": "aa:bb:cc:dd:ee:ff", "name": "", "vendor": "", "interface": ""}]):
+        devices, any_failed = nmap_dev.execute_scan(
+            ["--interface=eth0", "--interface=eth1"], 5, False, "nmap --privileged -sn"
+        )
+
+    assert any_failed is True
+    assert len(devices) == 1  # the successful interface's device is still kept
+
+
+def test_execute_scan_reports_no_failure_when_everything_succeeds():
+    """Regression guard: a clean run across every interface must not be
+    flagged as failed."""
+    with patch("nmap_dev.subprocess.check_output", return_value="<xml><host/></xml>"), \
+         patch("nmap_dev.parse_nmap_xml", return_value=[]):
+        devices, any_failed = nmap_dev.execute_scan(["--interface=eth0"], 5, False, "nmap --privileged -sn")
+
+    assert any_failed is False
+    assert devices == []

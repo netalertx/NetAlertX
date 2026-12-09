@@ -48,6 +48,12 @@ def main():
 
     plugin_objects = Plugin_Objects(RESULT_FILE)
 
+    # True if any router's snmpwalk failed/timed out - distinct from a
+    # router legitimately returning no entries, so a partial run (some
+    # routers failed, others succeeded) doesn't look identical to a clean
+    # "found nothing" result that's safe for the core runner to trust.
+    any_failed = False
+
     if values.routers:
         snmpWalkCmds = values.routers.split('=')[1].replace('\'', '')
 
@@ -73,9 +79,11 @@ def main():
                         timeout=(timeoutSetting)
                     )
                 except subprocess.CalledProcessError as e:
+                    any_failed = True
                     mylog('none', [f"[{pluginName}] ERROR: ", e.output])
                     continue
                 except subprocess.TimeoutExpired:
+                    any_failed = True
                     mylog('none', [f"[{pluginName}] TIMEOUT - snmpwalk forcefully terminated for: ", cmd])
                     continue
 
@@ -165,6 +173,11 @@ def main():
     mylog('verbose', [f"[{pluginName}] Entries found: ", len(plugin_objects)])
 
     plugin_objects.write_result_file()
+
+    if any_failed:
+        msg = f"[{pluginName}] One or more routers failed/timed out this cycle - exiting non-zero so this run's results aren't trusted as complete."
+        mylog('none', [msg])
+        sys.exit(1)
 
 
 # BEGIN

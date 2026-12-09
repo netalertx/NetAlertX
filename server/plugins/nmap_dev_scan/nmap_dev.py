@@ -49,7 +49,7 @@ def main():
     # Initialize the Plugin obj output file
     plugin_objects = Plugin_Objects(RESULT_FILE)
 
-    unique_devices = execute_scan(subnets, timeout, fakeMac, args)
+    unique_devices, scan_failed = execute_scan(subnets, timeout, fakeMac, args)
 
     mylog('verbose', [f'[{pluginName}] Devices found: {len(unique_devices)}'])
 
@@ -69,6 +69,11 @@ def main():
 
     plugin_objects.write_result_file()
 
+    if scan_failed:
+        msg = f"[{pluginName}] One or more interfaces failed/timed out this cycle - exiting non-zero so this run's results aren't trusted as complete."
+        mylog('none', [msg])
+        sys.exit(1)
+
     mylog('verbose', [f'[{pluginName}] Script finished'])
 
     return 0
@@ -78,7 +83,16 @@ def main():
 # Execute scan
 # ===============================================================================
 def execute_scan(subnets_list, timeout, fakeMac, args):
+    """
+    Scan every interface in subnets_list and return (devices_list, any_failed).
+
+    any_failed is True if any interface's scan crashed/timed out - distinct
+    from an interface legitimately returning no hosts, so the caller can
+    signal an incomplete run (exit non-zero) rather than reporting a partial
+    scan as a clean "nothing found" result.
+    """
     devices_list = []
+    any_failed = False
 
     for interface in subnets_list:
         nmap_output = execute_scan_on_interface(interface, timeout, args)
@@ -97,10 +111,13 @@ def execute_scan(subnets_list, timeout, fakeMac, args):
                     # Log an error if either IP or MAC address is missing
                     mylog('verbose', [f"[{pluginName}] Skipped (Not enough info in output): ", device])
         else:
-            # Log an error if nmap output is empty
+            # Empty output means execute_scan_on_interface() hit an error or
+            # timeout, not that nmap ran and legitimately found nothing -
+            # a successful -oX - call always emits a non-empty XML document.
+            any_failed = True
             mylog('verbose', [f"[{pluginName}] No output received for interface: ", interface])
 
-    return devices_list
+    return devices_list, any_failed
 
 
 def execute_scan_on_interface(interface, timeout, args):

@@ -5,11 +5,11 @@ nmap already has cap_net_raw,cap_net_admin+eip via setcap in the image (same
 as arp-scan, nbtscan, etc.) - it doesn't need sudo. Prefixing the command
 with sudo makes nmap sudo's child, not this script's direct child, so a
 subprocess timeout only kills sudo and leaves nmap orphaned holding the
-output pipe open (the exact bug fixed in NMAPDEV for issue #1912). sudo can
-also simply refuse to run at all in some environments (e.g. a data
-directory on a filesystem that doesn't preserve Unix permissions, making
-/etc/sudoers appear world-writable) for reasons that have nothing to do
-with NetAlertX.
+output pipe open (the same bug pattern fixed in NMAPDEV's own scanner
+invocation). sudo can also simply refuse to run at all in some environments
+(e.g. a data directory on a filesystem that doesn't preserve Unix
+permissions, making /etc/sudoers appear world-writable) for reasons that
+have nothing to do with NetAlertX.
 """
 
 import ast
@@ -19,6 +19,8 @@ from pathlib import Path
 
 
 def test_nmap_args_do_not_use_sudo():
+    """Verify dhcp_servers/script.py's nmapArgs list invokes nmap directly,
+    with no sudo prefix, so nmap stays the subprocess's direct child."""
     source = Path(__file__).resolve().parents[2] / "server" / "plugins" / "dhcp_servers" / "script.py"
     content = source.read_text()
 

@@ -20,6 +20,8 @@ import types
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 
 def _load_snmp_discovery_module():
     missing_module = object()
@@ -108,18 +110,45 @@ def test_numeric_oid_branch_tolerates_repeated_whitespace_between_bytes():
 
 
 def test_timeout_does_not_crash_the_script():
-    """subprocess.check_output() raising TimeoutExpired must not propagate
-    uncaught - it previously had no try/except at all, so a single slow
-    router's snmpwalk call crashed the whole script, losing results for
-    every other router in the same `routers` argument too."""
+    """Verify that a timed-out snmpwalk command does not raise or add any
+    discovery objects, and that main() still exits non-zero so the core
+    runner's subprocess_ok tracking excludes this incomplete run."""
     plugin_objects = MagicMock()
 
     with patch.object(snmp_discovery, "Plugin_Objects", return_value=plugin_objects), \
          patch("subprocess.check_output", side_effect=subprocess.TimeoutExpired(cmd=ROUTER_CMD, timeout=60)), \
          patch.object(sys, "argv", ["script.py", f"routers={ROUTER_CMD}"]):
-        snmp_discovery.main()  # must not raise
+        with pytest.raises(SystemExit) as exc_info:
+            snmp_discovery.main()
 
+    assert exc_info.value.code != 0
     plugin_objects.add_object.assert_not_called()
+
+
+def test_one_failed_router_does_not_hide_a_successful_one():
+    """A timeout/error on one router in a comma-separated list must not be
+    indistinguishable from "queried fine, found nothing" - main() must still
+    exit non-zero even though a different router in the same run succeeded,
+    so the core runner doesn't trust this cycle's partial result as complete."""
+    plugin_objects = MagicMock()
+    good_output = 'mib-2.3.1.1.2.15.1.192.168.1.14 "2C F4 32 18 61 43 "\n'
+
+    calls = {"n": 0}
+
+    def fake_check_output(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise subprocess.TimeoutExpired(cmd=ROUTER_CMD, timeout=60)
+        return good_output
+
+    with patch.object(snmp_discovery, "Plugin_Objects", return_value=plugin_objects), \
+         patch("subprocess.check_output", side_effect=fake_check_output), \
+         patch.object(sys, "argv", ["script.py", f"routers={ROUTER_CMD},{ROUTER_CMD}"]):
+        with pytest.raises(SystemExit) as exc_info:
+            snmp_discovery.main()
+
+    assert exc_info.value.code != 0
+    assert plugin_objects.add_object.call_count == 1  # the successful router's device is still kept
 
 
 def test_all_three_output_formats_agree_on_mac_case():
