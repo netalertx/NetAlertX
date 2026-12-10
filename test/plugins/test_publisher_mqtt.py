@@ -275,3 +275,63 @@ class TestPublishMqttBoundedRetry:
         mqtt.publish_mqtt(client, "topic", {"ssid": "Bob's WiFi!"})
         published_payload = client.publish.call_args.kwargs["payload"]
         assert json.loads(published_payload) == {"ssid": "Bob's WiFi!"}
+
+
+class TestPublishNotificationsPublisherDedup:
+    """publish_notifications() must ask for only its own undelivered
+    notifications and mark every notification it attempts as published
+    (even a malformed-JSON or a failed publish_mqtt() call), preventing a
+    container restart from causing MQTT to resend a notification it already
+    processed."""
+
+    def _run_with_two_notifications(self, extra_patches=None):
+        mqtt.mqtt_connected_to_broker = True
+        notifications_instance = MagicMock()
+        notifications_instance.getNew.return_value = [
+            {"GUID": "guid-a", "JSON": '{"text": "a"}', "Text": "a", "HTML": ""},
+            {"GUID": "guid-b", "JSON": '{"text": "b"}', "Text": "b", "HTML": ""},
+        ]
+
+        patches = [patch.object(mqtt, "NotificationInstance", return_value=notifications_instance)]
+        if extra_patches:
+            patches.extend(extra_patches)
+
+        for p in patches:
+            p.start()
+        try:
+            mqtt.publish_notifications(db=MagicMock(), mqtt_client=MagicMock())
+        finally:
+            for p in patches:
+                p.stop()
+
+        return notifications_instance
+
+    def test_getNew_is_called_with_own_plugin_name(self):
+        notifications_instance = self._run_with_two_notifications()
+        notifications_instance.getNew.assert_called_once_with(mqtt.pluginName)
+
+    def test_mark_published_called_for_every_notification_even_on_publish_failure(self):
+        notifications_instance = self._run_with_two_notifications(
+            extra_patches=[patch.object(mqtt, "publish_mqtt", side_effect=[None, Exception("broker unreachable")])]
+        )
+
+        marked_guids = [c.args[0] for c in notifications_instance.markPublished.call_args_list]
+        assert marked_guids == ["guid-a", "guid-b"]
+        for call in notifications_instance.markPublished.call_args_list:
+            assert call.args[1] == mqtt.pluginName
+
+    def test_mark_published_called_even_when_json_payload_is_malformed(self):
+        """A notification whose stored JSON column fails to decode is
+        `continue`d past (never published) - it must still be marked, since
+        retrying won't fix malformed JSON, and leaving it unmarked would
+        make every publisher resend it forever."""
+        mqtt.mqtt_connected_to_broker = True
+        notifications_instance = MagicMock()
+        notifications_instance.getNew.return_value = [
+            {"GUID": "guid-bad", "JSON": "{not valid json", "Text": "a", "HTML": ""},
+        ]
+
+        with patch.object(mqtt, "NotificationInstance", return_value=notifications_instance):
+            mqtt.publish_notifications(db=MagicMock(), mqtt_client=MagicMock())
+
+        notifications_instance.markPublished.assert_called_once_with("guid-bad", mqtt.pluginName)

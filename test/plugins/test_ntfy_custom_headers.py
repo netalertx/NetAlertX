@@ -188,3 +188,44 @@ def test_send_drops_an_unsendable_custom_header_but_still_posts():
 
     assert "X-Bad" not in headers
     assert headers["P-Access-Token"] == "token456"
+
+
+class TestMainPublisherDedup:
+    """main() must ask for only its own undelivered notifications and mark
+    every notification it attempts as published, regardless of whether the
+    send succeeded - preventing a container restart from causing ntfy to
+    resend a notification it already processed."""
+
+    def _run_main_with_two_notifications(self, send_results):
+        notifications = MagicMock()
+        notifications.getNew.return_value = [
+            {"GUID": "guid-a", "HTML": "<b>a</b>", "Text": "a"},
+            {"GUID": "guid-b", "HTML": "<b>b</b>", "Text": "b"},
+        ]
+
+        with patch.object(ntfy, "NotificationInstance", return_value=notifications), \
+                patch.object(ntfy, "check_config", return_value=True), \
+                patch.object(ntfy, "get_setting_value", lambda key: SEND_SETTINGS.get(key, "")), \
+                patch.object(ntfy, "DB"), \
+                patch.object(ntfy, "Plugin_Objects", return_value=MagicMock()), \
+                patch.object(ntfy, "send", side_effect=send_results):
+            ntfy.main()
+
+        return notifications
+
+    def test_getNew_is_called_with_own_plugin_name(self):
+        notifications = self._run_main_with_two_notifications([("ok", 200), ("ok", 200)])
+        notifications.getNew.assert_called_once_with(ntfy.pluginName)
+
+    def test_mark_published_called_for_every_notification_even_on_failure(self):
+        # ntfy.send() never raises - a failure is caught internally and
+        # returned as (error_text, '') or a non-200 status code.
+        notifications = self._run_main_with_two_notifications([
+            ("ok", 200),
+            ("connection refused", ""),
+        ])
+
+        marked_guids = [c.args[0] for c in notifications.markPublished.call_args_list]
+        assert marked_guids == ["guid-a", "guid-b"]
+        for call in notifications.markPublished.call_args_list:
+            assert call.args[1] == ntfy.pluginName

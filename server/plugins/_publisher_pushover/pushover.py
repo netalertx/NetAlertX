@@ -49,8 +49,8 @@ def main():
     # Create a NotificationInstance instance
     notifications = NotificationInstance(db)
 
-    # Retrieve new notifications
-    new_notifications = notifications.getNew()
+    # Retrieve new notifications this publisher hasn't already processed
+    new_notifications = notifications.getNew(pluginName)
 
     # Process the new notifications
     for notification in new_notifications:
@@ -68,6 +68,10 @@ def main():
             extra="null",
             foreignKey=notification["GUID"],
         )
+
+        # Record this attempt so a crash before the end-of-cycle status
+        # flip can't cause this notification to be resent to this publisher.
+        notifications.markPublished(notification["GUID"], pluginName)
 
     plugin_objects.write_result_file()
 
