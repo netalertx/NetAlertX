@@ -390,7 +390,7 @@ def run_plugin(command, set_RUN_TIMEOUT, plugin):
         )
     except subprocess.CalledProcessError as e:
         mylog("none", [e.output])
-        mylog("none", "[Plugins] ⚠ ERROR - enable LOG_LEVEL=debug and check logs")
+        mylog("none", f"[Plugins] Plugin {plugin['unique_prefix']} exited non-zero - see output above, or set LOG_LEVEL=debug for more detail.")
         return None
     except subprocess.TimeoutExpired:
         mylog("none", f"[Plugins] ⚠ ERROR - TIMEOUT - the plugin {plugin['unique_prefix']} forcefully terminated as timeout reached. Increase TIMEOUT setting and scan interval.")
