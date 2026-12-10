@@ -32,7 +32,10 @@ RESULT_FILE = os.path.join(LOG_PATH, f'last_result.{pluginName}.log')
 
 
 def main():
-
+    """
+    Run nmap's broadcast-dhcp-discover script to find DHCP servers on the
+    local network and write each discovered server as a plugin object.
+    """
     mylog('verbose', ['[DHCPSRVS] In script'])
 
     last_run_logfile = open(RESULT_FILE, 'a')
@@ -41,7 +44,7 @@ def main():
     plugin_objects = Plugin_Objects(RESULT_FILE)
     timeoutSec = get_setting_value('DHCPSRVS_RUN_TIMEOUT')
 
-    nmapArgs = ['sudo', 'nmap', '--privileged', '--script', 'broadcast-dhcp-discover']
+    nmapArgs = ['nmap', '--privileged', '--script', 'broadcast-dhcp-discover']
 
     try:
         # Number of DHCP discovery probes to send

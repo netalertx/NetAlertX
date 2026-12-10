@@ -49,7 +49,7 @@ def main():
     # Initialize the Plugin obj output file
     plugin_objects = Plugin_Objects(RESULT_FILE)
 
-    unique_devices = execute_scan(subnets, timeout, fakeMac, args)
+    unique_devices, any_failed, all_failed = execute_scan(subnets, timeout, fakeMac, args)
 
     mylog('verbose', [f'[{pluginName}] Devices found: {len(unique_devices)}'])
 
@@ -67,6 +67,19 @@ def main():
             foreignKey  = device['mac']
         )
 
+    if any_failed:
+        mylog('none', [f"[{pluginName}] One or more interfaces failed/timed out this cycle."])
+
+    if all_failed:
+        # Every interface failed - there's no trustworthy data at all this
+        # run. Don't overwrite the last known-good result file (sync.py
+        # forwards whatever's on disk with no awareness of this script's
+        # exit code) and exit non-zero so the core runner's subprocess_ok
+        # tracking excludes this cycle locally too - same all-or-nothing
+        # semantics a full script crash already has today.
+        mylog('none', [f"[{pluginName}] Every interface failed - not overwriting the last known-good result."])
+        sys.exit(1)
+
     plugin_objects.write_result_file()
 
     mylog('verbose', [f'[{pluginName}] Script finished'])
@@ -78,7 +91,20 @@ def main():
 # Execute scan
 # ===============================================================================
 def execute_scan(subnets_list, timeout, fakeMac, args):
+    """
+    Scan every interface in subnets_list and return (devices_list, any_failed, all_failed).
+
+    any_failed is True if any interface's scan crashed/timed out - distinct
+    from an interface legitimately returning no hosts, since a successful
+    -oX - call always emits a non-empty XML document. all_failed is True
+    only when every interface failed, i.e. there is no trustworthy data at
+    all this cycle - a caller should only treat the whole run as untrusted
+    in that case. Treating a partial failure the same as a total one would
+    discard the interfaces that *did* succeed too, which is a worse outcome
+    than today's existing per-interface-failure behavior, not a safer one.
+    """
     devices_list = []
+    failed_count = 0
 
     for interface in subnets_list:
         nmap_output = execute_scan_on_interface(interface, timeout, args)
@@ -97,13 +123,19 @@ def execute_scan(subnets_list, timeout, fakeMac, args):
                     # Log an error if either IP or MAC address is missing
                     mylog('verbose', [f"[{pluginName}] Skipped (Not enough info in output): ", device])
         else:
-            # Log an error if nmap output is empty
+            failed_count += 1
             mylog('verbose', [f"[{pluginName}] No output received for interface: ", interface])
 
-    return devices_list
+    any_failed = failed_count > 0
+    all_failed = len(subnets_list) > 0 and failed_count == len(subnets_list)
+    return devices_list, any_failed, all_failed
 
 
 def execute_scan_on_interface(interface, timeout, args):
+    """
+    Run nmap against a single interface and return its raw XML output, or
+    "" if the call failed or timed out.
+    """
     # Remove unsupported VLAN flags
     interface = re.sub(r'--vlan=\S+', '', interface).strip()
 
@@ -122,6 +154,9 @@ def execute_scan_on_interface(interface, timeout, args):
         error_type = type(e).__name__
         result = ""
         mylog('verbose', [f'[{pluginName}] ERROR: ', error_type])
+    except subprocess.TimeoutExpired:
+        result = ""
+        mylog('verbose', [f'[{pluginName}] TIMEOUT - nmap forcefully terminated for interface: ', interface])
 
     return result
 

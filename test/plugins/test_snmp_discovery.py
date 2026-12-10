@@ -14,10 +14,13 @@ modules are stubbed out automatically before the script is imported.
 """
 
 import importlib.util
+import subprocess
 import sys
 import types
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 
 def _load_snmp_discovery_module():
@@ -104,6 +107,51 @@ def test_numeric_oid_branch_tolerates_repeated_whitespace_between_bytes():
     call_kwargs = plugin_objects.add_object.call_args_list[0].kwargs
     assert call_kwargs["primaryId"] == "2c:f4:32:18:61:43"
     assert call_kwargs["foreignKey"] == "2c:f4:32:18:61:43"
+
+
+def test_total_failure_exits_and_does_not_overwrite_last_result():
+    """When every router in the run times out, there's no trustworthy data
+    at all - main() must exit non-zero (matching the framework's existing
+    full-crash semantics) and must not call write_result_file(), since
+    server/plugins/sync/sync.py forwards whatever's on disk to the hub with
+    no awareness of this script's own exit code - overwriting a real
+    previous result with an empty one would make the hub trust a false
+    "found nothing" snapshot."""
+    plugin_objects = MagicMock()
+
+    with patch.object(snmp_discovery, "Plugin_Objects", return_value=plugin_objects), \
+         patch("subprocess.check_output", side_effect=subprocess.TimeoutExpired(cmd=ROUTER_CMD, timeout=60)), \
+         patch.object(sys, "argv", ["script.py", f"routers={ROUTER_CMD}"]):
+        with pytest.raises(SystemExit) as exc_info:
+            snmp_discovery.main()
+
+    assert exc_info.value.code != 0
+    plugin_objects.add_object.assert_not_called()
+    plugin_objects.write_result_file.assert_not_called()
+
+
+def test_one_failed_router_does_not_hide_a_successful_one():
+    """Verify that main() writes results and does not exit when one of two
+    routers times out - the successful router's data is kept."""
+    plugin_objects = MagicMock()
+    good_output = 'mib-2.3.1.1.2.15.1.192.168.1.14 "2c f4 32 18 61 43 "\n'
+
+    calls = {"n": 0}
+
+    def fake_check_output(*args, **kwargs):
+        """Time out on the first router, succeed on every call after that."""
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise subprocess.TimeoutExpired(cmd=ROUTER_CMD, timeout=60)
+        return good_output
+
+    with patch.object(snmp_discovery, "Plugin_Objects", return_value=plugin_objects), \
+         patch("subprocess.check_output", side_effect=fake_check_output), \
+         patch.object(sys, "argv", ["script.py", f"routers={ROUTER_CMD},{ROUTER_CMD}"]):
+        snmp_discovery.main()  # must not raise
+
+    assert plugin_objects.add_object.call_count == 1  # the successful router's device is still kept
+    plugin_objects.write_result_file.assert_called_once()
 
 
 def test_all_three_output_formats_agree_on_mac_case():
