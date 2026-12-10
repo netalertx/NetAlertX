@@ -131,11 +131,8 @@ def test_total_failure_exits_and_does_not_overwrite_last_result():
 
 
 def test_one_failed_router_does_not_hide_a_successful_one():
-    """A timeout/error on one router in a comma-separated list must not be
-    indistinguishable from "queried fine, found nothing", but it also must
-    not make main() discard the *other*, successful router's real data -
-    that would be a worse outcome than today's per-router failure handling,
-    not a safer one. Partial failure: write the real data, don't exit."""
+    """Verify that main() writes results and does not exit when one of two
+    routers times out - the successful router's data is kept."""
     plugin_objects = MagicMock()
     good_output = 'mib-2.3.1.1.2.15.1.192.168.1.14 "2c f4 32 18 61 43 "\n'
 

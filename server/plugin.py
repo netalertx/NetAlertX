@@ -316,8 +316,20 @@ class plugin_param:
                 mylog("debug", f"[Plugins] dType: {dataType}")
 
                 if dataType == "array":
-                    # store number of returned values
-                    paramValuesCount = len(setVal)
+                    # setVal is the setting's raw stored value, which for an
+                    # array-type setting is its string representation (see
+                    # setting_value_to_python_type()'s own isinstance(set_value, str)
+                    # branch in server/helper.py) - len(setVal) on that string counts
+                    # characters, not list elements, wildly inflating the
+                    # timeoutMultiplier below (e.g. 35x instead of 2x for two
+                    # subnets). Parse it the same way before counting.
+                    if isinstance(setVal, str):
+                        try:
+                            paramValuesCount = len(json.loads(setVal.replace("'", '"')))
+                        except json.JSONDecodeError:
+                            paramValuesCount = 1
+                    else:
+                        paramValuesCount = len(setVal)
 
                 if dataType in ["string", "integer", "boolean"]:
                     resolved = setVal
