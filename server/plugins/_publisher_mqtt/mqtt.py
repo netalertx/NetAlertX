@@ -602,7 +602,8 @@ def publish_notifications(db, mqtt_client):
         mylog('minimal', [f"[{pluginName}] ⚠ ERROR: Not connected to broker, aborting notification publish."])
         return False
 
-    notifications = NotificationInstance(db).getNew() or []
+    notifications_instance = NotificationInstance(db)
+    notifications = notifications_instance.getNew(pluginName) or []
     if not notifications:
         mylog('debug', [f"[{pluginName}] No new notifications to publish via MQTT."])
         return False
@@ -615,6 +616,10 @@ def publish_notifications(db, mqtt_client):
                 payload = json.loads(payload_str)  # Deserialize JSON string
             except Exception as e:
                 mylog('minimal', [f"[{pluginName}] ⚠ ERROR decoding JSON for notification GUID {notification['GUID']}: {e}"])
+                # Mark it anyway - retrying won't fix malformed JSON, and
+                # leaving it unmarked would make every publisher resend it
+                # every cycle until it's manually cleared.
+                notifications_instance.markPublished(notification["GUID"], pluginName)
                 continue  # skip this notification
         else:
             # fallback generic payload (like webhook does)
@@ -642,6 +647,10 @@ def publish_notifications(db, mqtt_client):
             publish_mqtt(mqtt_client, topic, payload)
         except Exception as e:
             mylog('minimal', [f"[{pluginName}] ⚠ ERROR publishing MQTT notification GUID {notification['GUID']}: {e}"])
+
+        # Record this attempt so a crash before the end-of-cycle status
+        # flip can't cause this notification to be resent to this publisher.
+        notifications_instance.markPublished(notification["GUID"], pluginName)
 
     return True
 

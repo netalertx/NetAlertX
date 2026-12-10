@@ -88,3 +88,38 @@ class TestSendTimeout:
             tg.send("hello", timeout=1)
         cmd = mock_run.call_args.args[0]
         assert cmd[cmd.index("--connect-timeout") + 1] == "1"  # max(1, 1-1)
+
+
+class TestMainPublisherDedup:
+    """main() must ask for only its own undelivered notifications and mark
+    every notification it successfully processes as published, preventing a
+    container restart from causing Telegram to resend a notification it
+    already handled."""
+
+    def _run_main_with_two_notifications(self):
+        notifications = MagicMock()
+        notifications.getNew.return_value = [
+            {"GUID": "guid-a", "Text": "a"},
+            {"GUID": "guid-b", "Text": "b"},
+        ]
+
+        with patch("tg.NotificationInstance", return_value=notifications), \
+                patch("tg.get_setting_value", side_effect=_settings()), \
+                patch("tg.DB"), \
+                patch("tg.Plugin_Objects", return_value=MagicMock()), \
+                patch("tg.send", return_value='{"ok": true}'):
+            tg.main()
+
+        return notifications
+
+    def test_getNew_is_called_with_own_plugin_name(self):
+        notifications = self._run_main_with_two_notifications()
+        notifications.getNew.assert_called_once_with(tg.pluginName)
+
+    def test_mark_published_called_for_every_processed_notification(self):
+        notifications = self._run_main_with_two_notifications()
+
+        marked_guids = [c.args[0] for c in notifications.markPublished.call_args_list]
+        assert marked_guids == ["guid-a", "guid-b"]
+        for call in notifications.markPublished.call_args_list:
+            assert call.args[1] == tg.pluginName

@@ -173,12 +173,6 @@ class NotificationInstance:
         self.Status = newStatus
         self.upsert()
 
-    # Updates the Published properties
-    def updatePublishedVia(self, newPublishedVia):
-        self.PublishedVia = newPublishedVia
-        self.DateTimePushed = timeNowUTC()
-        self.upsert()
-
     # create or update a notification
     def upsert(self):
         self.db.sql.execute(
@@ -214,12 +208,54 @@ class NotificationInstance:
         self.save()
 
     # Get all with the "new" status
-    def getNew(self):
-        self.db.sql.execute("""
-            SELECT * FROM Notifications
-            WHERE "status" = 'new'
-        """)
+    def getNew(self, publisher=None):
+        """Rows with status='new'. If publisher is given, excludes rows that
+        publisher has already processed (per publishedVia) - so a row that
+        survived a crash as 'new' across a restart doesn't get resent by a
+        publisher that already handled it before the crash."""
+        if publisher is None:
+            self.db.sql.execute("""
+                SELECT * FROM Notifications
+                WHERE "status" = 'new'
+            """)
+        else:
+            self.db.sql.execute(
+                """
+                SELECT * FROM Notifications
+                WHERE "status" = 'new'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM json_each(
+                          CASE WHEN publishedVia IS NULL OR publishedVia = '' THEN '[]' ELSE publishedVia END
+                      ) WHERE value = ?
+                  )
+                """,
+                (publisher,),
+            )
         return self.db.sql.fetchall()
+
+    def markPublished(self, guid, publisher):
+        """Idempotently record that `publisher` has processed the
+        notification `guid`, via a single atomic UPDATE rather than a
+        read-modify-write, and commit immediately - so this survives a
+        crash before the end-of-cycle setAllProcessed()/clearPendingEmailFlag()
+        batch runs. A second call for the same (guid, publisher) is a no-op."""
+        self.db.sql.execute(
+            """
+            UPDATE Notifications
+            SET publishedVia = json_insert(
+                CASE WHEN publishedVia IS NULL OR publishedVia = '' THEN '[]' ELSE publishedVia END,
+                '$[#]', ?
+            )
+            WHERE guid = ?
+              AND NOT EXISTS (
+                  SELECT 1 FROM json_each(
+                      CASE WHEN publishedVia IS NULL OR publishedVia = '' THEN '[]' ELSE publishedVia END
+                  ) WHERE value = ?
+              )
+            """,
+            (publisher, guid, publisher),
+        )
+        self.save()
 
     # Set all to "processed" status
     def setAllProcessed(self):
