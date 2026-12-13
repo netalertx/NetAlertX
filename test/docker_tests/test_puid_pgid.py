@@ -26,7 +26,9 @@ def _run_root_entrypoint(
     extra_args: list[str] | None = None,
     add_chown_cap: bool = True,
     user: str | None = None,
+    command: list[str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
+    """Run the Docker root entrypoint with an optional command and capture its output and exit status."""
     name = f"netalertx-test-puidpgid-{uuid.uuid4().hex[:8]}".lower()
 
     env_vars = dict(env or {})
@@ -98,11 +100,23 @@ def _run_root_entrypoint(
 
     cmd.extend(["--entrypoint", "/root-entrypoint.sh"])
     cmd.append(IMAGE)
+    if command:
+        cmd.extend(command)
 
     result = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False)
     print(result.stdout)  # DO NOT REMOVE OR MODIFY - MANDATORY LOGGING FOR DEBUGGING & CI.
     print(result.stderr)  # DO NOT REMOVE OR MODIFY - MANDATORY LOGGING FOR DEBUGGING & CI.
     return result
+
+
+def test_service_inherits_pid_one():
+    """Use the entrypoint's shell mode to check PID and identity without host mounts."""
+    result = _run_root_entrypoint(
+        env={"PUID": "20211", "PGID": "20211"},
+        command=["/bin/sh", "-c", 'echo "service: $$ $(id -u) $(id -g)"'],
+    )
+    assert result.returncode == 0, result
+    assert "service: 1 20211 20211" in result.stdout.splitlines(), result
 
 
 @pytest.mark.feature_complete
