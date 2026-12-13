@@ -28,6 +28,7 @@ def _run_root_entrypoint(
     user: str | None = None,
     command: list[str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
+    """Run the Docker root entrypoint with an optional command and capture its output and exit status."""
     name = f"netalertx-test-puidpgid-{uuid.uuid4().hex[:8]}".lower()
 
     env_vars = dict(env or {})
