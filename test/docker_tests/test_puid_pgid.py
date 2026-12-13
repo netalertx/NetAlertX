@@ -19,6 +19,20 @@ IMAGE = os.environ.get("NETALERTX_TEST_IMAGE", "netalertx-test")
 pytestmark = [pytest.mark.docker]
 
 
+def test_service_inherits_pid_one(tmp_path):
+    """Docker must signal the service directly, even after switching users."""
+    service = tmp_path / "entrypoint.sh"
+    service.write_text('#!/bin/sh\necho "service: $$ $(id -u) $(id -g)"\n')
+    service.chmod(0o755)
+    result = _run_root_entrypoint(
+        env={"PUID": "20211", "PGID": "20211"},
+        volumes=[f"{service}:/entrypoint.sh:ro"],
+    )
+    starts = [line for line in result.stdout.splitlines() if line.startswith("service:")]
+    assert starts == ["service: 1 20211 20211"], result
+    assert result.returncode == 0, result
+
+
 def _run_root_entrypoint(
     *,
     env: dict[str, str] | None = None,
