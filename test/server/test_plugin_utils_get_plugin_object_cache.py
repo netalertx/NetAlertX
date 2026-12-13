@@ -97,12 +97,24 @@ def test_unknown_plugin_returns_empty_without_raising():
     assert result == {}
 
 
-def test_missing_file_is_cached_as_empty_rather_than_retried_every_call():
-    with patch("builtins.open", side_effect=FileNotFoundError()) as mock_file:
-        plugin_utils.getPluginObject("MQTT", {"watchedValue3": "hash-a"})
-        plugin_utils.getPluginObject("MQTT", {"watchedValue3": "hash-b"})
+def test_failed_read_is_retried_on_the_next_call_once_the_file_recovers():
+    """A failed read (file missing, or - the real production race this
+    cache has to tolerate - caught mid-write by write_file()'s non-atomic
+    truncate-then-write, producing invalid JSON) must NOT be cached as
+    permanently empty. Unlike a successful parse, which is safe to cache
+    for the rest of this process's life (the file is only ever rewritten by
+    a separate process), a failure here could be purely transient - caching
+    it would make every subsequent lookup in this same run wrongly report
+    every row as not-found until the process restarts."""
+    m = mock_open(read_data=FILE_CONTENTS)
+    m.side_effect = [FileNotFoundError(), m.return_value]
 
-    assert mock_file.call_count == 1
+    with patch("builtins.open", m):
+        first = plugin_utils.getPluginObject("MQTT", {"watchedValue3": "hash-a"})
+        second = plugin_utils.getPluginObject("MQTT", {"watchedValue3": "hash-a"})
+
+    assert first == {}
+    assert second["watchedValue1"] == "Device A"
 
 
 def test_different_file_paths_are_cached_independently():

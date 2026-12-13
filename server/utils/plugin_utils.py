@@ -279,18 +279,25 @@ _plugin_objects_cache = {}
 def _load_plugin_objects(plugins_objects):
     """Return table_plugins_objects.json's "data" rows grouped into a
     {plugin_name: [rows]} dict, reading and parsing the file only on the
-    first call for this path; later calls reuse the cached grouping for the
-    rest of this process's life."""
+    first *successful* call for this path; later calls reuse that cached
+    grouping for the rest of this process's life. A failed read/parse is
+    never cached - the file's own writer (a separate process) doesn't do
+    an atomic write, so a read landing mid-write can see truncated/invalid
+    JSON; caching that as permanently empty would make every later lookup
+    in this same run wrongly report every row as not-found. The next call
+    retries the read instead."""
     if plugins_objects not in _plugin_objects_cache:
-        grouped = {}
         try:
             with open(plugins_objects, "r") as json_file:
                 data = json.load(json_file)
-                for item in data.get("data", []):
-                    grouped.setdefault(item.get("plugin"), []).append(item)
         except (FileNotFoundError, json.JSONDecodeError, ValueError):
             # Handle the case when the file is not found, JSON decoding fails, or data is not in the expected format
             mylog("verbose", f"[{module_name}] ⚠ ERROR - JSONDecodeError or FileNotFoundError for file {plugins_objects}")
+            return {}
+
+        grouped = {}
+        for item in data.get("data", []):
+            grouped.setdefault(item.get("plugin"), []).append(item)
         _plugin_objects_cache[plugins_objects] = grouped
 
     return _plugin_objects_cache[plugins_objects]
