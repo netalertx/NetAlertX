@@ -221,7 +221,7 @@ class sensor_config:
         already known. If not, it marks the sensor as new and logs relevant information.
         """
         # Retrieve the plugin object based on the sensor's hash
-        plugObj = getPluginObject({"plugin": "MQTT", "watchedValue3": self.hash})
+        plugObj = getPluginObject("MQTT", {"watchedValue3": self.hash})
 
         # Check if the plugin object is new
         if not plugObj:
@@ -486,13 +486,26 @@ def build_device_tracker_attributes(device, devices, devDisplayName):
     }
 
 
+def _log_phase_elapsed(phase, start_time):
+    """Log how many seconds a named mqtt_start() phase took - helps identify
+    which phase (connect, stats, notifications, device loop) dominates a
+    slow run, since paho-mqtt's own blocking connect() and the per-device
+    publish volume are both plausible but previously unmeasured causes."""
+    elapsed = time.time() - start_time
+    mylog('verbose', [f"[{pluginName}]         Phase '{phase}' took {elapsed:.2f}s"])
+
+
 # -----------------------------------------------------------------------------
 def mqtt_start(db):
 
     global mqtt_client
 
+    start_time_total = time.time()
+
     if not mqtt_connected_to_broker:
+        start_time = time.time()
         mqtt_client = mqtt_create_client()
+        _log_phase_elapsed('connect', start_time)
 
     deviceName      = get_setting_value('MQTT_DEVICE_NAME')
     deviceId        = get_setting_value('MQTT_DEVICE_ID')
@@ -501,6 +514,8 @@ def mqtt_start(db):
 
     # Create a generic device for overal stats
     if get_setting_value('MQTT_SEND_STATS'):
+        start_time = time.time()
+
         # Create a new device representing overall stats
         create_generic_device(mqtt_client, deviceId, deviceName)
 
@@ -521,12 +536,18 @@ def mqtt_start(db):
             }
         )
 
+        _log_phase_elapsed('stats', start_time)
+
     #  Notifications
     if get_setting_value('MQTT_SEND_NOTIFICATIONS'):
+        start_time = time.time()
         publish_notifications(db, mqtt_client)
+        _log_phase_elapsed('notifications', start_time)
 
     # Generate device-specific MQTT messages if enabled
     if get_setting_value('MQTT_SEND_DEVICES'):
+
+        start_time = time.time()
 
         # Specific devices processing
 
@@ -585,6 +606,10 @@ def mqtt_start(db):
 
             # publish device_tracker attributes
             publish_mqtt(mqtt_client, sensorConfig.json_attr_topic, devJson)
+
+        _log_phase_elapsed('devices', start_time)
+
+    _log_phase_elapsed('mqtt_start total', start_time_total)
 
 
 # ---------------------------------------------------------------------

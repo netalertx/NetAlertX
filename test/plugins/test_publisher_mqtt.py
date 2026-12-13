@@ -277,6 +277,25 @@ class TestPublishMqttBoundedRetry:
         assert json.loads(published_payload) == {"ssid": "Bob's WiFi!"}
 
 
+class TestLogPhaseElapsed:
+    """_log_phase_elapsed() is the new timing instrumentation added to
+    mqtt_start() to find out which phase (connect/stats/notifications/
+    device loop) actually dominates a slow MQTT run, instead of guessing."""
+
+    def test_logs_phase_name_and_rounded_duration(self):
+        with patch.object(mqtt, "mylog") as mock_mylog, \
+                patch.object(mqtt.time, "time", side_effect=[100.0, 103.456]):
+            start = mqtt.time.time()  # 100.0
+            mqtt._log_phase_elapsed("connect", start)  # time.time() -> 103.456
+
+        assert mock_mylog.call_count == 1
+        level, message_parts = mock_mylog.call_args.args
+        assert level == "verbose"
+        joined = "".join(str(p) for p in message_parts)
+        assert "connect" in joined
+        assert "3.46" in joined  # elapsed seconds, 2 decimal places
+
+
 class TestPublishNotificationsPublisherDedup:
     """publish_notifications() must ask for only its own undelivered
     notifications and mark every notification it attempts as published
@@ -285,6 +304,12 @@ class TestPublishNotificationsPublisherDedup:
     processed."""
 
     def _run_with_two_notifications(self, extra_patches=None):
+        """Run publish_notifications() against two fake GUID-a/GUID-b
+        notifications, with NotificationInstance replaced by a MagicMock so
+        getNew()/markPublished() calls can be inspected; returns that mock.
+        `extra_patches` lets a caller additionally replace e.g. publish_mqtt
+        itself to simulate success/failure without touching the real
+        broker client."""
         mqtt.mqtt_connected_to_broker = True
         notifications_instance = MagicMock()
         notifications_instance.getNew.return_value = [
@@ -307,10 +332,16 @@ class TestPublishNotificationsPublisherDedup:
         return notifications_instance
 
     def test_getNew_is_called_with_own_plugin_name(self):
+        """getNew() must be scoped to this publisher's own plugin name, not
+        called with no argument (which would return every publisher's
+        still-unprocessed rows)."""
         notifications_instance = self._run_with_two_notifications()
         notifications_instance.getNew.assert_called_once_with(mqtt.pluginName)
 
     def test_mark_published_called_for_every_notification_even_on_publish_failure(self):
+        """markPublished() must still fire for a notification whose
+        publish_mqtt() call raised, so a broker hiccup doesn't leave that
+        notification stuck unmarked and resent forever."""
         notifications_instance = self._run_with_two_notifications(
             extra_patches=[patch.object(mqtt, "publish_mqtt", side_effect=[None, Exception("broker unreachable")])]
         )
@@ -319,6 +350,36 @@ class TestPublishNotificationsPublisherDedup:
         assert marked_guids == ["guid-a", "guid-b"]
         for call in notifications_instance.markPublished.call_args_list:
             assert call.args[1] == mqtt.pluginName
+
+    def test_publish_mqtt_reaches_the_client_on_the_success_path(self):
+        """The two tests above both avoid the real publish_mqtt() path (one
+        replaces it outright, the other's module-level `timeNowUTC` stub is
+        a bare MagicMock, which json.dumps() can't serialize, so the real
+        call raises before ever reaching mqtt_client.publish() - caught by
+        publish_notifications()'s own try/except). Neither proves a
+        genuinely successful publish actually calls the client. This test
+        patches timeNowUTC to a real string and gives the client a
+        `(0, 1)` publish() return (status 0 = success per publish_mqtt()),
+        confirming both notifications really reach mqtt_client.publish()
+        before being marked published."""
+        mqtt.mqtt_connected_to_broker = True
+        notifications_instance = MagicMock()
+        notifications_instance.getNew.return_value = [
+            {"GUID": "guid-a", "JSON": '{"text": "a"}', "Text": "a", "HTML": ""},
+            {"GUID": "guid-b", "JSON": '{"text": "b"}', "Text": "b", "HTML": ""},
+        ]
+        client = MagicMock()
+        client.publish.return_value = (0, 1)
+
+        with patch.object(mqtt, "NotificationInstance", return_value=notifications_instance), \
+                patch.object(mqtt, "timeNowUTC", return_value="2026-01-01 00:00:00"):
+            mqtt.publish_notifications(db=MagicMock(), mqtt_client=client)
+
+        assert client.publish.call_count == 2
+        published_topics = [c.kwargs["topic"] for c in client.publish.call_args_list]
+        assert all(topic == f"{mqtt.topic_root}/notifications/all" for topic in published_topics)
+        marked_guids = [c.args[0] for c in notifications_instance.markPublished.call_args_list]
+        assert marked_guids == ["guid-a", "guid-b"]
 
     def test_mark_published_called_even_when_json_payload_is_malformed(self):
         """A notification whose stored JSON column fails to decode is

@@ -23,6 +23,9 @@ _stubbed_module_names = []
 
 
 def _stub(name: str, **attrs):
+    """Register a fake module with the given attributes in sys.modules, for
+    the duration of apprise.py's import below, unless the real module is
+    already present."""
     if name not in sys.modules:
         mod = types.ModuleType(name)
         for k, v in attrs.items():
@@ -62,6 +65,10 @@ class TestMainPublisherDedup:
     the rest of the publishers."""
 
     def _run_main_with_two_notifications(self, send_results):
+        """Run main() against two fake notifications, with send() replaced
+        by a mock yielding `send_results` in order; returns the mocked
+        NotificationInstance so getNew()/markPublished() calls can be
+        inspected."""
         notifications = MagicMock()
         notifications.getNew.return_value = [
             {"GUID": "guid-a", "HTML": "<p>a</p>", "Text": "a"},
@@ -78,10 +85,17 @@ class TestMainPublisherDedup:
         return notifications
 
     def test_getNew_is_called_with_own_plugin_name(self):
+        """getNew() must be scoped to this publisher's own plugin name, not
+        called with no argument (which would return every publisher's
+        still-unprocessed rows)."""
         notifications = self._run_main_with_two_notifications([b"ok", b"ok"])
         notifications.getNew.assert_called_once_with(apprise.pluginName)
 
     def test_mark_published_called_for_every_notification_even_on_failure(self):
+        """markPublished() must fire for both notifications, including the
+        one whose send() output looks like a failure - apprise.send() has
+        no structured success/failure signal, so dedup here is attempt-based
+        regardless of outcome."""
         notifications = self._run_main_with_two_notifications([b"", b"curl: (7) Failed to connect"])
 
         marked_guids = [c.args[0] for c in notifications.markPublished.call_args_list]

@@ -23,6 +23,9 @@ _stubbed_module_names = []
 
 
 def _stub(name: str, **attrs):
+    """Register a fake module with the given attributes in sys.modules, for
+    the duration of pushover.py's import below, unless the real module is
+    already present."""
     if name not in sys.modules:
         mod = types.ModuleType(name)
         for k, v in attrs.items():
@@ -72,6 +75,10 @@ class TestMainPublisherDedup:
     the rest of the publishers."""
 
     def _run_main_with_two_notifications(self, send_results):
+        """Run main() against two fake notifications, with send() replaced
+        by a mock yielding `send_results` in order; returns the mocked
+        NotificationInstance so getNew()/markPublished() calls can be
+        inspected."""
         notifications = MagicMock()
         notifications.getNew.return_value = [
             {"GUID": "guid-a", "Text": "a"},
@@ -88,10 +95,17 @@ class TestMainPublisherDedup:
         return notifications
 
     def test_getNew_is_called_with_own_plugin_name(self):
+        """getNew() must be scoped to this publisher's own plugin name, not
+        called with no argument (which would return every publisher's
+        still-unprocessed rows)."""
         notifications = self._run_main_with_two_notifications([("ok", 200), ("ok", 200)])
         notifications.getNew.assert_called_once_with(pushover.pluginName)
 
     def test_mark_published_called_for_every_notification_even_on_failure(self):
+        """markPublished() must fire for both notifications, including the
+        one whose send() result looks like a failure - pushover.send()
+        returns a (text, status_code) tuple with no exception on failure,
+        so dedup here is attempt-based regardless of outcome."""
         notifications = self._run_main_with_two_notifications([
             ("ok", 200),
             ("connection refused", ""),

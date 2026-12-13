@@ -24,23 +24,7 @@ import json
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "server"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from db_test_helpers import make_db, DummyDB  # noqa: E402
-
-CREATE_NOTIFICATIONS = """
-    CREATE TABLE IF NOT EXISTS "Notifications" (
-        "index"           INTEGER,
-        "guid"            TEXT UNIQUE,
-        "dateTimeCreated" TEXT,
-        "dateTimePushed"  TEXT,
-        "status"          TEXT,
-        "json"            TEXT,
-        "text"            TEXT,
-        "html"            TEXT,
-        "publishedVia"    TEXT,
-        "extra"           TEXT,
-        PRIMARY KEY("index" AUTOINCREMENT)
-    );
-"""
+from db_test_helpers import make_db, DummyDB, CREATE_NOTIFICATIONS  # noqa: E402
 
 # json2table isn't needed by these tests (only finalize_html()/create() use
 # it), but notification_instance.py imports it at module level; it's a real
@@ -76,12 +60,17 @@ def _make_db():
 
 
 def _notification_instance(conn):
+    """Build a NotificationInstance bound to `conn` via DummyDB, bypassing
+    __init__ (which needs a live settings DB/Logger/templates) - the same
+    pattern test_notification_down_clear_timezone.py already uses."""
     ni = NotificationInstance.__new__(NotificationInstance)
     ni.db = DummyDB(conn)
     return ni
 
 
 def _insert_notification(conn, guid, status="new", published_via=None, json_val="{}", text="t", html="h"):
+    """Insert one Notifications row with the given guid/status/publishedVia
+    and placeholder json/text/html content for tests to seed fixtures with."""
     conn.execute(
         """
         INSERT INTO Notifications (guid, dateTimeCreated, dateTimePushed, status, json, text, html, publishedVia, extra)
@@ -93,12 +82,16 @@ def _insert_notification(conn, guid, status="new", published_via=None, json_val=
 
 
 def _published_via(conn, guid):
+    """Return the raw publishedVia column value stored for `guid`."""
     row = conn.execute("SELECT publishedVia FROM Notifications WHERE guid = ?", (guid,)).fetchone()
     return row["publishedVia"]
 
 
 class TestGetNewWithoutPublisherIsUnchanged:
     def test_getNew_without_publisher_returns_all_new_rows_unchanged(self):
+        """getNew() called with no publisher argument must still return
+        every status='new' row, exactly as it did before publisher
+        scoping was added."""
         conn = _make_db()
         _insert_notification(conn, "guid-a")
         _insert_notification(conn, "guid-b", published_via='["SMTP"]')
@@ -112,6 +105,8 @@ class TestGetNewWithoutPublisherIsUnchanged:
 
 class TestGetNewWithPublisherExcludesAlreadyMarkedRows:
     def test_getNew_with_publisher_excludes_already_marked_rows(self):
+        """getNew(publisher) must exclude a row already marked published
+        for that same publisher, while still returning the other."""
         conn = _make_db()
         _insert_notification(conn, "guid-a")
         _insert_notification(conn, "guid-b")
@@ -124,6 +119,8 @@ class TestGetNewWithPublisherExcludesAlreadyMarkedRows:
         assert {r["guid"] for r in rows} == {"guid-b"}
 
     def test_getNew_with_publisher_handles_null_and_empty_existing_value(self):
+        """A row with publishedVia NULL or '' (not yet valid JSON) must
+        still be returned, not excluded or treated as an error."""
         conn = _make_db()
         _insert_notification(conn, "guid-null", published_via=None)
         _insert_notification(conn, "guid-empty", published_via="")
@@ -136,6 +133,8 @@ class TestGetNewWithPublisherExcludesAlreadyMarkedRows:
 
 class TestMarkPublishedIsIdempotent:
     def test_mark_published_is_idempotent(self):
+        """Calling markPublished() twice for the same (guid, publisher)
+        must not duplicate the entry in publishedVia."""
         conn = _make_db()
         _insert_notification(conn, "guid-a")
 
@@ -146,6 +145,8 @@ class TestMarkPublishedIsIdempotent:
         assert json.loads(_published_via(conn, "guid-a")) == ["SMTP"]
 
     def test_mark_published_appends_distinct_publishers(self):
+        """markPublished() for two different publishers on the same row
+        must append both, not overwrite one with the other."""
         conn = _make_db()
         _insert_notification(conn, "guid-a")
 
@@ -158,12 +159,10 @@ class TestMarkPublishedIsIdempotent:
 
 class TestMarkPublishedDoesNotTouchOtherColumns:
     def test_mark_published_does_not_touch_json_text_html(self):
-        """Regression guard for the bug found in the now-removed
-        updatePublishedVia(): that method did a full upsert() from
-        self's in-memory JSON/Text/HTML, which are never populated outside
-        of create() - calling it on a freshly-constructed NotificationInstance
-        (as every publisher does today) would have blanked these columns to
-        empty strings. markPublished() must only ever touch publishedVia."""
+        """markPublished() must only ever touch the publishedVia column -
+        never json/text/html (the bug the now-removed updatePublishedVia()
+        had: a full upsert() from self's never-populated in-memory state
+        would have blanked these columns to empty strings)."""
         conn = _make_db()
         _insert_notification(conn, "guid-a", json_val='{"real": "data"}', text="real text", html="<p>real html</p>")
 

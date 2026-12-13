@@ -263,37 +263,66 @@ def handle_empty(value):
 
 # -------------------------------------------------------------------------------
 # Get and return a plugin object based on key-value pairs
-# keyValues example: getPluginObject({"plugin":"MQTT", "watchedValue4":"someValue"})
-def getPluginObject(keyValues):
+# keyValues example: getPluginObject("MQTT", {"watchedValue4":"someValue"})
+# Cache of table_plugins_objects.json's parsed "data" rows, grouped by
+# plugin name, keyed by file path. The file is only ever rewritten by the
+# main loop's own update_api() - a different process - so within one
+# plugin subprocess's lifetime it's static; loading and grouping it once
+# instead of on every getPluginObject() call avoids re-reading and
+# re-scanning a file that can have 100k+ rows across every plugin, once per
+# call site invocation (e.g. mqtt.py's create_sensor(), called 8x per
+# device). Grouping by plugin also means a caller only ever scans its own
+# plugin's (far smaller) rows, not every other plugin's too.
+_plugin_objects_cache = {}
+
+
+def _load_plugin_objects(plugins_objects):
+    """Return table_plugins_objects.json's "data" rows grouped into a
+    {plugin_name: [rows]} dict, reading and parsing the file only on the
+    first call for this path; later calls reuse the cached grouping for the
+    rest of this process's life."""
+    if plugins_objects not in _plugin_objects_cache:
+        grouped = {}
+        try:
+            with open(plugins_objects, "r") as json_file:
+                data = json.load(json_file)
+                for item in data.get("data", []):
+                    grouped.setdefault(item.get("plugin"), []).append(item)
+        except (FileNotFoundError, json.JSONDecodeError, ValueError):
+            # Handle the case when the file is not found, JSON decoding fails, or data is not in the expected format
+            mylog("verbose", f"[{module_name}] ⚠ ERROR - JSONDecodeError or FileNotFoundError for file {plugins_objects}")
+        _plugin_objects_cache[plugins_objects] = grouped
+
+    return _plugin_objects_cache[plugins_objects]
+
+
+def getPluginObject(plugin, keyValues):
+    """Look up a single Plugins_Objects row for `plugin` matching every
+    key/value pair in `keyValues` (e.g. {"watchedValue3": some_hash}).
+    `plugin` is a required, explicit argument - not just another key inside
+    `keyValues` - so every call is structurally scoped to its own plugin's
+    rows rather than depending on the caller remembering to include it,
+    which would otherwise fall back to scanning every other plugin's rows
+    too."""
     plugins_objects = apiPath + "table_plugins_objects.json"
 
-    try:
-        with open(plugins_objects, "r") as json_file:
-            data = json.load(json_file)
+    objectEntries = _load_plugin_objects(plugins_objects).get(plugin, [])
 
-            objectEntries = data.get("data", [])
+    for item in objectEntries:
+        # Initialize a flag to check if all key-value pairs match
+        all_match = True
 
-            for item in objectEntries:
-                # Initialize a flag to check if all key-value pairs match
-                all_match = True
+        for key, value in keyValues.items():
+            if item.get(key) != value:
+                all_match = False
+                break  # No need to continue checking if one pair doesn't match
 
-                for key, value in keyValues.items():
-                    if item.get(key) != value:
-                        all_match = False
-                        break  # No need to continue checking if one pair doesn't match
+        if all_match:
+            return item
 
-                if all_match:
-                    return item
+    mylog("verbose", f"[{module_name}] 💬 INFO - Object not found for plugin {plugin}: {json.dumps(keyValues)} ")
 
-            mylog("verbose", f"[{module_name}] 💬 INFO - Object not found {json.dumps(keyValues)} ")
-
-            return {}
-
-    except (FileNotFoundError, json.JSONDecodeError, ValueError):
-        # Handle the case when the file is not found, JSON decoding fails, or data is not in the expected format
-        mylog("verbose", f"[{module_name}] ⚠ ERROR - JSONDecodeError or FileNotFoundError for file {plugins_objects}")
-
-        return {}
+    return {}
 
 
 # ------------------------------------------------------------------

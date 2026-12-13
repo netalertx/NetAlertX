@@ -32,6 +32,9 @@ RESULT_FILE = os.path.join(LOG_PATH, f"last_result.{pluginName}.log")
 
 
 def main():
+    """Send every notification this publisher hasn't already processed,
+    and record each attempt via markPublished() regardless of send()
+    outcome."""
     mylog("verbose", f"[{pluginName}](publisher) In script")
 
     # Check if basic config settings supplied

@@ -624,6 +624,22 @@ CREATE TABLE IF NOT EXISTS Plugins_Events(
 );
 """
 
+CREATE_NOTIFICATIONS = """
+CREATE TABLE IF NOT EXISTS "Notifications" (
+    "index"           INTEGER,
+    "guid"            TEXT UNIQUE,
+    "dateTimeCreated" TEXT,
+    "dateTimePushed"  TEXT,
+    "status"          TEXT,
+    "json"            TEXT,
+    "text"            TEXT,
+    "html"            TEXT,
+    "publishedVia"    TEXT,
+    "extra"           TEXT,
+    PRIMARY KEY("index" AUTOINCREMENT)
+);
+"""
+
 CREATE_PLUGINS_HISTORY = """
 CREATE TABLE IF NOT EXISTS Plugins_History(
     "index"           INTEGER PRIMARY KEY AUTOINCREMENT,

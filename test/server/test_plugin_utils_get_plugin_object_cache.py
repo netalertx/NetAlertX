@@ -1,0 +1,121 @@
+"""
+Regression tests for getPluginObject() (server/utils/plugin_utils.py):
+- the per-call file re-read, and
+- the per-call full-table linear scan.
+
+getPluginObject() opened and json.load()'d apiPath + "table_plugins_objects.json"
+from scratch on every single call, then linearly scanned every row in it.
+That file is an unfiltered dump of the entire Plugins_Objects table (every
+plugin's rows, not just the caller's) - on a real instance with 200k+ rows
+across all plugins, and a caller like mqtt.py's create_sensor() invoking
+this 8 times per device, this turned into ~3s of file I/O + JSON parsing
+per call, confirmed against a live production app.log (116 devices x 8
+calls each, ~3s apart, every single call - not just ones involving an
+actual MQTT publish). The file never changes within one plugin subprocess's
+lifetime (it's only rewritten by the separate main-loop process's
+update_api()), so caching the parsed contents after the first call for the
+rest of that process's life is safe and requires no invalidation.
+
+Caching the raw file fixed the I/O, but every call still scanned all 200k+
+rows looking for the caller's own plugin's rows mixed in with everyone
+else's. `plugin` is now a required, explicit parameter (not just another
+key inside the keyValues dict) so the cache can group rows by plugin at
+load time and each call only scans its own plugin's (much smaller) bucket -
+and so a future caller can't silently omit it and fall back to scanning
+every other plugin's rows too, which is the exact cost this was added to
+eliminate.
+
+Run from inside the NetAlertX container, or locally with NETALERTX_DATA/
+NETALERTX_CONFIG pointing at a fake config dir (see test/server/ sibling
+tests for the pattern) - this does not need the full plugin.py/api.py
+dependency chain (graphene/pydantic), only conf/helper/const/logger.
+
+    pytest test/server/test_plugin_utils_get_plugin_object_cache.py -v
+"""
+
+import json
+import os
+import sys
+from unittest.mock import mock_open, patch
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "server"))
+
+import utils.plugin_utils as plugin_utils  # noqa: E402
+
+FILE_CONTENTS = json.dumps({
+    "data": [
+        {"plugin": "MQTT", "watchedValue3": "hash-a", "watchedValue1": "Device A"},
+        {"plugin": "MQTT", "watchedValue3": "hash-b", "watchedValue1": "Device B"},
+        {"plugin": "WEBHOOK", "watchedValue3": "hash-a", "watchedValue1": "Unrelated plugin, same hash"},
+    ]
+})
+
+
+def setup_function():
+    """Each test starts with a clean cache - getPluginObject() caches
+    module-globally, which would otherwise leak state between tests."""
+    plugin_utils._plugin_objects_cache.clear()
+
+
+def test_repeated_calls_only_read_the_file_once():
+    with patch("builtins.open", mock_open(read_data=FILE_CONTENTS)) as mock_file:
+        plugin_utils.getPluginObject("MQTT", {"watchedValue3": "hash-a"})
+        plugin_utils.getPluginObject("MQTT", {"watchedValue3": "hash-b"})
+        plugin_utils.getPluginObject("MQTT", {"watchedValue3": "hash-does-not-exist"})
+
+    assert mock_file.call_count == 1
+
+
+def test_cached_lookups_still_return_correct_results():
+    with patch("builtins.open", mock_open(read_data=FILE_CONTENTS)):
+        first = plugin_utils.getPluginObject("MQTT", {"watchedValue3": "hash-a"})
+        second = plugin_utils.getPluginObject("MQTT", {"watchedValue3": "hash-b"})
+        missing = plugin_utils.getPluginObject("MQTT", {"watchedValue3": "hash-does-not-exist"})
+
+    assert first["watchedValue1"] == "Device A"
+    assert second["watchedValue1"] == "Device B"
+    assert missing == {}
+
+
+def test_lookup_is_scoped_to_the_requested_plugin_only():
+    """Two different plugins can share the same value for every other
+    key (e.g. the same hash) without colliding - the plugin argument must
+    actually scope the match, not just happen to work because the first
+    matching row in file order belongs to the right plugin."""
+    with patch("builtins.open", mock_open(read_data=FILE_CONTENTS)):
+        mqtt_result = plugin_utils.getPluginObject("MQTT", {"watchedValue3": "hash-a"})
+        webhook_result = plugin_utils.getPluginObject("WEBHOOK", {"watchedValue3": "hash-a"})
+
+    assert mqtt_result["watchedValue1"] == "Device A"
+    assert webhook_result["watchedValue1"] == "Unrelated plugin, same hash"
+
+
+def test_unknown_plugin_returns_empty_without_raising():
+    with patch("builtins.open", mock_open(read_data=FILE_CONTENTS)):
+        result = plugin_utils.getPluginObject("SOME_PLUGIN_WITH_NO_ROWS", {"watchedValue3": "hash-a"})
+
+    assert result == {}
+
+
+def test_missing_file_is_cached_as_empty_rather_than_retried_every_call():
+    with patch("builtins.open", side_effect=FileNotFoundError()) as mock_file:
+        plugin_utils.getPluginObject("MQTT", {"watchedValue3": "hash-a"})
+        plugin_utils.getPluginObject("MQTT", {"watchedValue3": "hash-b"})
+
+    assert mock_file.call_count == 1
+
+
+def test_different_file_paths_are_cached_independently():
+    """Guard against a cache keyed too broadly - a different apiPath value
+    (e.g. a different deployment) must not reuse another path's cached data."""
+    with patch.object(plugin_utils, "apiPath", "/fake/path/one/"), \
+            patch("builtins.open", mock_open(read_data=FILE_CONTENTS)):
+        plugin_utils.getPluginObject("MQTT", {"watchedValue3": "hash-a"})
+
+    other_contents = json.dumps({"data": [{"plugin": "MQTT", "watchedValue3": "hash-a", "watchedValue1": "Different Device"}]})
+    with patch.object(plugin_utils, "apiPath", "/fake/path/two/"), \
+            patch("builtins.open", mock_open(read_data=other_contents)) as mock_file_two:
+        result = plugin_utils.getPluginObject("MQTT", {"watchedValue3": "hash-a"})
+
+    assert mock_file_two.call_count == 1
+    assert result["watchedValue1"] == "Different Device"
