@@ -8,10 +8,36 @@ reads - safe to call from a fresh Process() each time, no shared state with
 health_endpoint.py's live /health gauge at all (see health_endpoint.py).
 """
 
+import sys
+
 import psutil
+
+if sys.platform == "linux":
+    import resource
+else:
+    resource = None
 
 from logger import mylog
 from utils.datetime_utils import timeNowUTC
+
+
+def _process_io_bytes():
+    """Read cumulative storage bytes, including children reaped by the process on Linux."""
+    try:
+        io = psutil.Process().io_counters()
+        return io.read_bytes, io.write_bytes
+    except psutil.AccessDenied:
+        if resource is None:
+            raise
+
+    # A non-dumpable Python process can still query its own resource usage.
+    # Linux task_io_get_inblock and task_io_get_oublock report storage bytes in 512-byte units.
+    own = resource.getrusage(resource.RUSAGE_SELF)
+    children = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return (
+        (own.ru_inblock + children.ru_inblock) * 512,
+        (own.ru_oublock + children.ru_oublock) * 512,
+    )
 
 
 def get_process_cpu_times_and_io():
@@ -21,15 +47,12 @@ def get_process_cpu_times_and_io():
     twice (before/after a tick) and diffed by the caller, not used as a
     standalone live value. Includes children_user/children_system so a
     scanning plugin's own subprocess CPU time (reaped into the parent's
-    cpu_times() by the kernel) is captured - io_counters() has no equivalent
-    children field, so IO here only ever reflects NetAlertX's own direct I/O,
-    never a plugin subprocess's.
+    cpu_times() by the kernel) is captured. Linux /proc/self/io includes
+    reaped children as well. If access is denied, use Linux getrusage
+    block counts for the same scope, with 512-byte granularity.
 
-    CPU and IO are sampled independently, each falling back to zeros on
-    psutil.Error/AttributeError, so sampling never breaks the scan tick. A
-    non-dumpable process (e.g. python3 carrying file capabilities) can't read
-    /proc/self/io, so IO may be zero while CPU, read from /proc/self/stat,
-    stays accurate.
+    CPU and IO are sampled independently so an unavailable counter
+    falls back to zero without breaking the scan tick.
     """
     cpu_time_s = 0.0
     read_bytes = 0
@@ -43,10 +66,8 @@ def get_process_cpu_times_and_io():
         mylog("verbose", [f"[resource_history] CPU sampling failed, using zero: {e!r}"])
 
     try:
-        io = psutil.Process().io_counters()
-        read_bytes = io.read_bytes
-        write_bytes = io.write_bytes
-    except (psutil.Error, AttributeError) as e:
+        read_bytes, write_bytes = _process_io_bytes()
+    except (psutil.Error, AttributeError, OSError) as e:
         mylog("verbose", [f"[resource_history] IO sampling failed, using zeros: {e!r}"])
 
     return cpu_time_s, read_bytes, write_bytes
