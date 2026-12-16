@@ -41,7 +41,7 @@ _stub("conf", tz=None)
 _stub("const", logPath=_tmp_log)
 _stub("plugin_helper", Plugin_Objects=MagicMock)
 _stub("logger", mylog=lambda *a: None, Logger=MagicMock)
-_stub("helper", get_setting_value=lambda k, default="": "")
+_stub("helper", get_setting_value=lambda k, default="": "UTC" if k == "TIMEZONE" else "")
 _stub("utils")
 _stub("utils.crypto_utils", string_to_fake_mac=lambda v: "fa:ce:00:00:00:00")
 
