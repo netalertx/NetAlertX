@@ -296,6 +296,15 @@ def importConfigs(pm, db, all_plugins):
         "[]",
         "General",
     )
+    conf.CHECK_VERSION = ccd(
+        "CHECK_VERSION",
+        True,
+        c_d,
+        "Check for new version",
+        """{"dataType": "boolean","elements": [{"elementType": "input","elementOptions": [{ "type": "checkbox" }],"transformers": []}]}""",
+        "[]",
+        "General",
+    )
     conf.SCAN_SUBNETS = ccd(
         "SCAN_SUBNETS",
         ["192.168.1.0/24 --interface=eth1", "192.168.1.0/24 --interface=eth0"],

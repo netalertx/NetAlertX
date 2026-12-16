@@ -39,6 +39,9 @@ RESULT_FILE = os.path.join(LOG_PATH, f'last_result.{pluginName}.log')
 
 
 def main():
+    """Send every notification this publisher hasn't already processed,
+    and record each attempt via markPublished() regardless of send()
+    outcome."""
 
     mylog('verbose', [f'[{pluginName}](publisher) In script'])
 
@@ -57,8 +60,8 @@ def main():
     # Create a NotificationInstance instance
     notifications = NotificationInstance(db)
 
-    # Retrieve new notifications
-    new_notifications = notifications.getNew()
+    # Retrieve new notifications this publisher hasn't already processed
+    new_notifications = notifications.getNew(pluginName)
 
     # mylog('verbose', [f'[{pluginName}] new_notifications: ', new_notifications])
     mylog('verbose', [f'[{pluginName}] SMTP_SERVER: ', get_setting_value("SMTP_SERVER")])
@@ -88,6 +91,10 @@ def main():
             extra       = 'null',
             foreignKey  = notification["GUID"]
         )
+
+        # Record this attempt so a crash before the end-of-cycle status
+        # flip can't cause this notification to be resent to this publisher.
+        notifications.markPublished(notification["GUID"], pluginName)
 
     plugin_objects.write_result_file()
 
@@ -126,7 +133,7 @@ def send(pHTML, pText):
     if not to_emails:
         mylog('none', [f'[Email Check Config] ⚠ ERROR: Email service not set up correctly. Check your {confFileName} SMTP_REPORT_TO variable.'])
         return False
-        
+
     subject, from_email, emails, message_html, message_text = sanitize_email_content(
         str(get_setting_value("SMTP_SUBJECT")),
         get_setting_value("SMTP_REPORT_FROM"),

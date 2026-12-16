@@ -197,7 +197,7 @@ def get_setting(key):
 
 # -------------------------------------------------------------------------------
 #  Return setting value
-def get_setting_value(key, default=""):
+def get_setting_value(key, default="", use_cache=True):
     """
     Retrieve a setting value from configuration.
 
@@ -211,6 +211,19 @@ def get_setting_value(key, default=""):
         default (Any): Value to return when the key is not found. Defaults
             to "" for backwards compatibility with call sites that already
             treat an empty string as "missing".
+        use_cache (bool): If False, skip the SETTINGS_SECONDARYCACHE read
+            and always re-resolve from conf.mySettings/get_setting(). The
+            cache is still populated either way, for the benefit of other
+            callers. SETTINGS_SECONDARYCACHE has no invalidation tied to
+            conf.mySettings being replaced (only get_setting()'s own
+            table_settings.json-mtime check clears it, and only as a side
+            effect of a different key) - importConfigs() rebuilds
+            conf.mySettings on every main-loop iteration specifically so
+            settings changes apply without a restart, so a caller that
+            needs to see that reload (e.g. a setting a user can toggle at
+            runtime) must pass use_cache=False rather than get a value
+            frozen at its first-ever resolution for the rest of the
+            process's uptime.
 
     Returns:
         Any: The Python-typed setting value, or `default` if not found.
@@ -220,7 +233,7 @@ def get_setting_value(key, default=""):
     value = default
 
     # lookup key in secondary cache
-    if key in SETTINGS_SECONDARYCACHE:
+    if use_cache and key in SETTINGS_SECONDARYCACHE:
         return SETTINGS_SECONDARYCACHE[key]
     # Prefer conf.mySettings if available
     if hasattr(conf, "mySettings") and conf.mySettings:

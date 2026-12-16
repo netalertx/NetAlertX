@@ -31,7 +31,8 @@
                         <div class="version" id="version" data-build-time="">
                           <span id="new-version-text" class="myhidden"><i class="fa-solid fa-rocket fa-beat"></i>
                             <?php echo lang('Maintenance_new_version');?> </span> <span id="current-version-text" class="myhidden">
-                            <?php echo lang('Maintenance_current_version') ;?> </span>
+                            <?php echo lang('Maintenance_current_version') ;?> </span> <span id="version-check-disabled-text" class="myhidden">
+                            <?php echo lang('Maintenance_version_check_disabled') ;?> </span>
 
                         </div>
                         </div>

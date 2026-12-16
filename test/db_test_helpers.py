@@ -624,6 +624,56 @@ CREATE TABLE IF NOT EXISTS Plugins_Events(
 );
 """
 
+CREATE_NOTIFICATIONS = """
+CREATE TABLE IF NOT EXISTS "Notifications" (
+    "index"           INTEGER,
+    "guid"            TEXT UNIQUE,
+    "dateTimeCreated" TEXT,
+    "dateTimePushed"  TEXT,
+    "status"          TEXT,
+    "json"            TEXT,
+    "text"            TEXT,
+    "html"            TEXT,
+    "publishedVia"    TEXT,
+    "extra"           TEXT,
+    PRIMARY KEY("index" AUTOINCREMENT)
+);
+"""
+
+
+def insert_notification(
+    conn,
+    guid: str,
+    *,
+    status: str = "new",
+    published_via: str | None = None,
+    json_val: str = "{}",
+    text: str = "t",
+    html: str = "h",
+) -> None:
+    """
+    Insert a minimal Notifications row.
+
+    Parameters
+    ----------
+    status:
+        Value for the status column (``'new'`` or ``'processed'``).
+    published_via:
+        Raw publishedVia value - a JSON array string (e.g. ``'["SMTP"]'``),
+        ``""``, or ``None`` for SQL NULL.
+    json_val, text, html:
+        Placeholder content for the json/text/html columns.
+    """
+    conn.execute(
+        """
+        INSERT INTO Notifications (guid, dateTimeCreated, dateTimePushed, status, json, text, html, publishedVia, extra)
+        VALUES (?, '2026-01-01 00:00:00', '', ?, ?, ?, ?, ?, '')
+        """,
+        (guid, status, json_val, text, html, published_via),
+    )
+    conn.commit()
+
+
 CREATE_PLUGINS_HISTORY = """
 CREATE TABLE IF NOT EXISTS Plugins_History(
     "index"           INTEGER PRIMARY KEY AUTOINCREMENT,

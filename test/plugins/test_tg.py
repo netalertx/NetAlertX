@@ -88,3 +88,48 @@ class TestSendTimeout:
             tg.send("hello", timeout=1)
         cmd = mock_run.call_args.args[0]
         assert cmd[cmd.index("--connect-timeout") + 1] == "1"  # max(1, 1-1)
+
+
+class TestMainPublisherDedup:
+    """main() must ask for only its own undelivered notifications and mark
+    every notification it successfully processes as published, preventing a
+    container restart from causing Telegram to resend a notification it
+    already handled."""
+
+    def _run_main_with_two_notifications(self):
+        """Run main() against two fake notifications with send() mocked to
+        always succeed; returns the mocked NotificationInstance so
+        getNew()/markPublished() calls can be inspected."""
+        notifications = MagicMock()
+        notifications.getNew.return_value = [
+            {"GUID": "guid-a", "Text": "a"},
+            {"GUID": "guid-b", "Text": "b"},
+        ]
+
+        with patch("tg.NotificationInstance", return_value=notifications), \
+                patch("tg.get_setting_value", side_effect=_settings()), \
+                patch("tg.DB"), \
+                patch("tg.Plugin_Objects", return_value=MagicMock()), \
+                patch("tg.send", return_value='{"ok": true}'):
+            tg.main()
+
+        return notifications
+
+    def test_getNew_is_called_with_own_plugin_name(self):
+        """getNew() must be scoped to this publisher's own plugin name, not
+        called with no argument (which would return every publisher's
+        still-unprocessed rows)."""
+        notifications = self._run_main_with_two_notifications()
+        notifications.getNew.assert_called_once_with(tg.pluginName)
+
+    def test_mark_published_called_for_every_processed_notification(self):
+        """markPublished() must fire for every notification main() sent -
+        telegram's send() can raise on a genuine failure (unlike the other
+        publishers), so this only covers the successful-send path; a raised
+        send() currently aborts the whole loop, unchanged by this fix."""
+        notifications = self._run_main_with_two_notifications()
+
+        marked_guids = [c.args[0] for c in notifications.markPublished.call_args_list]
+        assert marked_guids == ["guid-a", "guid-b"]
+        for call in notifications.markPublished.call_args_list:
+            assert call.args[1] == tg.pluginName

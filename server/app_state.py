@@ -3,7 +3,7 @@ import json
 
 from const import applicationPath, apiPath
 from logger import mylog
-from helper import checkNewVersion
+from helper import checkNewVersion, get_setting_value
 from utils.datetime_utils import timeNowUTC, is_datetime_future, normalizeTimeStamp
 from api_server.sse_broadcast import broadcast_state_update
 
@@ -31,6 +31,7 @@ class app_state_class:
         pluginsStates (dict): Per-plugin state information.
         isNewVersion (bool): Flag indicating if a new version is available.
         isNewVersionChecked (int): Timestamp of last version check.
+        checkVersionEnabled (bool): Whether automatic version checks are enabled (CHECK_VERSION setting).
     """
 
     def __init__(
@@ -87,6 +88,7 @@ class app_state_class:
             self.showSpinner            = previousState.get("showSpinner", False)
             self.isNewVersion           = previousState.get("isNewVersion", False)
             self.isNewVersionChecked    = previousState.get("isNewVersionChecked", 0)
+            self.checkVersionEnabled    = get_setting_value("CHECK_VERSION", True, use_cache=False)
             self.graphQLServerStarted   = previousState.get("graphQLServerStarted", 0)
             self.currentState           = previousState.get("currentState", "Init")
             self.pluginsStates          = previousState.get("pluginsStates", {})
@@ -100,7 +102,8 @@ class app_state_class:
             self.settingsImported       = 0
             self.showSpinner            = False
             self.processScan            = False
-            self.isNewVersion           = checkNewVersion()
+            self.checkVersionEnabled    = get_setting_value("CHECK_VERSION", True, use_cache=False)
+            self.isNewVersion           = checkNewVersion() if self.checkVersionEnabled else False
             self.isNewVersionChecked    = int(timeNowUTC(as_string=False).timestamp())
             self.graphQLServerStarted   = 0
             self.currentState           = "Init"
@@ -155,9 +158,7 @@ class app_state_class:
         if pause_until is not None:
             self.pause_until = pause_until
         # check for new version every hour and if currently not running new version
-        if self.isNewVersion is False and self.isNewVersionChecked + 3600 < int(
-            timeNowUTC(as_string=False).timestamp()
-        ):
+        if self.checkVersionEnabled and self.isNewVersion is False and self.isNewVersionChecked + 3600 < int(timeNowUTC(as_string=False).timestamp()):
             self.isNewVersion = checkNewVersion()
             self.isNewVersionChecked = int(timeNowUTC(as_string=False).timestamp())
 
