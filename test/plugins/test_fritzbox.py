@@ -58,6 +58,21 @@ for _p in [_ROOT, _SERVER, _PLUGINS, _PLUGIN_DIR]:
 # cleanup pops plugin_helper back out - `from module import name` binds a
 # local reference independent of sys.modules, so capturing it here first
 # means the later pop doesn't affect this file's own use of it.
+#
+# fritzbox itself is deliberately excluded from the pop set: several test
+# functions below patch it by string (patch("fritzbox.FritzConnection",
+# ...)), which re-resolves "fritzbox" via sys.modules at call time rather
+# than reusing this file's own `import fritzbox` reference above. Popping
+# it here would make that re-resolution re-execute fritzbox.py from
+# scratch as a second, distinct module object - the string patch would
+# then land on that new instance while every test still calls through
+# the original one captured by the `import fritzbox` above, silently
+# leaving the real FritzConnection in place (this exact bug shipped once,
+# caught by a real network-timeout failure in CI, not this sandbox).
+# fritzbox is a name unique to this plugin, not a shared dependency name
+# like helper/plugin_helper/logger/const - no other file's own stub guard
+# ever checks for it, so leaving it behind doesn't reintroduce the
+# cross-file contamination this cleanup exists to prevent.
 _modules_before_import = set(sys.modules.keys())
 try:
     with patch("helper.get_setting_value", return_value="UTC"), \
@@ -67,7 +82,7 @@ try:
 
     from plugin_helper import normalize_mac  # noqa: E402
 finally:
-    for _name in set(sys.modules.keys()) - _modules_before_import:
+    for _name in set(sys.modules.keys()) - _modules_before_import - {"fritzbox"}:
         sys.modules.pop(_name, None)
 
 # ---------------------------------------------------------------------------
