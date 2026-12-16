@@ -20,21 +20,34 @@ function computeHasInfraDescendant(devices) {
   const childrenIndex = buildChildrenIndex(devices);
   const hasInfraDescendant = new Map();
 
-  function walk(mac) {
+  // onPath tracks ancestors currently being resolved on this specific walk
+  // (not the same thing as hasInfraDescendant, which only gets a node
+  // once ALL its children are done) - a cycle in devParentMAC (e.g. two
+  // devices each configured as the other's parent; network-tree.js's own
+  // getChildren() has a separate cycle guard for this exact, real
+  // possibility) would otherwise revisit a node that's still mid-
+  // resolution, before it's ever memoized, recursing until the JS engine
+  // throws. Treating the back-edge as "no further information" breaks the
+  // cycle deterministically without crashing, and never fires on a valid
+  // (acyclic) tree, since no child there is ever its own ancestor.
+  function walk(mac, onPath) {
     if (hasInfraDescendant.has(mac)) return hasInfraDescendant.get(mac);
+    if (onPath.has(mac)) return false;
+    onPath.add(mac);
     const children = childrenIndex.get(mac) || [];
     let result = false;
     for (const child of children) {
       const childMac = (child.devMac || "").toLowerCase();
-      if (parseInt(child.devIsNetworkNodeDynamic) === 1 || walk(childMac)) {
+      if (parseInt(child.devIsNetworkNodeDynamic) === 1 || walk(childMac, onPath)) {
         result = true;
       }
     }
+    onPath.delete(mac);
     hasInfraDescendant.set(mac, result);
     return result;
   }
 
-  devices.forEach(d => walk((d.devMac || "").toLowerCase()));
+  devices.forEach(d => walk((d.devMac || "").toLowerCase(), new Set()));
   return hasInfraDescendant;
 }
 

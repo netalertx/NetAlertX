@@ -20,16 +20,26 @@ from unittest.mock import MagicMock
 
 _tmp_log = tempfile.mkdtemp()
 
-_stubbed_module_names = []
+# Saves whatever was in sys.modules[name] before stubbing (None if nothing
+# was there), restored in the finally block below - not skip-if-present.
+# A skip-if-present guard treats "a genuinely installed real package" and
+# "a leftover, possibly-incomplete stub another test file left behind"
+# identically, silently reusing either one instead of this file's own
+# intended stub - exactly how a different file's stub (missing a TIMEZONE
+# case) once leaked into and broke this file's import in a full-suite run.
+# Always replacing, then restoring in finally (so an exception during the
+# import below still restores the prior state, not just the happy path),
+# makes this file's behavior the same whether run standalone or as part of
+# the full suite, regardless of what any other file left behind.
+_stub_originals = {}
 
 
 def _stub(name: str, **attrs):
-    if name not in sys.modules:
-        mod = types.ModuleType(name)
-        for k, v in attrs.items():
-            setattr(mod, k, v)
-        sys.modules[name] = mod
-        _stubbed_module_names.append(name)
+    _stub_originals[name] = sys.modules.get(name)
+    mod = types.ModuleType(name)
+    for k, v in attrs.items():
+        setattr(mod, k, v)
+    sys.modules[name] = mod
 
 
 _REAL_API_KEY = "sk-live-super-secret-unifi-key-12345"
@@ -58,16 +68,24 @@ _stub(
     decode_settings_base64=lambda raw: dict(_SITE_CONFIG),
 )
 _stub("logger", mylog=_fake_mylog, Logger=MagicMock)
-_stub("helper", get_setting_value=lambda k: [object()] if k == "UNIFIAPI_sites" else "", hide_string=lambda s: s[0] + "*" * (len(s) - 2) + s[-1])
+_stub(
+    "helper",
+    get_setting_value=lambda k: [object()] if k == "UNIFIAPI_sites" else ("UTC" if k == "TIMEZONE" else ""),
+    hide_string=lambda s: s[0] + "*" * (len(s) - 2) + s[-1],
+)
 _stub("unifi_sm_api")
 _stub("unifi_sm_api.api", SiteManagerAPI=lambda **k: MagicMock(get_sites=lambda: {"data": []}))
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "server", "plugins", "unifi_api_import"))
 
-import unifi_api_import  # noqa: E402
-
-for _name in _stubbed_module_names:
-    sys.modules.pop(_name, None)
+try:
+    import unifi_api_import  # noqa: E402
+finally:
+    for _name, _original in _stub_originals.items():
+        if _original is None:
+            sys.modules.pop(_name, None)
+        else:
+            sys.modules[_name] = _original
 
 
 def test_verbose_log_never_contains_the_raw_api_key():

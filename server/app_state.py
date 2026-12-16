@@ -73,6 +73,14 @@ class app_state_class:
         # Update self
         self.lastUpdated = str(timeNowUTC())
 
+        # Set True below only in the first-time-init branch's deferral case
+        # (CHECK_VERSION not resolvable yet) - guards the unconditional
+        # hourly-recheck block at the end of this method from immediately
+        # re-firing checkNewVersion() in this same call via its own
+        # isNewVersionChecked+3600<now check, which isNewVersionChecked=0
+        # would otherwise always satisfy trivially, defeating the deferral.
+        version_check_deferred = False
+
         if os.path.exists(stateFile):
             try:
                 with open(stateFile, "r") as json_file:
@@ -102,9 +110,30 @@ class app_state_class:
             self.settingsImported       = 0
             self.showSpinner            = False
             self.processScan            = False
-            self.checkVersionEnabled    = get_setting_value("CHECK_VERSION", True, use_cache=False)
-            self.isNewVersion           = checkNewVersion() if self.checkVersionEnabled else False
-            self.isNewVersionChecked    = int(timeNowUTC(as_string=False).timestamp())
+            # This first-ever construction happens before __main__.py's
+            # first importConfigs() call, so conf.mySettings is still
+            # empty - on a fresh install, or the first start after
+            # upgrading to a version that just introduced CHECK_VERSION,
+            # table_settings.json won't have the key yet either. Probing
+            # with default=None (instead of the setting's real default,
+            # True) distinguishes "found somewhere, trustworthy" from
+            # "found nowhere yet" - the latter must defer rather than
+            # silently act on the Python-level fallback, which can
+            # override a value the user already wrote into app.conf for
+            # this one check. isNewVersionChecked=0 means the unconditional
+            # hourly-recheck block below still fires the real first check
+            # on literally the very next updateState() call, by which
+            # point settings have actually been loaded.
+            resolved_check_version = get_setting_value("CHECK_VERSION", default=None, use_cache=False)
+            if resolved_check_version is None:
+                self.checkVersionEnabled = True
+                self.isNewVersion = False
+                self.isNewVersionChecked = 0
+                version_check_deferred = True
+            else:
+                self.checkVersionEnabled = resolved_check_version
+                self.isNewVersion = checkNewVersion() if self.checkVersionEnabled else False
+                self.isNewVersionChecked = int(timeNowUTC(as_string=False).timestamp())
             self.graphQLServerStarted   = 0
             self.currentState           = "Init"
             self.pluginsStates          = {}
@@ -158,7 +187,8 @@ class app_state_class:
         if pause_until is not None:
             self.pause_until = pause_until
         # check for new version every hour and if currently not running new version
-        if self.checkVersionEnabled and self.isNewVersion is False and self.isNewVersionChecked + 3600 < int(timeNowUTC(as_string=False).timestamp()):
+        version_check_due = self.isNewVersionChecked + 3600 < int(timeNowUTC(as_string=False).timestamp())
+        if not version_check_deferred and self.checkVersionEnabled and self.isNewVersion is False and version_check_due:
             self.isNewVersion = checkNewVersion()
             self.isNewVersionChecked = int(timeNowUTC(as_string=False).timestamp())
 

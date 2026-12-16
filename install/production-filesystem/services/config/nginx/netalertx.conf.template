@@ -162,12 +162,17 @@ http {
         #     purely about logging, not about changing what gets served.
         location ^~ /mcp/ {
             access_log off;
-            error_log off;
+            # error_log off; is treated as a literal filename "off" on
+            # some nginx builds, not the special disable keyword. Writing
+            # to /dev/null at a level above any error this path can raise
+            # is the portable way to discard it.
+            error_log /dev/null crit;
         }
 
         location ^~ /server/mcp/ {
             access_log off;
-            error_log off;
+            # /dev/null + crit, not "off" - see the /mcp/ block above for why.
+            error_log /dev/null crit;
 
             # Deliberately no `error_page 403 /403_internal.html;` here,
             # unlike the /server/ block above: error_page triggers an

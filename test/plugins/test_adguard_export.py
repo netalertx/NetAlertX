@@ -49,7 +49,7 @@ _stub(
 )
 _stub("plugin_helper", Plugin_Objects=MagicMock)
 _stub("logger", mylog=lambda *a: None, Logger=MagicMock)
-_stub("helper", get_setting_value=lambda k: "")
+_stub("helper", get_setting_value=lambda k: "UTC" if k == "TIMEZONE" else "")
 _stub("models", )
 _stub("models.device_instance", DeviceInstance=MagicMock)
 

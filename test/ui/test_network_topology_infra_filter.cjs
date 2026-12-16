@@ -188,4 +188,48 @@ function applyFilters(devices, { showArchived, showOffline, showClientNodes }) {
   assert.equal(withClientsOn.offlineCount, 1, 'the offline plain client counts once showClientNodes is on');
 }
 
+// computeHasInfraDescendant() must not hang/crash on a cycle in
+// devParentMAC (e.g. two devices each configured as the other's parent) -
+// malformed data network-tree.js's own getChildren() already has a
+// separate cycle guard for, confirming this is a real, known-possible
+// shape, not a hypothetical. Memoization alone doesn't prevent this: a
+// node only gets memoized AFTER its children finish resolving, so a
+// cycle revisits a node that's still mid-resolution, before it's ever in
+// the memo - recursing until the JS engine throws RangeError (stack
+// overflow), not a clean/handled failure.
+{
+  const devices = [
+    device('hh:hh:hh:hh:hh:01', 'hh:hh:hh:hh:hh:02', false), // parent is :02
+    device('hh:hh:hh:hh:hh:02', 'hh:hh:hh:hh:hh:01', false), // parent is :01 - cycle
+  ];
+  assert.doesNotThrow(() => ctx.computeHasInfraDescendant(devices), 'a 2-node parent cycle must not hang or stack-overflow');
+}
+
+// A cycle in one part of the tree must not corrupt results for an
+// unaffected device elsewhere, and a device archived/offline (still
+// present in the full device list passed in - filtering happens later,
+// in the caller) must resolve the same as any other non-infra device.
+{
+  const devices = [
+    device('ii:ii:ii:ii:ii:01', 'ii:ii:ii:ii:ii:02', false), // cyclic pair
+    device('ii:ii:ii:ii:ii:02', 'ii:ii:ii:ii:ii:01', false), // cyclic pair
+    device('ii:ii:ii:ii:ii:03', '', true),                                              // unrelated infra root
+    device('ii:ii:ii:ii:ii:04', 'ii:ii:ii:ii:ii:03', false, { devIsArchived: 1 }),       // unrelated, archived client
+  ];
+  const result = ctx.computeHasInfraDescendant(devices);
+  assert.equal(result.get('ii:ii:ii:ii:ii:04'), false, 'archived device elsewhere in the tree resolves normally, unaffected by the cycle');
+  assert.equal(result.get('ii:ii:ii:ii:ii:03'), false, 'unrelated infra root (no infra descendant of its own) resolves normally, unaffected by the cycle');
+}
+
+// A 3-node cycle (A -> B -> C -> A) must also terminate, not just the
+// simplest 2-node case.
+{
+  const devices = [
+    device('jj:jj:jj:jj:jj:01', 'jj:jj:jj:jj:jj:03', false),
+    device('jj:jj:jj:jj:jj:02', 'jj:jj:jj:jj:jj:01', false),
+    device('jj:jj:jj:jj:jj:03', 'jj:jj:jj:jj:jj:02', false),
+  ];
+  assert.doesNotThrow(() => ctx.computeHasInfraDescendant(devices), 'a 3-node cycle must not hang or stack-overflow');
+}
+
 console.log('network topology "Show client nodes" filter regression: ok');
