@@ -42,6 +42,7 @@ def test_cpu_times_includes_children(monkeypatch):
 
 def test_cpu_times_falls_back_to_zeros_on_psutil_error(monkeypatch):
     """psutil.Error/AttributeError from cpu_times()/io_counters() must not raise."""
+    monkeypatch.setattr(rh, "resource", None)
     import psutil as real_psutil
 
     def raising_process():
@@ -58,6 +59,7 @@ def test_cpu_times_falls_back_on_attribute_error(monkeypatch):
     """A mocked cpu_times() missing children_* fields must fall back to zero CPU."""
     fake_process = MagicMock()
     fake_process.cpu_times.return_value = SimpleNamespace(user=1.0, system=1.0)  # no children_*
+    monkeypatch.setattr(rh, "resource", None)
     fake_process.io_counters.side_effect = psutil.AccessDenied()
     monkeypatch.setattr(rh.psutil, "Process", lambda: fake_process)
 
@@ -72,6 +74,9 @@ def test_cpu_still_sampled_when_io_counters_access_denied(monkeypatch):
     so io_counters() raises AccessDenied - CPU, read from the still-readable
     /proc/self/stat, must not be zeroed along with it.
     """
+    unavailable = MagicMock()
+    unavailable.getrusage.side_effect = OSError("resource usage unavailable")
+    monkeypatch.setattr(rh, "resource", unavailable)
     fake_process = MagicMock()
     fake_process.cpu_times.return_value = SimpleNamespace(user=1.0, system=2.0, children_user=3.0, children_system=4.0)
     fake_process.io_counters.side_effect = psutil.AccessDenied()
