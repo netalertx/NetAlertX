@@ -81,6 +81,13 @@ def handle_sync_post():
     node_name = body.get("node_name", "")
     plugin = body.get("plugin", "")
 
+    # node_name and plugin are attacker-influenced and are interpolated into the
+    # result file path below. Reduce them to a bare filename so a crafted value
+    # such as "../../.." cannot escape storage_path and write to an arbitrary
+    # location on the hub (CWE-22 path traversal / arbitrary file write).
+    node_name = os.path.basename(str(node_name))
+    plugin = os.path.basename(str(plugin))
+
     mylog("debug", [
         f"[SYNC API] node_name={repr(node_name)} plugin={repr(plugin)} data_type={type(data).__name__} data_len={len(data) if isinstance(data, str) else 'non-string'}"
     ])

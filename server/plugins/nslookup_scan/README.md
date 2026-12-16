@@ -8,4 +8,5 @@ Plugin for device name discovery via reverse DNS (PTR) lookups, using the [nsloo
 
 ### Notes
 
+- If the resolver itself times out or refuses connections, the plugin aborts that run without writing results so existing name data is not mistaken for a legitimate empty scan.
 - See the [Name resolution guide](https://docs.netalertx.com/NAME_RESOLUTION) for how this fits alongside the other naming plugins (`AVAHISCAN`, `NBTSCAN`, `DIGSCAN`).

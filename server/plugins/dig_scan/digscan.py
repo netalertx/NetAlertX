@@ -7,7 +7,7 @@ import subprocess
 INSTALL_PATH = os.getenv('NETALERTX_APP', '/app')
 sys.path.extend([f"{INSTALL_PATH}/server/plugins", f"{INSTALL_PATH}/server"])
 
-from plugin_helper import Plugin_Objects  # noqa: E402 [flake8 lint suppression]
+from plugin_helper import Plugin_Objects, is_dns_resolver_error  # noqa: E402 [flake8 lint suppression]
 from logger import mylog, Logger  # noqa: E402 [flake8 lint suppression]
 from const import logPath  # noqa: E402 [flake8 lint suppression]
 from helper import get_setting_value   # noqa: E402 [flake8 lint suppression]
@@ -33,6 +33,7 @@ plugin_objects = Plugin_Objects(RESULT_FILE)
 
 
 def main():
+    """Run reverse DNS lookups and write results unless the resolver itself fails."""
     mylog('verbose', [f'[{pluginName}] In script'])
 
     timeout = get_setting_value('DIGSCAN_RUN_TIMEOUT')
@@ -55,7 +56,11 @@ def main():
     # execute_name_lookup('192.168.1.121', timeout)
 
     for device in devices:
-        domain_name, dns_server = execute_name_lookup(device['devLastIP'], timeout)
+        domain_name, dns_server, resolver_failed = execute_name_lookup(device['devLastIP'], timeout)
+
+        if resolver_failed:
+            mylog('minimal', [f'[{pluginName}] DNS resolver failure for {device["devLastIP"]}; skipping result import for this run'])
+            return 1
 
         if domain_name != '':
             plugin_objects.add_object(
@@ -89,49 +94,42 @@ def parse_dig_short_output(output):
 # Execute scan
 # ===============================================================================
 def execute_name_lookup(ip, timeout):
-    """
-    Execute the DIG command on IP.
-    """
+    """Execute DIG for an IP and report whether the resolver itself failed."""
 
     args = ['dig', '+short', '-x', ip]
 
     # Execute command
-    output = ""
-
     try:
         mylog('verbose', [f'[{pluginName}] DEBUG CMD :', args])
 
         # try runnning a subprocess with a forced (timeout)  in case the subprocess hangs
-        output = subprocess.check_output(
+        result = subprocess.run(
             args,
-            universal_newlines=True,
-            stderr=subprocess.PIPE,
+            capture_output=True,
             timeout=(timeout),
             text=True
-        ).strip()
+        )
 
-        mylog('verbose', [f'[{pluginName}] DEBUG OUTPUT : {output}'])
+        output = result.stdout or ''
+        error_output = result.stderr or ''
+
+        mylog('verbose', [f'[{pluginName}] DEBUG OUTPUT : {output.strip()}'])
 
         domain_name = parse_dig_short_output(output)
         dns_server = ''
+        resolver_failed = result.returncode != 0 or (domain_name == '' and is_dns_resolver_error(output + error_output))
+
+        if result.returncode != 0:
+            mylog('verbose', [f'[{pluginName}] ⚠ ERROR - {output} | stderr: {error_output}'])
 
         mylog('verbose', [f'[{pluginName}] Domain Name: {domain_name}'])
 
-        return domain_name, dns_server
-
-    except subprocess.CalledProcessError as e:
-        mylog('verbose', [f'[{pluginName}] ⚠ ERROR - {e.output} | stderr: {e.stderr}'])
+        return domain_name, dns_server, resolver_failed
 
     except subprocess.TimeoutExpired:
         mylog('verbose', [f'[{pluginName}] TIMEOUT - the process forcefully terminated as timeout reached'])
-
-    if output == "":  # check if the subprocess failed
-        mylog('verbose', [f'[{pluginName}] Scan: FAIL - check logs'])
-    else:
-        mylog('verbose', [f'[{pluginName}] Scan: SUCCESS'])
-
-    return '', ''
+        return '', '', True
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())
