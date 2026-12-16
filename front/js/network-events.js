@@ -94,6 +94,11 @@ $(document).ready(function () {
     $('input[name="showArchived"]').prop('checked', cachedArchived === 'true');
   }
 
+  // Defaults to checked (true) when never cached, unlike showOffline/
+  // showArchived above - only an explicit "false" unchecks it.
+  const cachedShowClientNodes = getCache(CACHE_KEYS.SHOW_CLIENT_NODES);
+  $('input[name="showClientNodes"]').prop('checked', cachedShowClientNodes !== 'false');
+
   // Function to enable/disable showArchived based on showOffline
   function updateArchivedToggle() {
     const isOfflineChecked = $('input[name="showOffline"]').is(':checked');
@@ -111,12 +116,15 @@ $(document).ready(function () {
   // Initial state on load
   updateArchivedToggle();
 
-  // Bind change event for both toggles
-  $('input[name="showOffline"], input[name="showArchived"]').on('change', function () {
+  // Bind change event for all three toggles. showClientNodes is independent
+  // of the other two (unlike showArchived, which depends on showOffline),
+  // so it needs no equivalent enable/disable handling.
+  $('input[name="showOffline"], input[name="showArchived"], input[name="showClientNodes"]').on('change', function () {
     const name = $(this).attr('name');
     const value = $(this).is(':checked');
-    // setCache(name, value) works because CACHE_KEYS.SHOW_OFFLINE === 'showOffline'
-    // and CACHE_KEYS.SHOW_ARCHIVED === 'showArchived' — matches the DOM input name attr.
+    // setCache(name, value) works because CACHE_KEYS.SHOW_OFFLINE === 'showOffline',
+    // CACHE_KEYS.SHOW_ARCHIVED === 'showArchived' and CACHE_KEYS.SHOW_CLIENT_NODES ===
+    // 'showClientNodes' — each matches its DOM input's name attr.
     setCache(name, value);
 
     // Update state of showArchived if showOffline changed

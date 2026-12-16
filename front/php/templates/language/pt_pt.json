@@ -612,6 +612,7 @@
     "Network_Root_Not_Configured": "Selecione um tipo de dispositivo de rede, por exemplo um <b>Gateway</b>, no campo <b>Tipo</b> do <a href=\"deviceDetails.php?mac=Internet\">o dispositivo raiz da Internet</a> para começar a configurar este ecrã. <br/><br/> Mais documentação pode ser encontrada no guia <a href=\"https://docs.netalertx.com/NETWORK_TREE\" target=\"_blank\">Como configurar a sua página de Rede</a>",
     "Network_Root_Unconfigurable": "Raiz não configurável",
     "Network_ShowArchived": "Mostrar arquivados",
+    "Network_ShowClientNodes": "",
     "Network_ShowOffline": "Mostrar offline",
     "Network_Table_Hostname": "Nome do anfitrião",
     "Network_Table_IP": "IP",

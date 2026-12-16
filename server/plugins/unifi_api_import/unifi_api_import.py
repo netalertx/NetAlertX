@@ -15,7 +15,7 @@ sys.path.extend([
 from plugin_helper import Plugin_Objects, decode_settings_base64  # noqa: E402
 from logger import mylog, Logger  # noqa: E402
 from const import logPath  # noqa: E402
-from helper import get_setting_value  # noqa: E402
+from helper import get_setting_value, hide_string  # noqa: E402
 import conf  # noqa: E402
 
 
@@ -47,9 +47,17 @@ def main():
     for site_config in site_configs:
         site_config = decode_settings_base64(site_config)
 
+        # UNIFIAPI_api_key is a live credential - never log it in plaintext,
+        # even at verbose level (verbose logs are routinely shared in
+        # diagnostic bundles/troubleshooting threads).
+        safe_site_config = {
+            **site_config,
+            'UNIFIAPI_api_key': hide_string(site_config.get('UNIFIAPI_api_key', ''))
+        }
+
         mylog(
             'verbose',
-            [f'[{pluginName}] siteDict: {json.dumps(site_config)}']
+            [f'[{pluginName}] siteDict: {json.dumps(safe_site_config)}']
         )
 
         mylog(

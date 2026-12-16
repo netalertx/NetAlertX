@@ -612,6 +612,7 @@
     "Network_Root_Not_Configured": "الجذر غير مكون",
     "Network_Root_Unconfigurable": "الجذر غير قابل للتكوين",
     "Network_ShowArchived": "عرض الأرشيف",
+    "Network_ShowClientNodes": "",
     "Network_ShowOffline": "عرض غير متصل",
     "Network_Table_Hostname": "اسم المضيف",
     "Network_Table_IP": "عنوان IP",

@@ -33,6 +33,17 @@
             </div>
         </label>
       </div>
+      <div class="checkbox icheck col-xs-12">
+        <label>
+          <input type="checkbox" name="showClientNodes" checked>
+            <div style="margin-left: 10px; display: inline-block; vertical-align: top;">
+              <?= lang('Network_ShowClientNodes');?>
+              <span id="showClientNodesNumber">
+                <!-- placeholder -->
+              </span>
+            </div>
+        </label>
+      </div>
   </div>
 
   <div id="networkTree" class="drag">

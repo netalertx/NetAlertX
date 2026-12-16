@@ -612,6 +612,7 @@
     "Network_Root_Not_Configured": "<a href=\"deviceDetails.php?mac=Internet\">インターネットルートデバイス</a> の <b>種別</b> フィールドで、<b>ゲートウェイ</b> などのネットワーク機器種別を選択し、この画面の設定を開始してください。<br/><br/> 詳細なドキュメントは <a href=\"https://docs.netalertx.com/NETWORK_TREE\" target=\"_blank\">ネットワークの設定方法ページ</a> ガイドでご覧いただけます",
     "Network_Root_Unconfigurable": "設定不可のルート",
     "Network_ShowArchived": "アーカイブを表示",
+    "Network_ShowClientNodes": "",
     "Network_ShowOffline": "オフラインを表示",
     "Network_Table_Hostname": "ホスト名",
     "Network_Table_IP": "IP",

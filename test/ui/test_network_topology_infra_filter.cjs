@@ -1,0 +1,191 @@
+// Standalone VM regression for the "Show client nodes" topology filter -
+// see network-tree.js's buildChildrenIndex()/network-init.js's
+// computeHasInfraDescendant(). No browser/Playwright needed: both functions
+// are pure data transforms over the already-fetched device list.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const treeSource = fs.readFileSync(path.resolve(__dirname, '../../front/js/network-tree.js'), 'utf8');
+const initSource = fs.readFileSync(path.resolve(__dirname, '../../front/js/network-init.js'), 'utf8');
+
+/** Extract a top-level `function name(...) { ... }` from `source` by brace matching. */
+function extractFunction(source, name) {
+  const start = source.indexOf(`function ${name}(`);
+  assert.notEqual(start, -1, `${name} not found`);
+  let depth = 0;
+  for (let i = source.indexOf('{', start); i < source.length; i++) {
+    if (source[i] === '{') depth++;
+    if (source[i] === '}' && --depth === 0) return source.slice(start, i + 1);
+  }
+  throw new Error(`unterminated function ${name}`);
+}
+
+/** Load the real buildChildrenIndex()/computeHasInfraDescendant()/isClientDevice()/
+ * isHiddenByClientFilter()/countVisibleClientNodes()/
+ * countVisibleArchivedAndOfflineDevices() into a VM context. */
+function createContext() {
+  const context = { console };
+  vm.createContext(context);
+  vm.runInContext(extractFunction(treeSource, 'buildChildrenIndex'), context);
+  vm.runInContext(extractFunction(initSource, 'computeHasInfraDescendant'), context);
+  vm.runInContext(extractFunction(initSource, 'isClientDevice'), context);
+  vm.runInContext(extractFunction(initSource, 'isHiddenByClientFilter'), context);
+  vm.runInContext(extractFunction(initSource, 'countVisibleClientNodes'), context);
+  vm.runInContext(extractFunction(initSource, 'countVisibleArchivedAndOfflineDevices'), context);
+  return context;
+}
+
+const ctx = createContext();
+
+function device(mac, parentMac, isInfra, extra = {}) {
+  return { devMac: mac, devParentMAC: parentMac, devIsNetworkNodeDynamic: isInfra ? 1 : 0, ...extra };
+}
+
+// hasInfraDescendant means "descendant", not "self or descendant" - an
+// infra device whose only child is a plain leaf has no infra descendant
+// of its own; the filter checks devIsNetworkNodeDynamic separately for
+// "is this device itself infra."
+{
+  const devices = [
+    device('aa:aa:aa:aa:aa:01', '', true),           // root infra device, no infra children
+    device('aa:aa:aa:aa:aa:02', 'aa:aa:aa:aa:aa:01', false), // plain client, no children
+  ];
+  const result = ctx.computeHasInfraDescendant(devices);
+  assert.equal(result.get('aa:aa:aa:aa:aa:02'), false, 'leaf client with no children must be false');
+  assert.equal(result.get('aa:aa:aa:aa:aa:01'), false, 'infra device with only a plain-client child has no infra descendant of its own');
+}
+
+// Client-typed device that has an infra-classified child two levels down -> true.
+{
+  const devices = [
+    device('bb:bb:bb:bb:bb:01', '', false),                        // non-infra bridging device
+    device('bb:bb:bb:bb:bb:02', 'bb:bb:bb:bb:bb:01', true),        // infra switch plugged into it
+    device('bb:bb:bb:bb:bb:03', 'bb:bb:bb:bb:bb:02', false),       // plain client off the switch
+  ];
+  const result = ctx.computeHasInfraDescendant(devices);
+  assert.equal(result.get('bb:bb:bb:bb:bb:01'), true, 'bridging device must report true - infra two levels down');
+  assert.equal(result.get('bb:bb:bb:bb:bb:02'), false, 'the infra switch itself has no infra descendant of its own');
+  assert.equal(result.get('bb:bb:bb:bb:bb:03'), false, 'leaf client under the infra switch has no descendant at all');
+}
+
+// Memoization correctness: a device with two siblings sharing a common infra
+// descendant further down must not double-count or diverge per branch.
+{
+  const devices = [
+    device('cc:cc:cc:cc:cc:01', '', false),
+    device('cc:cc:cc:cc:cc:02', 'cc:cc:cc:cc:cc:01', false),
+    device('cc:cc:cc:cc:cc:03', 'cc:cc:cc:cc:cc:01', false),
+    device('cc:cc:cc:cc:cc:04', 'cc:cc:cc:cc:cc:02', true),
+  ];
+  const result = ctx.computeHasInfraDescendant(devices);
+  assert.equal(result.get('cc:cc:cc:cc:cc:01'), true);
+  assert.equal(result.get('cc:cc:cc:cc:cc:02'), true, 'branch with the infra descendant');
+  assert.equal(result.get('cc:cc:cc:cc:cc:03'), false, 'sibling branch with no infra descendant of its own');
+}
+
+/** Re-implements network-init.js's filter predicate against a fake toggle
+ * state, mirroring the real composed condition exactly (see
+ * initNetworkTopology()'s filteredDevices.filter() in network-init.js) -
+ * there is no page/DOM to drive here, so this exercises the same logic
+ * shape directly rather than loading the whole init function. showClientNodes
+ * defaults to true (show everyone) - checked, not unchecked, is the
+ * "preserve today's behavior" state, the inverse of showArchived/showOffline. */
+function applyFilters(devices, { showArchived, showOffline, showClientNodes }) {
+  const hasInfraDescendant = showClientNodes ? null : ctx.computeHasInfraDescendant(devices);
+  return devices.filter(d => {
+    const mac = (d.devMac || '').toLowerCase();
+    if (mac === 'internet') return true;
+    if (!showArchived && parseInt(d.devIsArchived) === 1) return false;
+    if (!showOffline && parseInt(d.devPresentLastScan) === 0) return false;
+    if (!showClientNodes) {
+      const isInfra = parseInt(d.devIsNetworkNodeDynamic) === 1;
+      if (!isInfra && !hasInfraDescendant.get(mac)) return false;
+    }
+    return true;
+  });
+}
+
+// Composed filter: infra node, plain client (hidden), client with infra
+// child (kept, since hiding it would disconnect the infra device below it).
+{
+  const devices = [
+    device('dd:dd:dd:dd:dd:01', '', true),                   // infra
+    device('dd:dd:dd:dd:dd:02', 'dd:dd:dd:dd:dd:01', false), // plain client, hidden
+    device('dd:dd:dd:dd:dd:03', 'dd:dd:dd:dd:dd:01', false), // bridging client, kept
+    device('dd:dd:dd:dd:dd:04', 'dd:dd:dd:dd:dd:03', true),  // infra under the bridge
+  ];
+  const visible = new Set(applyFilters(devices, { showArchived: false, showOffline: false, showClientNodes: false })
+    .map(d => d.devMac));
+  assert.ok(visible.has('dd:dd:dd:dd:dd:01'), 'infra node stays visible');
+  assert.ok(!visible.has('dd:dd:dd:dd:dd:02'), 'plain client with no infra descendant is hidden');
+  assert.ok(visible.has('dd:dd:dd:dd:dd:03'), 'bridging client with an infra descendant stays visible');
+  assert.ok(visible.has('dd:dd:dd:dd:dd:04'), 'infra device itself stays visible regardless of ancestry');
+}
+
+// Backward compat: showClientNodes on (the default) must be a no-op on top
+// of the existing showArchived/showOffline behavior - byte-identical device set.
+{
+  const devices = [
+    device('ee:ee:ee:ee:ee:01', '', true),
+    device('ee:ee:ee:ee:ee:02', 'ee:ee:ee:ee:ee:01', false),
+  ];
+  const withoutToggle = applyFilters(devices, { showArchived: true, showOffline: true, showClientNodes: true });
+  assert.deepEqual(withoutToggle.map(d => d.devMac), devices.map(d => d.devMac),
+    'showClientNodes=true (default) must not alter today\'s showArchived/showOffline-only filtering');
+}
+
+// countVisibleClientNodes(): excludes archived/offline clients when the
+// corresponding toggle is off, matching the actual filter's own gating -
+// "how many would disappear right now", not a static total.
+{
+  const devices = [
+    device('ff:ff:ff:ff:ff:01', '', true),                                          // infra
+    device('ff:ff:ff:ff:ff:02', 'ff:ff:ff:ff:ff:01', false),                         // plain client, visible
+    device('ff:ff:ff:ff:ff:03', 'ff:ff:ff:ff:ff:01', false, { devIsArchived: 1 }),    // archived client, hidden by showArchived=false
+    device('ff:ff:ff:ff:ff:04', 'ff:ff:ff:ff:ff:01', false, { devPresentLastScan: 0 }), // offline client, hidden by showOffline=false
+  ];
+  const hasInfraDescendant = ctx.computeHasInfraDescendant(devices);
+
+  const countWithBothOff = ctx.countVisibleClientNodes(devices, hasInfraDescendant, false, false);
+  assert.equal(countWithBothOff, 1, 'archived and offline clients excluded when their toggles are off');
+
+  const countWithArchivedOn = ctx.countVisibleClientNodes(devices, hasInfraDescendant, true, false);
+  assert.equal(countWithArchivedOn, 2, 'archived client now counted once showArchived is on');
+
+  const countWithBothOn = ctx.countVisibleClientNodes(devices, hasInfraDescendant, true, true);
+  assert.equal(countWithBothOn, 3, 'all three non-infra devices counted once both toggles are on');
+}
+
+// The root Internet node must never be counted as a client.
+{
+  const devices = [device('internet', '', false), device('aa:bb:cc:dd:ee:01', 'internet', false)];
+  const hasInfraDescendant = ctx.computeHasInfraDescendant(devices);
+  assert.equal(ctx.countVisibleClientNodes(devices, hasInfraDescendant, true, true), 1, 'root excluded, only the one real client counted');
+}
+
+// countVisibleArchivedAndOfflineDevices(): a plain client that's also
+// archived/offline must not be counted toward either total once
+// showClientNodes is off - it's already hidden for an unrelated reason,
+// so checking "Show archived"/"Show offline" wouldn't actually reveal it.
+// An infra device (or one with an infra descendant) always counts
+// regardless of showClientNodes, since it's never hidden by that toggle.
+{
+  const devices = [
+    device('gg:gg:gg:gg:gg:01', '', true, { devIsArchived: 1 }),                      // infra, archived - always counts
+    device('gg:gg:gg:gg:gg:02', 'gg:gg:gg:gg:gg:01', false, { devIsArchived: 1 }),     // plain client, archived
+    device('gg:gg:gg:gg:gg:03', 'gg:gg:gg:gg:gg:01', false, { devPresentLastScan: 0, devIsArchived: 0 }), // plain client, offline
+  ];
+  const hasInfraDescendant = ctx.computeHasInfraDescendant(devices);
+
+  const withClientsOff = ctx.countVisibleArchivedAndOfflineDevices(devices, hasInfraDescendant, false);
+  assert.equal(withClientsOff.archivedCount, 1, 'the archived plain client is hidden by showClientNodes=false, only the infra device counts');
+  assert.equal(withClientsOff.offlineCount, 0, 'the offline plain client is hidden by showClientNodes=false');
+
+  const withClientsOn = ctx.countVisibleArchivedAndOfflineDevices(devices, hasInfraDescendant, true);
+  assert.equal(withClientsOn.archivedCount, 2, 'both archived devices count once showClientNodes is on');
+  assert.equal(withClientsOn.offlineCount, 1, 'the offline plain client counts once showClientNodes is on');
+}
+
+console.log('network topology "Show client nodes" filter regression: ok');

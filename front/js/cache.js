@@ -46,6 +46,7 @@ const CACHE_KEYS = {
   VISIBLE_MACS:   'ntx_visible_macs',       // comma-separated MACs visible in current view
   SHOW_ARCHIVED:  'showArchived',           // topology show-archived toggle (network page)
   SHOW_OFFLINE:   'showOffline',            // topology show-offline toggle  (network page)
+  SHOW_CLIENT_NODES: 'showClientNodes',     // topology show-client-nodes toggle (network page)
 
   // --- Internal init tracking ---
   GRAPHQL_STARTED:  'graphQLServerStarted', // set when GraphQL server responds

@@ -612,6 +612,7 @@
     "Network_Root_Not_Configured": "Velg en nettverksenhetstype, for eksempel <b>Gateway</b>, i <b>Type</b> -feltet til <a href=\"deviceDetails.php?mac=Internet\">Internet Root -enheten</a> for å begynne å konfigurere på denne siden. <br/><br/> Mer dokumentasjon finner du i <a href=\"https://docs.netalertx.com/NETWORK_TREE\" target=\"_blank\">Hvordan konfigurere nettverkssiden din</a> guide",
     "Network_Root_Unconfigurable": "Ukonfigurerbar rot",
     "Network_ShowArchived": "",
+    "Network_ShowClientNodes": "",
     "Network_ShowOffline": "",
     "Network_Table_Hostname": "Vertsnavn",
     "Network_Table_IP": "IP",

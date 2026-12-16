@@ -612,6 +612,7 @@
     "Network_Root_Not_Configured": "Seleccioneu un tipus de dispositiu de xarxa, per exemple un tipus <b>Gateway</b>, al camp <b>Tipus</b>del <a href=\"deviceDetails.php?mac=Internet\">dispositiu arrel d'Internet</a> per començar a configurar aquesta pantalla. <br/><br/>. Podeu trobar més documentació a la <a href=\"https://docs.netalertx.com/NETWORK_TREE\" target=\"_blank\">Guia de com configurar la vostra pàgina de xarxa</a>",
     "Network_Root_Unconfigurable": "Arrel no configurable",
     "Network_ShowArchived": "Mostra els arxivats",
+    "Network_ShowClientNodes": "",
     "Network_ShowOffline": "Mostra fora de línia",
     "Network_Table_Hostname": "Hostname",
     "Network_Table_IP": "IP",
