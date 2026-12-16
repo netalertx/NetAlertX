@@ -197,7 +197,11 @@ if [ "${PUID}" -eq 0 ]; then
 fi
 
 unset NETALERTX_PRIVDROP_FAILED
-if ! su-exec "${PUID}:${PGID}" /entrypoint.sh "$@"; then
+# Probe the user switch separately so the service can replace this shell
+# and receive Docker's stop signal directly. Only setup errors use the fallback.
+if su-exec "${PUID}:${PGID}" /bin/true; then
+    exec su-exec "${PUID}:${PGID}" /entrypoint.sh "$@"
+else
     rc=$?
     export NETALERTX_PRIVDROP_FAILED=1
     export NETALERTX_CHECK_ONLY="${NETALERTX_CHECK_ONLY:-0}"

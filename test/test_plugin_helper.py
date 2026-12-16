@@ -1,4 +1,4 @@
-from server.plugins.plugin_helper import Plugin_Object, Plugin_Objects, is_mac, normalize_mac, per_item_timeout, sanitize_plugin_text
+from server.plugins.plugin_helper import Plugin_Object, Plugin_Objects, is_dns_resolver_error, is_mac, normalize_mac, per_item_timeout, sanitize_plugin_text
 
 
 def test_is_mac_accepts_wildcard():
@@ -101,3 +101,15 @@ def test_plugin_objects_result_file_cannot_embed_row_or_column_delimiters(tmp_pa
     columns = lines[0].split("|")
     assert len(columns) == 13
     assert columns[4] == "bad name pipe"
+
+
+def test_is_dns_resolver_error_detects_unreachable_resolver_diagnostics():
+    assert is_dns_resolver_error(";; communications error to 192.168.10.203#53: timed out") is True
+    assert is_dns_resolver_error(";; no servers could be reached") is True
+    assert is_dns_resolver_error("*** No response from server") is True
+
+
+def test_is_dns_resolver_error_ignores_negative_answers_and_clean_output():
+    assert is_dns_resolver_error("** server can't find host: NXDOMAIN") is False
+    assert is_dns_resolver_error("host.example.") is False
+    assert is_dns_resolver_error("") is False
