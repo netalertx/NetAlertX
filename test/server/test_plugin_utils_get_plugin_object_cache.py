@@ -36,6 +36,8 @@ dependency chain (graphene/pydantic), only conf/helper/const/logger.
 import json
 import os
 import sys
+import tempfile
+import shutil
 from unittest.mock import mock_open, patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "server"))
@@ -114,6 +116,60 @@ def test_failed_read_is_retried_on_the_next_call_once_the_file_recovers():
         second = plugin_utils.getPluginObject("MQTT", {"watchedValue3": "hash-a"})
 
     assert first == {}
+    assert second["watchedValue1"] == "Device A"
+
+
+def test_file_content_change_invalidates_the_cache():
+    """The one real caller (mqtt.py's create_sensor(), 8x per device) runs
+    in its own subprocess while table_plugins_objects.json is rewritten by
+    the separate main-loop process's update_api() - a long enough run can
+    genuinely overlap a rewrite. A cache keyed only on "have we read this
+    path before" (no mtime check) would keep serving the pre-rewrite rows
+    for the rest of that subprocess's life. Uses a real file (not mock_open)
+    since this exercises os.path.getmtime(), not just open()."""
+    tmpdir = tempfile.mkdtemp()
+    try:
+        path = os.path.join(tmpdir, "table_plugins_objects.json")
+        with open(path, "w") as f:
+            f.write(FILE_CONTENTS)
+        os.utime(path, (1000000000, 1000000000))
+
+        with patch.object(plugin_utils, "apiPath", tmpdir + os.sep):
+            first = plugin_utils.getPluginObject("MQTT", {"watchedValue3": "hash-a"})
+
+            new_contents = json.dumps({
+                "data": [{"plugin": "MQTT", "watchedValue3": "hash-a", "watchedValue1": "Updated Device A"}]
+            })
+            with open(path, "w") as f:
+                f.write(new_contents)
+            os.utime(path, (1000000100, 1000000100))
+
+            second = plugin_utils.getPluginObject("MQTT", {"watchedValue3": "hash-a"})
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+    assert first["watchedValue1"] == "Device A"
+    assert second["watchedValue1"] == "Updated Device A"
+
+
+def test_unchanged_file_is_served_from_cache_without_reopening():
+    """The mtime check itself must not defeat the whole point of caching -
+    a second call with no file change must not reopen/reparse the file."""
+    tmpdir = tempfile.mkdtemp()
+    try:
+        path = os.path.join(tmpdir, "table_plugins_objects.json")
+        with open(path, "w") as f:
+            f.write(FILE_CONTENTS)
+        os.utime(path, (1000000000, 1000000000))
+
+        with patch.object(plugin_utils, "apiPath", tmpdir + os.sep):
+            plugin_utils.getPluginObject("MQTT", {"watchedValue3": "hash-a"})
+
+            with patch("builtins.open", side_effect=AssertionError("must not reopen when mtime is unchanged")):
+                second = plugin_utils.getPluginObject("MQTT", {"watchedValue3": "hash-a"})
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
     assert second["watchedValue1"] == "Device A"
 
 

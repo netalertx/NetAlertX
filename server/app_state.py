@@ -88,7 +88,7 @@ class app_state_class:
             self.showSpinner            = previousState.get("showSpinner", False)
             self.isNewVersion           = previousState.get("isNewVersion", False)
             self.isNewVersionChecked    = previousState.get("isNewVersionChecked", 0)
-            self.checkVersionEnabled    = get_setting_value("CHECK_VERSION", True)
+            self.checkVersionEnabled    = get_setting_value("CHECK_VERSION", True, use_cache=False)
             self.graphQLServerStarted   = previousState.get("graphQLServerStarted", 0)
             self.currentState           = previousState.get("currentState", "Init")
             self.pluginsStates          = previousState.get("pluginsStates", {})
@@ -102,7 +102,7 @@ class app_state_class:
             self.settingsImported       = 0
             self.showSpinner            = False
             self.processScan            = False
-            self.checkVersionEnabled    = get_setting_value("CHECK_VERSION", True)
+            self.checkVersionEnabled    = get_setting_value("CHECK_VERSION", True, use_cache=False)
             self.isNewVersion           = checkNewVersion() if self.checkVersionEnabled else False
             self.isNewVersionChecked    = int(timeNowUTC(as_string=False).timestamp())
             self.graphQLServerStarted   = 0

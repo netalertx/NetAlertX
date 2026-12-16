@@ -276,31 +276,51 @@ def handle_empty(value):
 _plugin_objects_cache = {}
 
 
+def _current_mtime(plugins_objects):
+    """plugins_objects' current mtime, or None if it can't be determined
+    (missing file, permission error, ...). None is treated by callers as
+    "assume unchanged" rather than forcing a re-read that would almost
+    certainly fail the exact same way."""
+    try:
+        return os.path.getmtime(plugins_objects)
+    except OSError:
+        return None
+
+
 def _load_plugin_objects(plugins_objects):
     """Return table_plugins_objects.json's "data" rows grouped into a
-    {plugin_name: [rows]} dict, reading and parsing the file only on the
-    first *successful* call for this path; later calls reuse that cached
-    grouping for the rest of this process's life. A failed read/parse is
-    never cached - the file's own writer (a separate process) doesn't do
-    an atomic write, so a read landing mid-write can see truncated/invalid
-    JSON; caching that as permanently empty would make every later lookup
-    in this same run wrongly report every row as not-found. The next call
-    retries the read instead."""
-    if plugins_objects not in _plugin_objects_cache:
-        try:
-            with open(plugins_objects, "r") as json_file:
-                data = json.load(json_file)
-        except (FileNotFoundError, json.JSONDecodeError, ValueError):
-            # Handle the case when the file is not found, JSON decoding fails, or data is not in the expected format
-            mylog("verbose", f"[{module_name}] ⚠ ERROR - JSONDecodeError or FileNotFoundError for file {plugins_objects}")
-            return {}
+    {plugin_name: [rows]} dict. Cached per file path, re-read whenever the
+    file's mtime changes - the file is rewritten by a separate process
+    (the main loop's update_api()), and a caller's own lifetime (e.g.
+    mqtt.py's create_sensor(), 8x per device, across a whole batch) isn't
+    guaranteed to fit inside one rewrite interval, so "cached at all" isn't
+    enough to assume the content is still current. A failed read/parse is
+    never cached, and never evicts an already-cached, still-good grouping
+    either - the file's own writer doesn't do an atomic write, so a read
+    landing mid-write can see truncated/invalid JSON; treating that as "no
+    data" (for a new path or an already-cached one) would make every
+    lookup in this run wrongly report rows as not-found until a later call
+    happens to land after the write completes."""
+    cached = _plugin_objects_cache.get(plugins_objects)
+    current_mtime = _current_mtime(plugins_objects)
 
-        grouped = {}
-        for item in data.get("data", []):
-            grouped.setdefault(item.get("plugin"), []).append(item)
-        _plugin_objects_cache[plugins_objects] = grouped
+    if cached is not None and (current_mtime is None or current_mtime == cached[0]):
+        return cached[1]
 
-    return _plugin_objects_cache[plugins_objects]
+    try:
+        with open(plugins_objects, "r") as json_file:
+            data = json.load(json_file)
+    except (FileNotFoundError, json.JSONDecodeError, ValueError):
+        # Handle the case when the file is not found, JSON decoding fails, or data is not in the expected format
+        mylog("verbose", f"[{module_name}] ⚠ ERROR - JSONDecodeError or FileNotFoundError for file {plugins_objects}")
+        return cached[1] if cached is not None else {}
+
+    grouped = {}
+    for item in data.get("data", []):
+        grouped.setdefault(item.get("plugin"), []).append(item)
+    _plugin_objects_cache[plugins_objects] = (current_mtime, grouped)
+
+    return grouped
 
 
 def getPluginObject(plugin, keyValues):

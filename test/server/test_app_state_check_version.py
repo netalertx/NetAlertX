@@ -98,6 +98,30 @@ class TestAppStateCheckVersionSetting(unittest.TestCase):
         mock_check.assert_called_once()
         self.assertTrue(state.checkVersionEnabled)
 
+    def test_stale_secondarycache_entry_does_not_shadow_a_live_reload(self):
+        """Real bug, caught in review: get_setting_value()'s
+        SETTINGS_SECONDARYCACHE is never invalidated when conf.mySettings
+        is replaced (only get_setting()'s own table_settings.json-mtime
+        check clears it, and only as a side effect of an unrelated key) -
+        yet importConfigs() rebuilds conf.mySettings every main-loop
+        iteration specifically so a setting change applies without a
+        restart. Without use_cache=False, a user disabling CHECK_VERSION
+        via the UI (no restart) would never see it take effect for the
+        rest of that container's uptime. Uses the real get_setting_value(),
+        not a mock, since this is exactly what it's meant to catch."""
+        helper.SETTINGS_SECONDARYCACHE["CHECK_VERSION"] = True
+        self.addCleanup(helper.SETTINGS_SECONDARYCACHE.pop, "CHECK_VERSION", None)
+        boolean_type = (
+            '{"dataType": "boolean","elements": [{"elementType": "input",'
+            '"elementOptions": [{ "type": "checkbox" }],"transformers": []}]}'
+        )
+        with patch.object(conf, "mySettings", [("CHECK_VERSION", "name", "general", boolean_type, "desc", "False")]), \
+                patch("app_state.checkNewVersion") as mock_check:
+            state = app_state.updateState()
+
+        self.assertFalse(state.checkVersionEnabled)
+        mock_check.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
