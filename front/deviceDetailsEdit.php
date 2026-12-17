@@ -146,7 +146,7 @@ function getDeviceData() {
             const fieldGroups = {
               // Group for device main information
               DevDetail_MainInfo_Title: {
-                data: ["devMac", "devLastIP", "devName", "devOwner", "devType", "devVendor", "devGroup", "devIcon", "devLocation", "devComments"],
+                data: ["devMac", "devLastIP", "devPrimaryIPv4", "devPrimaryIPv6", "devName", "devOwner", "devType", "devVendor", "devGroup", "devIcon", "devLocation", "devComments"],
                 docs: "https://docs.netalertx.com/DEVICE_MANAGEMENT",
                 iconClass: "fa fa-pencil",
                 inputGroupClasses: "field-group main-group col-lg-4 col-sm-6 col-xs-12",
@@ -231,6 +231,13 @@ function getDeviceData() {
                 // Filter relevant settings for the current group
                 const groupSettings = settings.filter(set => obj.data.includes(set.setKey.replace('NEWDEV_', '')));
 
+                if (groupName === "DevDetail_MainInfo_Title") {
+                  groupSettings.sort((a, b) =>
+                    obj.data.indexOf(a.setKey.replace('NEWDEV_', '')) -
+                    obj.data.indexOf(b.setKey.replace('NEWDEV_', ''))
+                  );
+                }
+
                 // Loop over each setting in the group to generate form fields
                 groupSettings.forEach(setting => {
                   const column = $('<div>'); // Create a column for each setting (Bootstrap column)
@@ -241,6 +248,16 @@ function getDeviceData() {
                   fieldData = deviceData[setting.setKey.replace('NEWDEV_', '')]
                   fieldData = fieldData == null ? "" : fieldData;
                   fieldOptionsOverride = null;
+
+                  if (setting.setKey === "NEWDEV_devPrimaryIPv4"
+                      && !isValidIPv4(fieldData)) {
+                    return;
+                  }
+
+                  if (setting.setKey === "NEWDEV_devPrimaryIPv6"
+                      && !isValidIPv6(fieldData)) {
+                    return;
+                  }
 
                   // console.log(setting.setKey);
                   // console.log(fieldData);
