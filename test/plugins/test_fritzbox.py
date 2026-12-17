@@ -34,13 +34,48 @@ for _p in [_ROOT, _SERVER, _PLUGINS, _PLUGIN_DIR]:
 # fritzbox.py calls get_setting_value(), Logger(), and Plugin_Objects() at
 # module level. Patching these before the first import prevents live config
 # reads, log-file creation, and result-file creation during tests.
+#
+# Unlike sibling test files that fake these dependencies via sys.modules
+# stubs, this file needs them genuinely importable so patch() can target
+# real attributes on them - which means a real, successful import of
+# helper/logger/plugin_helper/const/conf lands in sys.modules as a side
+# effect, for real, not a fake. If any of that (or fritzbox itself) fails -
+# e.g. plugin_helper.py's own module-level read_config_file() raising
+# FileNotFoundError when there's no real /data/config/app.conf, as in a
+# sandbox with no live config - the dependency modules that DID finish
+# importing before the failure stay in sys.modules (Python only drops the
+# module that actually raised, not its already-completed imports). Left
+# unattended, that's real (not stub) modules sitting in sys.modules for
+# the rest of the test session - a later file's own `if name not in
+# sys.modules` stub guard (see test/plugins/test_pushsafer.py and others)
+# then treats them as "already present" and silently skips stubbing,
+# reusing these real, unpatched modules instead of its own intended fake.
+# Snapshotting sys.modules before and diffing after - success or failure,
+# via finally - undoes every side effect regardless of what got pulled in,
+# without having to hand-enumerate the whole dependency tree by name.
+#
+# normalize_mac is imported inside this same try block, before the
+# cleanup pops plugin_helper back out - `from module import name` binds a
+# local reference independent of sys.modules, so capturing it here first
+# means the later pop doesn't affect this file's own use of it. The same
+# is true of `import fritzbox` itself - every test function below patches
+# it via patch.object(fritzbox, "X", ...), which operates on this file's
+# own local `fritzbox` reference, not on sys.modules, so popping
+# "fritzbox" afterwards (same as every other dependency) doesn't affect
+# any of them - matching the established pattern in test_freebox.py,
+# which already uses patch.object(freebox, ...) without excluding
+# "freebox" from its own pop set.
+_modules_before_import = set(sys.modules.keys())
+try:
+    with patch("helper.get_setting_value", return_value="UTC"), \
+         patch("logger.Logger"), \
+         patch("plugin_helper.Plugin_Objects"):
+        import fritzbox  # noqa: E402
 
-with patch("helper.get_setting_value", return_value="UTC"), \
-     patch("logger.Logger"), \
-     patch("plugin_helper.Plugin_Objects"):
-    import fritzbox  # noqa: E402
-
-from plugin_helper import normalize_mac  # noqa: E402
+    from plugin_helper import normalize_mac  # noqa: E402
+finally:
+    for _name in set(sys.modules.keys()) - _modules_before_import:
+        sys.modules.pop(_name, None)
 
 # ---------------------------------------------------------------------------
 # Shared helpers
@@ -66,7 +101,7 @@ def mock_fritz_hosts():
     returns).
     """
     hosts_instance = MagicMock()
-    with patch("fritzbox.FritzHosts", return_value=hosts_instance):
+    with patch.object(fritzbox, "FritzHosts", return_value=hosts_instance):
         yield hosts_instance
 
 
@@ -294,7 +329,7 @@ class TestGetFritzboxConnection:
         fc_instance.system_version = "7.57"
         fc_class = MagicMock(return_value=fc_instance)
 
-        with patch("fritzbox.FritzConnection", fc_class):
+        with patch.object(fritzbox, "FritzConnection", fc_class):
             result = fritzbox.get_fritzbox_connection("fritz.box", 49443, "admin", "pass", True)
 
         assert result is fc_instance
@@ -303,13 +338,13 @@ class TestGetFritzboxConnection:
         )
 
     def test_import_error_returns_none(self):
-        with patch("fritzbox.FritzConnection", side_effect=ImportError("fritzconnection not found")):
+        with patch.object(fritzbox, "FritzConnection", side_effect=ImportError("fritzconnection not found")):
             result = fritzbox.get_fritzbox_connection("fritz.box", 49443, "admin", "pass", True)
 
         assert result is None
 
     def test_connection_exception_returns_none(self):
-        with patch("fritzbox.FritzConnection", side_effect=Exception("Connection refused")):
+        with patch.object(fritzbox, "FritzConnection", side_effect=Exception("Connection refused")):
             result = fritzbox.get_fritzbox_connection("fritz.box", 49443, "admin", "pass", True)
 
         assert result is None

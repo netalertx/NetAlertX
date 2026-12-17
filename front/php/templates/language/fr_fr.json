@@ -612,6 +612,7 @@
     "Network_Root_Not_Configured": "Pour commencer la configuration de cet écran, sélectionner un type d'appareil réseau, par exemple une <b>Gateway</b>, dans le champ <b>Type</b> de <a href=\"deviceDetails.php?mac=Internet\">l'appareil racine pour Internet</a> <br/><br/> Plus d'informations dans le guide <a href=\"https://docs.netalertx.com/NETWORK_TREE\" target=\"_blank\">Comment configurer votre page Réseau</a>",
     "Network_Root_Unconfigurable": "Racine non configurable",
     "Network_ShowArchived": "Montrer les archivés",
+    "Network_ShowClientNodes": "",
     "Network_ShowOffline": "Montrer les hors ligne",
     "Network_Table_Hostname": "Nom de hôte",
     "Network_Table_IP": "IP",

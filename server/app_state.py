@@ -73,6 +73,28 @@ class app_state_class:
         # Update self
         self.lastUpdated = str(timeNowUTC())
 
+        # Resolve CHECK_VERSION once, shared by both branches below.
+        # default=None (not the setting's own True default) distinguishes
+        # "found somewhere, trustworthy" from "found nowhere yet" - true
+        # on the very first construction of the process (before
+        # __main__.py's first importConfigs() call has populated
+        # conf.mySettings), and - if NETALERTX_API has been pointed at a
+        # persistent location instead of its default ephemeral tmpfs, so
+        # a restored app_state.json can survive a restart - also possible
+        # on a restore, if table_settings.json genuinely hasn't been
+        # (re)written yet for this process either. Deferring instead of
+        # silently acting on the Python-level fallback avoids overriding
+        # a value the user already wrote into app.conf for this one
+        # check, in either branch, not just the first-time one.
+        # version_check_deferred additionally guards the unconditional
+        # hourly-recheck block at the end of this method from immediately
+        # re-firing checkNewVersion() in this same call via its own
+        # isNewVersionChecked+3600<now check, which isNewVersionChecked=0
+        # would otherwise always satisfy trivially, defeating the deferral.
+        resolved_check_version = get_setting_value("CHECK_VERSION", default=None, use_cache=False)
+        version_check_deferred = resolved_check_version is None
+        self.checkVersionEnabled = True if version_check_deferred else resolved_check_version
+
         if os.path.exists(stateFile):
             try:
                 with open(stateFile, "r") as json_file:
@@ -86,9 +108,19 @@ class app_state_class:
             self.settingsImported       = previousState.get("settingsImported", 0)
             self.processScan            = previousState.get("processScan", False)
             self.showSpinner            = previousState.get("showSpinner", False)
-            self.isNewVersion           = previousState.get("isNewVersion", False)
-            self.isNewVersionChecked    = previousState.get("isNewVersionChecked", 0)
-            self.checkVersionEnabled    = get_setting_value("CHECK_VERSION", True, use_cache=False)
+            # Unresolved (version_check_deferred) overrides whatever the
+            # persisted state says - a previously-recorded isNewVersion/
+            # isNewVersionChecked from before CHECK_VERSION's real value
+            # is knowable again must not be trusted, and keeping the
+            # timestamp at 0 makes the very next call (once settings are
+            # actually available) retry immediately rather than wait out
+            # the normal hourly gate.
+            if version_check_deferred:
+                self.isNewVersion = False
+                self.isNewVersionChecked = 0
+            else:
+                self.isNewVersion           = previousState.get("isNewVersion", False)
+                self.isNewVersionChecked    = previousState.get("isNewVersionChecked", 0)
             self.graphQLServerStarted   = previousState.get("graphQLServerStarted", 0)
             self.currentState           = previousState.get("currentState", "Init")
             self.pluginsStates          = previousState.get("pluginsStates", {})
@@ -102,9 +134,20 @@ class app_state_class:
             self.settingsImported       = 0
             self.showSpinner            = False
             self.processScan            = False
-            self.checkVersionEnabled    = get_setting_value("CHECK_VERSION", True, use_cache=False)
-            self.isNewVersion           = checkNewVersion() if self.checkVersionEnabled else False
-            self.isNewVersionChecked    = int(timeNowUTC(as_string=False).timestamp())
+            # checkVersionEnabled/version_check_deferred already resolved
+            # above, shared with the restore branch. Only what to do about
+            # isNewVersion/isNewVersionChecked differs here: there's no
+            # previousState to fall back on, so a resolved value means
+            # running the real first check now instead of deferring to
+            # the end-of-method hourly-recheck block (which the restore
+            # branch's own previousState-derived timestamp already feeds
+            # correctly without needing an eager call here).
+            if version_check_deferred:
+                self.isNewVersion = False
+                self.isNewVersionChecked = 0
+            else:
+                self.isNewVersion = checkNewVersion() if self.checkVersionEnabled else False
+                self.isNewVersionChecked = int(timeNowUTC(as_string=False).timestamp())
             self.graphQLServerStarted   = 0
             self.currentState           = "Init"
             self.pluginsStates          = {}
@@ -158,7 +201,8 @@ class app_state_class:
         if pause_until is not None:
             self.pause_until = pause_until
         # check for new version every hour and if currently not running new version
-        if self.checkVersionEnabled and self.isNewVersion is False and self.isNewVersionChecked + 3600 < int(timeNowUTC(as_string=False).timestamp()):
+        version_check_due = self.isNewVersionChecked + 3600 < int(timeNowUTC(as_string=False).timestamp())
+        if not version_check_deferred and self.checkVersionEnabled and self.isNewVersion is False and version_check_due:
             self.isNewVersion = checkNewVersion()
             self.isNewVersionChecked = int(timeNowUTC(as_string=False).timestamp())
 

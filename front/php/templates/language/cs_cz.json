@@ -612,6 +612,7 @@
     "Network_Root_Not_Configured": "Vyberte typ sítě, například <b>Brána</b>, v kolonce <b>Typ</b> v <a href=\"deviceDetails.php?mac=Internet\">kořenové zařízení připojení k Internetu</a> a začněte tuto obrazovku nastavovat. <br/><br/> Další dokumentace je k dispozici v příručce <a href=\"https://docs.netalertx.com/NETWORK_TREE\" target=\"_blank\">Jak nastavit svou síť</a>",
     "Network_Root_Unconfigurable": "Nenastavovatelný kořen",
     "Network_ShowArchived": "Zobrazit archivované",
+    "Network_ShowClientNodes": "",
     "Network_ShowOffline": "Zobrazit offline",
     "Network_Table_Hostname": "Název hostitele",
     "Network_Table_IP": "IP adresa",

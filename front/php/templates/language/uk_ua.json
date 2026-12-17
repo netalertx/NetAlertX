@@ -612,6 +612,7 @@
     "Network_Root_Not_Configured": "Виберіть тип мережевого пристрою, наприклад <b>Шлюз</b>, у полі <b>Тип</b> <a href=\"deviceDetails.php?mac=Internet\">кореневого Інтернет-пристрою</a>, щоб розпочати налаштування цього екрана. <br/><br/> Додаткову документацію можна знайти в <a href=\"https://docs.netalertx.com/NETWORK_TREE\" target=\"_blank\"> Посібник із налаштування сторінки мережі</a>",
     "Network_Root_Unconfigurable": "Ненастроюваний root",
     "Network_ShowArchived": "Показати архівовані",
+    "Network_ShowClientNodes": "",
     "Network_ShowOffline": "Показати офлайн",
     "Network_Table_Hostname": "Ім'я хоста",
     "Network_Table_IP": "IP",

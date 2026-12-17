@@ -141,6 +141,68 @@ http {
             proxy_set_header X-Forwarded-Proto $scheme;
         }
 
+        # MCP's check_auth() (server/api_server/mcp_endpoint.py) accepts the
+        # API token via a ?token= query parameter, as a deliberate exception
+        # for MCP clients that can't set a custom Authorization header on
+        # the stream-opening request. $request (used by the "main" log_format
+        # above) and nginx's own internal error messages both include the
+        # full query string, so that token - a live credential - ends up in
+        # plaintext in nginx-access.log/nginx-error.log otherwise. Logging
+        # is disabled for both MCP paths; the actual request handling
+        # (proxying/404 behavior) is unchanged - this block only affects
+        # what gets written to disk, not what the client receives.
+        #
+        # Matches both:
+        #   - /mcp/sse, /mcp/messages (bare path) - not proxied anywhere
+        #     today, falls through to static-file 404 handling below, same
+        #     as before this block was added.
+        #   - /server/mcp/sse, /server/mcp/messages - actually reaches the
+        #     real backend via the /server/ rewrite above; duplicates that
+        #     block's enforcement/rewrite/proxy logic exactly so the fix is
+        #     purely about logging, not about changing what gets served.
+        location ^~ /mcp/ {
+            access_log off;
+            # error_log off; is treated as a literal filename "off" on
+            # some nginx builds, not the special disable keyword. Writing
+            # to /dev/null at a level above any error this path can raise
+            # is the portable way to discard it.
+            error_log /dev/null crit;
+        }
+
+        location ^~ /server/mcp/ {
+            access_log off;
+            # /dev/null + crit, not "off" - see the /mcp/ block above for why.
+            error_log /dev/null crit;
+
+            # Deliberately no `error_page 403 /403_internal.html;` here,
+            # unlike the /server/ block above: error_page triggers an
+            # internal redirect, which nginx re-matches against location
+            # blocks from scratch - the redirected request would be served
+            # by the default/static location (no access_log override),
+            # silently reintroducing the exact leak this block exists to
+            # close. A plain `return 403;` (nginx's own default 403 page,
+            # not the custom one) stays entirely within this location, so
+            # access_log/error_log off above actually takes effect.
+            if ($is_trusted != "TRUSTED") {
+                return 403;
+            }
+
+            rewrite ^/server/(.*)$ /$1 break;
+            proxy_pass http://127.0.0.1:${BACKEND_PORT};
+
+            proxy_buffering off;
+            proxy_cache off;
+            proxy_http_version 1.1;
+            proxy_set_header Connection "";
+            client_max_body_size 50m;
+			proxy_read_timeout 3600s;
+
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+        }
+
         location ~* \.php$ {
             # Set Cache-Control header to prevent caching on the first load
             add_header Cache-Control "no-store";

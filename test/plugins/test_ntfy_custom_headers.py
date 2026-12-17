@@ -43,7 +43,7 @@ _stub("plugin_helper", Plugin_Objects=MagicMock, handleEmpty=lambda v: v, per_it
 _stub("utils")
 _stub("utils.datetime_utils", timeNowUTC=lambda: "2026-01-01 00:00:00")
 _stub("logger", mylog=lambda *a: None, Logger=MagicMock)
-_stub("helper", get_setting_value=lambda k, default="": "")
+_stub("helper", get_setting_value=lambda k, default="": "UTC" if k == "TIMEZONE" else "")
 _stub("models")
 _stub("models.notification_instance", NotificationInstance=MagicMock)
 _stub("database", DB=MagicMock)
