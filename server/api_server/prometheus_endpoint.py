@@ -21,6 +21,24 @@ def escape_label_value(val):
 folder = apiPath
 
 
+def discovery_freshness_metrics(states):
+    """Expose only timestamps recorded by successful local discovery."""
+    output = [
+        "# HELP netalertx_plugin_last_success_timestamp_seconds Unix timestamp of the last successful local discovery plugin run.",
+        "# TYPE netalertx_plugin_last_success_timestamp_seconds gauge",
+    ]
+    if isinstance(states, dict):
+        for plugin, state in sorted(states.items()):
+            if not isinstance(state, dict):
+                continue
+            timestamp = state.get("lastSuccessTimestamp")
+            if type(timestamp) is int and timestamp > 0:
+                output.append(
+                    f'netalertx_plugin_last_success_timestamp_seconds{{plugin="{escape_label_value(plugin)}"}} {timestamp}'
+                )
+    return output
+
+
 def get_metric_stats():
     output = []
 
@@ -75,5 +93,15 @@ def get_metric_stats():
         output.append(f"# Error loading devices data: {e}")
     except Exception as e:
         output.append(f"# General error processing device metrics: {e}")
+
+    # 3. Successful local discovery timestamps (shared app state)
+    try:
+        with open(folder + "app_state.json", "r") as f:
+            state = json.load(f)
+        output.extend(discovery_freshness_metrics(state.get("pluginsStates", {})))
+    except (OSError, ValueError, AttributeError):
+        # The scanner may not have initialized state yet, or may be writing it.
+        # Missing timestamps must never be replaced with a fresh timestamp.
+        pass
 
     return "\n".join(output) + "\n"
