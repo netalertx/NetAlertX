@@ -101,3 +101,24 @@ scrape_configs:
 ## Grafana Dashboard Template
 
 Sample template JSON: [Download](./samples/API/Grafana_Dashboard.json)
+
+
+### Discovery freshness
+
+`netalertx_plugin_last_success_timestamp_seconds{plugin="SNMPDSC"}`
+reports the Unix timestamp of the last successful local script-based device
+discovery run. A successful empty result is valid. Failed or timed-out
+subprocesses, unchanged result files and results received through node sync
+alone do not refresh this timestamp.
+
+Example PromQL (seconds since the last successful run):
+
+```promql
+time() - netalertx_plugin_last_success_timestamp_seconds{plugin="SNMPDSC"}
+```
+
+A missing series means no successful run has been recorded in the current
+application state. Monitor missing series as well as excessive age. State is
+normally ephemeral and is reset when the runtime API directory is cleared.
+A successful partial collection counts as success if the plugin exits zero
+and refreshes its result file; this metric is not a per-router health check.
