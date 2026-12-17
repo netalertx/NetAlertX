@@ -2,6 +2,8 @@
 
 from __future__ import unicode_literals
 import subprocess
+import ipaddress
+import re
 import argparse
 import os
 import sys
@@ -29,9 +31,40 @@ LOG_PATH = logPath + '/plugins'
 RESULT_FILE = os.path.join(LOG_PATH, f'last_result.{pluginName}.log')
 
 
+IPV6_PREFIX = ".1.3.6.1.2.1.4.35.1.4."
+
+
+def parse_ipv6_neighbour(line):
+    """Parse numeric IP-MIB neighbour rows from snmpwalk -On."""
+    match = re.fullmatch(
+        r"([0-9]+)\.2\.16\.([0-9.]+)\s*=\s*STRING:\s*"
+        r"([0-9a-fA-F:]+)\s*",
+        line[len(IPV6_PREFIX):],
+    ) if line.startswith(IPV6_PREFIX) else None
+    if not match:
+        return None
+
+    try:
+        ip = ipaddress.IPv6Address(bytes(map(int, match.group(2).split('.'))))
+    except ValueError:
+        return None
+
+    # Link-local addresses are interface-scoped, not primary device addresses.
+    if ip.is_link_local or ip.is_multicast or ip.is_unspecified or ip.is_loopback:
+        return None
+
+    raw_mac = match.group(3)
+    if not re.fullmatch(r"(?:[0-9a-fA-F]{1,2}:){5}[0-9a-fA-F]{1,2}", raw_mac):
+        return None
+    mac = normalize_mac(raw_mac)
+    if mac == "00:00:00:00:00:00" or int(mac[:2], 16) & 1:
+        return None
+    return mac, str(ip)
+
+
 def main():
     """
-    Query each configured router's SNMP arp table, write discovered devices
+    Query each configured router's SNMP neighbour table, write discovered devices
     to the result file, and exit non-zero without overwriting that file if
     every router's snmpwalk failed/timed out this cycle.
     """
@@ -40,7 +73,7 @@ def main():
     # init global variables
     global snmpWalkCmds
 
-    parser = argparse.ArgumentParser(description='This plugin is used to discover devices via the arp table(s) of a RFC1213 compliant router or switch.')
+    parser = argparse.ArgumentParser(description='Discover devices via SNMP IPv4 ARP and IPv6 neighbour tables.')
     parser.add_argument(
         'routers',
         action="store",
@@ -101,6 +134,21 @@ def main():
                 lines = output.split('\n')
 
                 for line in lines:
+
+                    if line.startswith(IPV6_PREFIX):
+                        neighbour = parse_ipv6_neighbour(line)
+                        if neighbour:
+                            macAddress, ipAddress = neighbour
+                            mylog('verbose', [f"[{pluginName}] IPv6: {ipAddress} MAC: {macAddress}"])
+                            plugin_objects.add_object(
+                                primaryId=handleEmpty(macAddress),
+                                secondaryId=handleEmpty(ipAddress),
+                                watched1='(unknown)',
+                                watched2=handleEmpty(snmpwalkArgs[-2]),
+                                extra=handleEmpty(line),
+                                foreignKey=handleEmpty(macAddress)
+                            )
+                        continue
 
                     tmpSplt = line.split('"')
 
