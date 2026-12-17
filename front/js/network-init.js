@@ -13,41 +13,53 @@ var showClientNodes = true;
  * Used by the "Show client nodes" filter to keep a non-infrastructure device
  * visible when it's bridging to real infrastructure further down, rather
  * than hiding it and disconnecting that infrastructure from the root.
+ *
+ * Computed by propagating "has an infra descendant" upward from every
+ * infrastructure device, one parent hop at a time, rather than walking
+ * downward/recursively from each root. A downward walk has to decide,
+ * the moment it revisits a node already on its own active path, whether
+ * that node "has an infra descendant" before the rest of the cycle -
+ * which may still reach real infrastructure through a different member -
+ * has been resolved; caching that premature answer made the result
+ * depend on which node in the cycle happened to be visited first, i.e.
+ * on device list order (a real, reported bug in an earlier cycle-safe
+ * version of this function that used exactly that approach, caught by
+ * code review, not just this comment). Propagating upward instead has no
+ * such ambiguity: a node is marked true at most once, monotonically, so
+ * a cycle in devParentMAC (e.g. two devices each configured as the
+ * other's parent; network-tree.js's own getChildren() has a separate
+ * cycle guard for this exact, real possibility) simply stops the
+ * propagation queue from re-enqueuing an already-true node, rather than
+ * needing any dedicated cycle-detection logic at all.
  * @param {Array} devices - Full device list (flat, devParentMAC-linked).
  * @returns {Map<string, boolean>} devMac (lowercased) -> has an infra descendant.
  */
 function computeHasInfraDescendant(devices) {
-  const childrenIndex = buildChildrenIndex(devices);
   const hasInfraDescendant = new Map();
+  const parentOf = new Map();
 
-  // onPath tracks ancestors currently being resolved on this specific walk
-  // (not the same thing as hasInfraDescendant, which only gets a node
-  // once ALL its children are done) - a cycle in devParentMAC (e.g. two
-  // devices each configured as the other's parent; network-tree.js's own
-  // getChildren() has a separate cycle guard for this exact, real
-  // possibility) would otherwise revisit a node that's still mid-
-  // resolution, before it's ever memoized, recursing until the JS engine
-  // throws. Treating the back-edge as "no further information" breaks the
-  // cycle deterministically without crashing, and never fires on a valid
-  // (acyclic) tree, since no child there is ever its own ancestor.
-  function walk(mac, onPath) {
-    if (hasInfraDescendant.has(mac)) return hasInfraDescendant.get(mac);
-    if (onPath.has(mac)) return false;
-    onPath.add(mac);
-    const children = childrenIndex.get(mac) || [];
-    let result = false;
-    for (const child of children) {
-      const childMac = (child.devMac || "").toLowerCase();
-      if (parseInt(child.devIsNetworkNodeDynamic) === 1 || walk(childMac, onPath)) {
-        result = true;
-      }
+  devices.forEach(d => {
+    const mac = (d.devMac || "").toLowerCase();
+    hasInfraDescendant.set(mac, false);
+    parentOf.set(mac, (d.devParentMAC || "").toLowerCase());
+  });
+
+  const queue = [];
+  devices.forEach(d => {
+    if (parseInt(d.devIsNetworkNodeDynamic) === 1) {
+      const parentMac = (d.devParentMAC || "").toLowerCase();
+      if (parentMac) queue.push(parentMac);
     }
-    onPath.delete(mac);
-    hasInfraDescendant.set(mac, result);
-    return result;
+  });
+
+  while (queue.length > 0) {
+    const mac = queue.shift();
+    if (!hasInfraDescendant.has(mac) || hasInfraDescendant.get(mac) === true) continue;
+    hasInfraDescendant.set(mac, true);
+    const parentMac = parentOf.get(mac);
+    if (parentMac) queue.push(parentMac);
   }
 
-  devices.forEach(d => walk((d.devMac || "").toLowerCase(), new Set()));
   return hasInfraDescendant;
 }
 

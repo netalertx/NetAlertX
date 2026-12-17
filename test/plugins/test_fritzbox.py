@@ -57,22 +57,14 @@ for _p in [_ROOT, _SERVER, _PLUGINS, _PLUGIN_DIR]:
 # normalize_mac is imported inside this same try block, before the
 # cleanup pops plugin_helper back out - `from module import name` binds a
 # local reference independent of sys.modules, so capturing it here first
-# means the later pop doesn't affect this file's own use of it.
-#
-# fritzbox itself is deliberately excluded from the pop set: several test
-# functions below patch it by string (patch("fritzbox.FritzConnection",
-# ...)), which re-resolves "fritzbox" via sys.modules at call time rather
-# than reusing this file's own `import fritzbox` reference above. Popping
-# it here would make that re-resolution re-execute fritzbox.py from
-# scratch as a second, distinct module object - the string patch would
-# then land on that new instance while every test still calls through
-# the original one captured by the `import fritzbox` above, silently
-# leaving the real FritzConnection in place (this exact bug shipped once,
-# caught by a real network-timeout failure in CI, not this sandbox).
-# fritzbox is a name unique to this plugin, not a shared dependency name
-# like helper/plugin_helper/logger/const - no other file's own stub guard
-# ever checks for it, so leaving it behind doesn't reintroduce the
-# cross-file contamination this cleanup exists to prevent.
+# means the later pop doesn't affect this file's own use of it. The same
+# is true of `import fritzbox` itself - every test function below patches
+# it via patch.object(fritzbox, "X", ...), which operates on this file's
+# own local `fritzbox` reference, not on sys.modules, so popping
+# "fritzbox" afterwards (same as every other dependency) doesn't affect
+# any of them - matching the established pattern in test_freebox.py,
+# which already uses patch.object(freebox, ...) without excluding
+# "freebox" from its own pop set.
 _modules_before_import = set(sys.modules.keys())
 try:
     with patch("helper.get_setting_value", return_value="UTC"), \
@@ -82,7 +74,7 @@ try:
 
     from plugin_helper import normalize_mac  # noqa: E402
 finally:
-    for _name in set(sys.modules.keys()) - _modules_before_import - {"fritzbox"}:
+    for _name in set(sys.modules.keys()) - _modules_before_import:
         sys.modules.pop(_name, None)
 
 # ---------------------------------------------------------------------------
@@ -109,7 +101,7 @@ def mock_fritz_hosts():
     returns).
     """
     hosts_instance = MagicMock()
-    with patch("fritzbox.FritzHosts", return_value=hosts_instance):
+    with patch.object(fritzbox, "FritzHosts", return_value=hosts_instance):
         yield hosts_instance
 
 
@@ -337,7 +329,7 @@ class TestGetFritzboxConnection:
         fc_instance.system_version = "7.57"
         fc_class = MagicMock(return_value=fc_instance)
 
-        with patch("fritzbox.FritzConnection", fc_class):
+        with patch.object(fritzbox, "FritzConnection", fc_class):
             result = fritzbox.get_fritzbox_connection("fritz.box", 49443, "admin", "pass", True)
 
         assert result is fc_instance
@@ -346,13 +338,13 @@ class TestGetFritzboxConnection:
         )
 
     def test_import_error_returns_none(self):
-        with patch("fritzbox.FritzConnection", side_effect=ImportError("fritzconnection not found")):
+        with patch.object(fritzbox, "FritzConnection", side_effect=ImportError("fritzconnection not found")):
             result = fritzbox.get_fritzbox_connection("fritz.box", 49443, "admin", "pass", True)
 
         assert result is None
 
     def test_connection_exception_returns_none(self):
-        with patch("fritzbox.FritzConnection", side_effect=Exception("Connection refused")):
+        with patch.object(fritzbox, "FritzConnection", side_effect=Exception("Connection refused")):
             result = fritzbox.get_fritzbox_connection("fritz.box", 49443, "admin", "pass", True)
 
         assert result is None

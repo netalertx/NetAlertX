@@ -113,6 +113,61 @@ class TestAppStateCheckVersionSetting(unittest.TestCase):
         self.assertEqual(state.isNewVersionChecked, 0)
         self.assertTrue(state.checkVersionEnabled)
 
+    def test_still_deferred_on_an_intervening_updateState_before_settings_load(self):
+        """Real gap, caught in review: the first test above only exercises
+        the "first time" (no previousState) branch's deferral. A SECOND
+        updateState() call - while settings are still unresolved - goes
+        through the "restore" branch instead (previousState now exists,
+        written by the first call), which had its own, separate
+        get_setting_value("CHECK_VERSION", True, ...) call using the
+        setting's real default instead of None - meaning a restore-branch
+        call landing before settings are actually available would
+        silently assume enabled and (via the already-zeroed,
+        carried-forward isNewVersionChecked) immediately fire the real
+        check despite the setting being genuinely unresolved, not merely
+        quiet-mode-skipped. Must keep deferring - and keep the timestamp
+        at 0 - for as long as the setting stays unresolvable, regardless
+        of which branch the call takes."""
+        with patch.object(conf, "mySettings", []), \
+                patch("helper.apiPath", self._tmpdir + os.sep), \
+                patch.object(helper, "SETTINGS_CACHE", {}), \
+                patch.object(helper, "SETTINGS_SECONDARYCACHE", {}), \
+                patch.object(helper, "SETTINGS_LASTCACHEDATE", 0), \
+                patch("app_state.checkNewVersion") as mock_check:
+            first = app_state.updateState()
+        self.assertEqual(first.isNewVersionChecked, 0)
+        mock_check.assert_not_called()
+
+        # Intervening call: settings are STILL unresolved (e.g. a
+        # persistent NETALERTX_API letting app_state.json survive a
+        # restart, racing a not-yet-reloaded table_settings.json) - must
+        # go through the restore branch (previousState now exists from
+        # the first call above) while still deferring.
+        with patch.object(conf, "mySettings", []), \
+                patch("helper.apiPath", self._tmpdir + os.sep), \
+                patch.object(helper, "SETTINGS_CACHE", {}), \
+                patch.object(helper, "SETTINGS_SECONDARYCACHE", {}), \
+                patch.object(helper, "SETTINGS_LASTCACHEDATE", 0), \
+                patch("app_state.checkNewVersion") as mock_check:
+            second = app_state.updateState()
+        mock_check.assert_not_called()
+        self.assertEqual(second.isNewVersionChecked, 0)
+        self.assertTrue(second.checkVersionEnabled)
+
+        # Settings now genuinely available - the restore branch must
+        # finally act on the real value, same as the already-covered
+        # first-time-branch sequence.
+        boolean_type = (
+            '{"dataType": "boolean","elements": [{"elementType": "input",'
+            '"elementOptions": [{ "type": "checkbox" }],"transformers": []}]}'
+        )
+        with patch.object(conf, "mySettings", [("CHECK_VERSION", "name", "general", boolean_type, "desc", "False")]), \
+                patch.object(helper, "SETTINGS_SECONDARYCACHE", {}), \
+                patch("app_state.checkNewVersion") as mock_check:
+            third = app_state.updateState()
+        self.assertFalse(third.checkVersionEnabled)
+        mock_check.assert_not_called()
+
     def test_deferred_check_respects_the_real_setting_once_loaded(self):
         """The very next updateState() call after the deferred first one
         (test above) - simulating importConfigs() having since run, so

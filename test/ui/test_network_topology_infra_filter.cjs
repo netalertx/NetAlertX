@@ -1,13 +1,12 @@
 // Standalone VM regression for the "Show client nodes" topology filter -
-// see network-tree.js's buildChildrenIndex()/network-init.js's
-// computeHasInfraDescendant(). No browser/Playwright needed: both functions
-// are pure data transforms over the already-fetched device list.
+// see network-init.js's computeHasInfraDescendant() and friends. No
+// browser/Playwright needed: all of these are pure data transforms over
+// the already-fetched device list.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const treeSource = fs.readFileSync(path.resolve(__dirname, '../../front/js/network-tree.js'), 'utf8');
 const initSource = fs.readFileSync(path.resolve(__dirname, '../../front/js/network-init.js'), 'utf8');
 
 /** Extract a top-level `function name(...) { ... }` from `source` by brace matching. */
@@ -22,13 +21,12 @@ function extractFunction(source, name) {
   throw new Error(`unterminated function ${name}`);
 }
 
-/** Load the real buildChildrenIndex()/computeHasInfraDescendant()/isClientDevice()/
+/** Load the real computeHasInfraDescendant()/isClientDevice()/
  * isHiddenByClientFilter()/countVisibleClientNodes()/
  * countVisibleArchivedAndOfflineDevices() into a VM context. */
 function createContext() {
   const context = { console };
   vm.createContext(context);
-  vm.runInContext(extractFunction(treeSource, 'buildChildrenIndex'), context);
   vm.runInContext(extractFunction(initSource, 'computeHasInfraDescendant'), context);
   vm.runInContext(extractFunction(initSource, 'isClientDevice'), context);
   vm.runInContext(extractFunction(initSource, 'isHiddenByClientFilter'), context);
@@ -230,6 +228,38 @@ function applyFilters(devices, { showArchived, showOffline, showClientNodes }) {
     device('jj:jj:jj:jj:jj:03', 'jj:jj:jj:jj:jj:02', false),
   ];
   assert.doesNotThrow(() => ctx.computeHasInfraDescendant(devices), 'a 3-node cycle must not hang or stack-overflow');
+}
+
+// Real bug, caught in review: a two-member cycle that DOES reach real
+// infrastructure (through one member's other, non-cyclic child) must
+// resolve the SAME way for both cycle members, regardless of which one
+// the device list happens to list first. A DFS-with-active-path-cycle-
+// detection approach is order-dependent here - whichever member is
+// visited first finishes its own cycle-back-edge check (returning false
+// for "no further information yet") before the other member has had a
+// chance to reach the real infrastructure, caching a wrong, order-
+// dependent false for whichever one loses the race. A(parent B) and
+// B(parent A) are both non-infra and mutually cyclic; C(parent A) is
+// infra - so both A and B must resolve true (B reaches C through A),
+// independent of array order.
+{
+  const kk01 = device('kk:kk:kk:kk:kk:01', 'kk:kk:kk:kk:kk:02', false); // A, parent B
+  const kk02 = device('kk:kk:kk:kk:kk:02', 'kk:kk:kk:kk:kk:01', false); // B, parent A
+  const kk03 = device('kk:kk:kk:kk:kk:03', 'kk:kk:kk:kk:kk:01', true);  // C, infra, parent A
+
+  const resultOrderA = ctx.computeHasInfraDescendant([kk01, kk02, kk03]);
+  assert.equal(resultOrderA.get('kk:kk:kk:kk:kk:01'), true, 'A must resolve true regardless of visit order');
+  assert.equal(resultOrderA.get('kk:kk:kk:kk:kk:02'), true, 'B must resolve true - it reaches infra C through A, even though A is on B\'s own active path');
+
+  const resultOrderB = ctx.computeHasInfraDescendant([kk02, kk01, kk03]);
+  assert.equal(resultOrderB.get('kk:kk:kk:kk:kk:01'), true, 'order must not change A\'s result');
+  assert.equal(resultOrderB.get('kk:kk:kk:kk:kk:02'), true, 'order must not change B\'s result - this is the exact case that broke under DFS-with-onPath');
+
+  assert.deepEqual(
+    [...resultOrderA.entries()].sort(),
+    [...resultOrderB.entries()].sort(),
+    'the full result must be identical regardless of device list order'
+  );
 }
 
 console.log('network topology "Show client nodes" filter regression: ok');
