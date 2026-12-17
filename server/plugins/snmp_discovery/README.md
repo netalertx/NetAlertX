@@ -1,6 +1,6 @@
 ## Overview
 
-A plugin for importing devices from an SNMP-enabled router or switch. Using SNMP offers an efficient way to discover IPv4 devices across one or more networks/subnets/vlans.
+A plugin for importing devices from an SNMP-enabled router or switch. Using SNMP offers an efficient way to discover IPv4 and IPv6 devices across one or more networks/subnets/vlans.
 
 ### Usage
 
@@ -50,7 +50,14 @@ snmpwalk -v 2c -c XXXXXX -On -Ovq 192.168.45.58 .1.3.6.1.2.1.4.22.1.3.102
 
 ### Notes
 
-- Only IPv4 supported.
+- IPv6 discovery is opt-in: add a separate numeric neighbour-table walk to `SNMPDSC_routers` alongside the existing IPv4 command. For example, with SNMPv3 credentials configured in Net-SNMP:
+
+  ```bash
+  snmpwalk -v3 -l authPriv -On 192.0.2.1 .1.3.6.1.2.1.4.35.1.4
+  ```
+
+  The RFC 4293 `ipNetToPhysicalPhysAddress` parser accepts numeric IPv6 indexes with colon-separated `STRING:` MAC addresses. IPv4 entries in this table and link-local, multicast, unspecified and loopback IPv6 addresses are ignored. Global and unique-local IPv6 addresses are reported using the existing MAC identity. Restrict the SNMP view to intended internal interfaces.
+
 - The SNMP OID `.1.1.1.3.6.1.2.1.3.1.1.2` is specifically for devices IPv4 ARP table. This OID has been tested on Cisco ISRs and other L3 devices. Support may vary between other vendors/devices.
 - Expected output (ingestion) in formats:
 
