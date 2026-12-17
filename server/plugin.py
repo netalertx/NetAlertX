@@ -569,6 +569,21 @@ def execute_plugin(db, all_plugins, plugin):
         mylog("verbose", f"[Plugins] Executing: {set_CMD}")
         mylog("debug", f"[Plugins] Resolved : {command}")
 
+        # A zero exit code alone is insufficient: some scripts can leave an
+        # old result file untouched. Require a newly written local result,
+        # including a valid empty result.
+        local_result_path = os.path.join(logPath, "plugins",
+                                         f"last_result.{plugin['unique_prefix']}.log")
+
+        def result_signature():
+            try:
+                stat = os.stat(local_result_path)
+                return stat.st_ino, stat.st_mtime_ns, stat.st_size
+            except FileNotFoundError:
+                return None
+
+        previous_result = result_signature()
+
         # Using ThreadPoolExecutor to handle concurrent subprocesses
         with ThreadPoolExecutor(max_workers=5) as executor:
             futures = [
@@ -581,6 +596,11 @@ def execute_plugin(db, all_plugins, plugin):
                     subprocess_ok = False
                 else:
                     mylog("verbose", [f"[Plugins] Output: {output}"])
+
+        current_result = result_signature()
+        local_result_refreshed = (
+            current_result is not None and current_result != previous_result
+        )
 
         # Initialize newLines
         newLines = []
@@ -859,6 +879,18 @@ def execute_plugin(db, all_plugins, plugin):
             endpoints += ["devices"]
 
         update_api(db, all_plugins, True, endpoints, userUpdatedDevices)
+
+        # Only a successful local script collection can establish freshness.
+        # Synced results and scheduler attempts must not refresh this timestamp.
+        if (plugin.get("plugin_type") == "device_scanner"
+                and plugin["data_source"] == "script"
+                and subprocess_ok
+                and local_result_refreshed):
+            updateState(pluginsStates={
+                plugin["unique_prefix"]: {
+                    "lastSuccessTimestamp": int(timeNowUTC(as_string=False).timestamp())
+                }
+            })
 
     return
 
