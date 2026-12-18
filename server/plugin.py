@@ -1343,13 +1343,17 @@ def _resolve_target_values(plugin_pref, target, definitions, plgEv, warned_targe
     """Return the value(s) one event contributes to one target column.
 
     An import-behavior column (scanPresence, scanCreatesDevice,
-    scanNotificationMode) the row left unset ("" or "null") gets its CurrentScan
-    default, since a non-0/1 value would fail the column's CHECK and the
-    "INSERT OR IGNORE" would then drop the whole row silently.
+    scanNotificationMode) fed by a dedicated ScanFields field that the row left
+    unset ("" or "null") gets its CurrentScan default, since a non-0/1 value
+    would fail the column's CHECK and the "INSERT OR IGNORE" would then drop
+    the whole row silently. A column fed only by a legacy helpVal/watchedValue
+    slot keeps its original semantics: its value reaches the INSERT unchanged.
     """
     values = _select_target_values(plugin_pref, target, definitions, plgEv, warned_targets)
 
-    if target in _IMPORT_BEHAVIOR_DEFAULTS:
+    has_dedicated_definition = any(d["column"] in SCAN_FIELDS_DB_COLUMNS for d in definitions)
+
+    if target in _IMPORT_BEHAVIOR_DEFAULTS and has_dedicated_definition:
         default = _IMPORT_BEHAVIOR_DEFAULTS[target]
         values = [default if value in ("", "null") else value for value in values]
 

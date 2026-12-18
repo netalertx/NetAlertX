@@ -77,6 +77,33 @@ class TestNotSuppliedImportBehaviorValues:
         assert _resolve_target_values("TST", "scanName", [{"column": "scanName"}], _event(), set()) == ["null"]
 
 
+class TestLegacyImportBehaviorMapping:
+    """An import-behavior column fed only by a legacy helpVal slot keeps its pre-ScanFields semantics.
+
+    An empty or "null" legacy value is not a "not supplied" signal there: it must
+    reach the INSERT unchanged so the column's CHECK rejects the row, instead of
+    silently granting device creation or live presence.
+    """
+
+    @pytest.mark.parametrize("column", ["scanPresence", "scanCreatesDevice", "scanNotificationMode"])
+    @pytest.mark.parametrize("legacy_value", ["", "null"])
+    def test_empty_legacy_value_is_not_defaulted(self, column, legacy_value):
+        definition = {"column": "helpVal1", "mapped_to_column": column}
+        event = _event(helpVal1=legacy_value)
+        assert _resolve_target_values("TST", column, [definition], event, set()) == [legacy_value]
+
+    @pytest.mark.parametrize("column,value", [("scanPresence", "0"), ("scanCreatesDevice", "1")])
+    def test_explicit_legacy_value_is_kept(self, column, value):
+        definition = {"column": "helpVal1", "mapped_to_column": column}
+        event = _event(helpVal1=value)
+        assert _resolve_target_values("TST", column, [definition], event, set()) == [value]
+
+    def test_static_mapped_value_is_kept(self):
+        definition = {"column": "helpVal1", "mapped_to_column": "scanPresence", "mapped_to_column_data": {"value": 0}}
+        event = _event(helpVal1="null")
+        assert _resolve_target_values("TST", "scanPresence", [definition], event, set()) == ["null", 0]
+
+
 class TestDedicatedVersusLegacy:
     LEGACY = {"column": "watchedValue1", "mapped_to_column": "scanName"}
     DEDICATED = {"column": "scanName"}
