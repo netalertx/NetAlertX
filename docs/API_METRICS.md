@@ -106,10 +106,13 @@ Sample template JSON: [Download](./samples/API/Grafana_Dashboard.json)
 ### Discovery freshness
 
 `netalertx_plugin_last_success_timestamp_seconds{plugin="SNMPDSC"}`
-reports the Unix timestamp of the last successful local script-based device
-discovery run. A successful empty result is valid. Failed or timed-out
-subprocesses, unchanged result files and results received through node sync
-alone do not refresh this timestamp.
+reports the Unix timestamp of the last successful local device discovery run
+for script-based and external SQLite-query scanners (for example PIHOLE).
+A successful empty result is valid. Failed or timed-out subprocesses, unchanged
+script result files, failed SQLite queries and results received through node
+sync alone do not refresh this timestamp. For SQLite scanners, this measures
+successful local queries, not the freshness of the underlying application's
+data.
 
 Example PromQL (seconds since the last successful run):
 
@@ -117,8 +120,10 @@ Example PromQL (seconds since the last successful run):
 time() - netalertx_plugin_last_success_timestamp_seconds{plugin="SNMPDSC"}
 ```
 
-A missing series means no successful run has been recorded in the current
-application state. Monitor missing series as well as excessive age. State is
+A missing series may mean no successful run has been recorded in the current
+application state, or that the state could not be read. Monitor missing series
+as well as excessive age. State is
 normally ephemeral and is reset when the runtime API directory is cleared.
-A successful partial collection counts as success if the plugin exits zero
-and refreshes its result file; this metric is not a per-router health check.
+A successful partial collection counts as success if the script exits zero
+and refreshes its result file, or if the SQLite query returns valid rows;
+this metric is not a per-router or upstream application health check.

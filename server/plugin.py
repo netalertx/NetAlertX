@@ -552,6 +552,7 @@ def execute_plugin(db, all_plugins, plugin):
 
     # build SQL query parameters to insert into the DB
     sqlParams = []
+    local_collection_fresh = False
 
     # Whether the script subprocess completed without crashing/timing out.
     # Only meaningful for data_source == "script" - other data sources have
@@ -598,8 +599,8 @@ def execute_plugin(db, all_plugins, plugin):
                     mylog("verbose", [f"[Plugins] Output: {output}"])
 
         current_result = result_signature()
-        local_result_refreshed = (
-            current_result is not None and current_result != previous_result
+        local_collection_fresh = (
+            subprocess_ok and current_result is not None and current_result != previous_result
         )
 
         # Initialize newLines
@@ -793,12 +794,17 @@ def execute_plugin(db, all_plugins, plugin):
             sql.execute(
                 "ATTACH DATABASE '" + fullSqlitePath + "' AS EXTERNAL_" + plugin["unique_prefix"]
             )
-            arr = db.get_sql_array(q)
-            sql.execute("DETACH DATABASE EXTERNAL_" + plugin["unique_prefix"])
+            try:
+                arr = db.get_sql_array(q)
+            finally:
+                sql.execute("DETACH DATABASE EXTERNAL_" + plugin["unique_prefix"])
 
         except sqlite3.Error as e:
             mylog("none", f"[Plugins] ⚠ ERROR: DB_PATH setting ({fullSqlitePath}) for plugin {plugin['unique_prefix']}. Did you mount it correctly?")
             mylog("none", f"[Plugins] ⚠ ERROR: ATTACH DATABASE failed with SQL ERROR: {e}")
+            return
+
+        if arr is None:
             return
 
         for row in arr:
@@ -851,6 +857,10 @@ def execute_plugin(db, all_plugins, plugin):
             else:
                 mylog("none", "[Plugins] Skipped invalid sql result")
 
+        # A successful query may legitimately return zero rows. Do not count
+        # a nonempty result consisting entirely of invalid plugin rows.
+        local_collection_fresh = not arr or bool(sqlParams)
+
     # check if the subprocess / SQL query failed / there was no valid output
     if _plugin_produced_no_output(plugin["data_source"], sqlParams, subprocess_ok):
         mylog("none", f'[Plugins] No output received from the plugin "{plugin["unique_prefix"]}"')
@@ -880,17 +890,14 @@ def execute_plugin(db, all_plugins, plugin):
 
         update_api(db, all_plugins, True, endpoints, userUpdatedDevices)
 
-        # Only a successful local script collection can establish freshness.
-        # Synced results and scheduler attempts must not refresh this timestamp.
-        if (plugin.get("plugin_type") == "device_scanner"
-                and plugin["data_source"] == "script"
-                and subprocess_ok
-                and local_result_refreshed):
-            updateState(pluginsStates={
-                plugin["unique_prefix"]: {
-                    "lastSuccessTimestamp": int(timeNowUTC(as_string=False).timestamp())
-                }
-            })
+    # A successful local collection establishes freshness even when an empty
+    # SQLite result skips event processing. Synced rows alone do not count.
+    if plugin.get("plugin_type") == "device_scanner" and local_collection_fresh:
+        updateState(pluginsStates={
+            plugin["unique_prefix"]: {
+                "lastSuccessTimestamp": int(timeNowUTC(as_string=False).timestamp())
+            }
+        })
 
     return
 
