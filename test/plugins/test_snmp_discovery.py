@@ -130,27 +130,38 @@ def test_total_failure_exits_and_does_not_overwrite_last_result():
     plugin_objects.write_result_file.assert_not_called()
 
 
-def test_one_failed_router_does_not_hide_a_successful_one():
-    """Verify that main() writes results and does not exit when one of two
-    routers times out - the successful router's data is kept."""
+@pytest.mark.parametrize("fail_first", [True, False])
+@pytest.mark.parametrize("good_output", [
+    "",
+    'mib-2.3.1.1.2.15.1.192.168.1.14 "2c f4 32 18 61 43 "\n',
+])
+def test_partial_failure_exits_and_preserves_last_result(fail_first, good_output):
+    """A successful (even empty) walk cannot establish absence for a failed one."""
+    plugin_objects = MagicMock()
+    failure = subprocess.TimeoutExpired(cmd=ROUTER_CMD, timeout=60)
+    results = [failure, good_output] if fail_first else [good_output, failure]
+
+    with patch.object(snmp_discovery, "Plugin_Objects", return_value=plugin_objects), \
+         patch("subprocess.check_output", side_effect=results), \
+         patch.object(sys, "argv", ["script.py", f"routers={ROUTER_CMD},{ROUTER_CMD}"]):
+        with pytest.raises(SystemExit) as exc_info:
+            snmp_discovery.main()
+
+    assert exc_info.value.code != 0
+    assert plugin_objects.add_object.call_count == bool(good_output)
+    plugin_objects.write_result_file.assert_not_called()
+
+
+def test_complete_collection_with_empty_walk_publishes():
     plugin_objects = MagicMock()
     good_output = 'mib-2.3.1.1.2.15.1.192.168.1.14 "2c f4 32 18 61 43 "\n'
 
-    calls = {"n": 0}
-
-    def fake_check_output(*args, **kwargs):
-        """Time out on the first router, succeed on every call after that."""
-        calls["n"] += 1
-        if calls["n"] == 1:
-            raise subprocess.TimeoutExpired(cmd=ROUTER_CMD, timeout=60)
-        return good_output
-
     with patch.object(snmp_discovery, "Plugin_Objects", return_value=plugin_objects), \
-         patch("subprocess.check_output", side_effect=fake_check_output), \
+         patch("subprocess.check_output", side_effect=["", good_output]), \
          patch.object(sys, "argv", ["script.py", f"routers={ROUTER_CMD},{ROUTER_CMD}"]):
-        snmp_discovery.main()  # must not raise
+        snmp_discovery.main()
 
-    assert plugin_objects.add_object.call_count == 1  # the successful router's device is still kept
+    plugin_objects.add_object.assert_called_once()
     plugin_objects.write_result_file.assert_called_once()
 
 
