@@ -108,15 +108,29 @@ def test_failed_read_is_retried_on_the_next_call_once_the_file_recovers():
     a separate process), a failure here could be purely transient - caching
     it would make every subsequent lookup in this same run wrongly report
     every row as not-found until the process restarts."""
-    m = mock_open(read_data=FILE_CONTENTS)
-    m.side_effect = [FileNotFoundError(), m.return_value]
+    objects_open = mock_open(read_data=FILE_CONTENTS)
+    other_open = mock_open()
+    objects_open_calls = []
 
-    with patch("builtins.open", m):
+    def fake_open(path, *args, **kwargs):
+        """Fail the first open of the objects file, succeed afterwards. Any
+        other path (e.g. the logger's background writer thread flushing
+        app.log while builtins.open is patched process-wide) gets its own
+        throwaway handle so it can't consume this test's failure sequence."""
+        if str(path).endswith("table_plugins_objects.json"):
+            objects_open_calls.append(path)
+            if len(objects_open_calls) == 1:
+                raise FileNotFoundError()
+            return objects_open(path, *args, **kwargs)
+        return other_open(path, *args, **kwargs)
+
+    with patch("builtins.open", fake_open):
         first = plugin_utils.getPluginObject("MQTT", {"watchedValue3": "hash-a"})
         second = plugin_utils.getPluginObject("MQTT", {"watchedValue3": "hash-a"})
 
     assert first == {}
     assert second["watchedValue1"] == "Device A"
+    assert len(objects_open_calls) == 2
 
 
 def test_file_content_change_invalidates_the_cache():
