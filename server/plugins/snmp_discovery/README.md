@@ -58,6 +58,7 @@ snmpwalk -v 2c -c XXXXXX -On -Ovq 192.168.45.58 .1.3.6.1.2.1.4.22.1.3.102
 
   The RFC 4293 `ipNetToPhysicalPhysAddress` parser accepts numeric IPv6 indexes with colon-separated `STRING:` MAC addresses. IPv4 entries in this table and link-local, multicast, unspecified and loopback IPv6 addresses are ignored. Global and unique-local IPv6 addresses are reported using the existing MAC identity. Restrict the SNMP view to intended internal interfaces.
 
+- Use an explicit OID as in the examples above. Router metadata is extracted consistently from the SNMP command's agent argument; if the options cannot be parsed, discovery still runs but router metadata is left empty rather than guessed.
 - The SNMP OID `.1.1.1.3.6.1.2.1.3.1.1.2` is specifically for devices IPv4 ARP table. This OID has been tested on Cisco ISRs and other L3 devices. Support may vary between other vendors/devices.
 - Expected output (ingestion) in formats:
 

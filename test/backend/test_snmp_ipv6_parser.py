@@ -1,32 +1,34 @@
 """Regression tests for the numeric SNMP IPv6 neighbour parser."""
 import ast
+import getopt
 import ipaddress
 from pathlib import Path
 import re
 import unittest
 
 
-def load_parser():
+def load_helpers():
     # Load the pure parser without initializing the application's runtime.
     path = Path(__file__).resolve().parents[2] / "server/plugins/snmp_discovery/script.py"
     tree = ast.parse(path.read_text())
     nodes = [
         node for node in tree.body
-        if isinstance(node, ast.FunctionDef) and node.name == "parse_ipv6_neighbour"
+        if isinstance(node, ast.FunctionDef) and node.name in ("parse_ipv6_neighbour", "get_router_address")
         or isinstance(node, ast.Assign) and any(
             isinstance(t, ast.Name) and t.id == "IPV6_PREFIX" for t in node.targets
         )
     ]
     namespace = {
         "ipaddress": ipaddress,
+        "getopt": getopt,
         "re": re,
         "normalize_mac": lambda mac: ":".join(p.lower().zfill(2) for p in mac.split(":")),
     }
     exec(compile(ast.Module(body=nodes, type_ignores=[]), str(path), "exec"), namespace)
-    return namespace["parse_ipv6_neighbour"]
+    return namespace["parse_ipv6_neighbour"], namespace["get_router_address"]
 
 
-parse = load_parser()
+parse, get_router_address = load_helpers()
 
 
 def row(address, mac="02:ab:c:d:ef:01"):
@@ -57,3 +59,20 @@ class TestIPv6Neighbours(unittest.TestCase):
         second = parse(row("2001:db8::2"))
         self.assertEqual(first[0], second[0])
         self.assertNotEqual(first[1], second[1])
+
+
+class TestRouterAddress(unittest.TestCase):
+    def test_documented_commands(self):
+        for command, expected in (
+            ("snmpwalk -v 2c -c public -OXsq 192.0.2.1 .1.3.6.1.2.1.3.1.1.2", "192.0.2.1"),
+            ("snmpwalk -v3 -l authPriv -On 192.0.2.1 .1.3.6.1.2.1.4.35.1.4", "192.0.2.1"),
+            ("snmpwalk -v3 -l authPriv -On 192.0.2.1", "192.0.2.1"),
+            ("snmpwalk -v3 -l authPriv -u tester -a SHA -A secret -x AES -X secret -On router.example IP-MIB::ipNetToMediaPhysAddress", "router.example"),
+            ("snmpwalk -v3 -l authPriv -t 3 udp6:[2001:db8::1] .1.3.6", "udp6:[2001:db8::1]"),
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(get_router_address(command.split()), expected)
+
+    def test_missing_router_or_unknown_option_is_not_guessed(self):
+        for command in ("snmpwalk -v3 -u tester", "snmpwalk --unknown secret router.example"):
+            self.assertEqual(get_router_address(command.split()), "")

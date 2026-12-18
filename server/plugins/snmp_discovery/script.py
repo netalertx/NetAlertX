@@ -2,6 +2,7 @@
 
 from __future__ import unicode_literals
 import subprocess
+import getopt
 import ipaddress
 import re
 import argparse
@@ -62,6 +63,21 @@ def parse_ipv6_neighbour(line):
     return mac, str(ip)
 
 
+def get_router_address(args):
+    """Extract AGENT from the documented snmpwalk syntax, with optional OID."""
+    # Net-SNMP short options that take arguments include -O (output format)
+    # and the SNMPv3 credentials/options. getopt supports attached values, too.
+    try:
+        _, positionals = getopt.getopt(
+            args[1:], "a:A:c:dD:e:E:hHI:l:L:m:M:n:O:P:r:t:u:v:Vx:X:Y:Z:C:"
+        )
+    except getopt.GetoptError:
+        # Discovery can still run with other Net-SNMP options; do not guess
+        # at the router address or risk recording an option/credential.
+        return ""
+    return positionals[0] if 1 <= len(positionals) <= 2 else ""
+
+
 def main():
     """
     Query each configured router's SNMP neighbour table, write discovered devices
@@ -109,6 +125,8 @@ def main():
             # split the string, remove white spaces around each item, and exclude any empty strings
             snmpwalkArgs = [arg.strip() for arg in cmd.split(' ') if arg.strip()]
 
+            router_address = get_router_address(snmpwalkArgs)
+
             # Execute N probes and insert in list
             probes = 1  # N probes
 
@@ -144,7 +162,7 @@ def main():
                                 primaryId=handleEmpty(macAddress),
                                 secondaryId=handleEmpty(ipAddress),
                                 watched1='(unknown)',
-                                watched2=handleEmpty(snmpwalkArgs[-2]),
+                                watched2=handleEmpty(router_address),
                                 extra=handleEmpty(line),
                                 foreignKey=handleEmpty(macAddress)
                             )
@@ -169,7 +187,7 @@ def main():
                                 primaryId   = handleEmpty(macAddress),
                                 secondaryId = handleEmpty(ipAddress.strip()),  # Remove leading/trailing spaces from IP
                                 watched1    = '(unknown)',
-                                watched2    = handleEmpty(snmpwalkArgs[6]),  # router IP
+                                watched2    = handleEmpty(router_address),  # router IP
                                 extra       = handleEmpty(line),
                                 foreignKey  = handleEmpty(macAddress)  # Use the primary ID as the foreign key
                             )
@@ -199,7 +217,7 @@ def main():
                             primaryId   = handleEmpty(macAddress),
                             secondaryId = handleEmpty(ipAddress),
                             watched1    = '(unknown)',
-                            watched2    = handleEmpty(snmpwalkArgs[6]),
+                            watched2    = handleEmpty(router_address),
                             extra       = handleEmpty(line),
                             foreignKey  = handleEmpty(macAddress)
                         )
@@ -222,7 +240,7 @@ def main():
                                 primaryId   = handleEmpty(macAddress),
                                 secondaryId = handleEmpty(ipAddress.strip()),
                                 watched1    = '(unknown)',
-                                watched2    = handleEmpty(snmpwalkArgs[6]),
+                                watched2    = handleEmpty(router_address),
                                 extra       = handleEmpty(line),
                                 foreignKey  = handleEmpty(macAddress)
                             )
