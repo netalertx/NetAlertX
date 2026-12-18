@@ -1,10 +1,10 @@
-# Notification Text Templates
+# Notification Templates
 
 > Customize how devices and events appear in **text** notifications (email previews, push notifications, Apprise messages).
 
 By default, NetAlertX formats each device as a vertical list of `Header: Value` pairs. Text templates let you define a **single-line format per device** using `{FieldName}` placeholders — ideal for mobile notification previews and high-volume alerts.
 
-HTML email tables are **not affected** by these templates.
+HTML email tables are **not affected** by text templates. Use the independent HTML field settings below to customize them.
 
 ## Quick Start
 
@@ -98,3 +98,25 @@ All four device sections (`new_devices`, `down_devices`, `down_reconnected`, `ev
 ## Section Headers Toggle
 
 Set **Text Section Headers** (`NTFPRCS_TEXT_SECTION_HEADERS`) to `false` to remove the section title separators from text notifications. This is useful when you want compact output without the `🆕 New devices \n---------` banners.
+
+## HTML Notification Fields
+
+In **Settings → Notification Processing**, select and order the fields in **HTML Fields** for each notification section. The following settings are available:
+
+| Setting | Default |
+|---------|---------|
+| `NTFPRCS_HTML_FIELDS_new_devices` | `[]` (all fields) |
+| `NTFPRCS_HTML_FIELDS_down_devices` | `[]` (all fields) |
+| `NTFPRCS_HTML_FIELDS_down_reconnected` | `[]` (all fields) |
+| `NTFPRCS_HTML_FIELDS_events` | `[]` (all fields) |
+| `NTFPRCS_HTML_FIELDS_plugins` | `[]` (all fields) |
+
+An empty selection preserves the original HTML table and field order. Unknown fields are ignored; if none of the configured fields are valid, the original table is used. Each selected field appears once, in the configured order. The email inbox preview also uses the first three selected fields. Plain-text templates and JSON notifications remain unchanged.
+
+For example, select the following fields for new devices to omit comments and network metadata:
+
+```
+["devName", "eveMac", "devVendor", "eveIp", "eveDateTime", "eveEventType"]
+```
+
+Available fields are the same as the text-template placeholders above (without braces). Device sections also support `devVlan`, `devSite` and `devSSID`.
