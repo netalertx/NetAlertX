@@ -82,6 +82,26 @@ def test_limit_zero_returns_empty_page():
     assert total == 40
 
 
+@pytest.mark.parametrize("limit", [-5, -1, -1000])
+def test_negative_limit_is_clamped_to_zero(limit):
+    """A negative limit must not become a slice from the end.
+
+    `data[0:-5]` returns everything except the last five rows, which is more
+    than the documented maximum and the opposite of what the caller asked for.
+    """
+    data, total = apply_common_pagination(_rows(1500), _Options(limit=limit))
+
+    assert data == []
+    assert total == 1500
+
+
+def test_negative_limit_with_page_is_also_clamped():
+    """The page + limit path had the same gap before this change."""
+    data, _ = apply_common_pagination(_rows(1500), _Options(page=2, limit=-5))
+
+    assert data == []
+
+
 @pytest.mark.parametrize("page", [-5, 0])
 def test_page_below_one_is_clamped_to_first_page(page):
     """Negative or zero page numbers fall back to page 1."""
