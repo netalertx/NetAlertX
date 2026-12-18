@@ -7,7 +7,8 @@ from email.mime.text import MIMEText
 from email.mime.image import MIMEImage
 from email.header import Header
 from email.utils import parseaddr
-from email.utils import formatdate, make_msgid
+from email.utils import formatdate
+from uuid import uuid
 import smtplib
 import socket
 import ssl
@@ -133,7 +134,7 @@ def attach_report_body(msg, message_html, message_text):
         msg.attach(MIMEText(message_html, 'html'))
         return
 
-    cid = make_msgid()
+    cid = f"<{uuid4().hex}@netalertx.invalid>"
     image.add_header("Content-ID", cid)
     image.add_header("Content-Disposition", "inline", filename="NetAlertX_logo.png")
     related = MIMEMultipart("related", type="text/html")
