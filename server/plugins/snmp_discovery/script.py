@@ -38,8 +38,8 @@ IPV6_PREFIX = ".1.3.6.1.2.1.4.35.1.4."
 def parse_ipv6_neighbour(line):
     """Parse numeric IP-MIB neighbour rows from snmpwalk -On."""
     match = re.fullmatch(
-        r"([0-9]+)\.2\.16\.([0-9.]+)\s*=\s*STRING:\s*"
-        r"([0-9a-fA-F:]+)\s*",
+        r"([0-9]+)\.2\.16\.([0-9.]+)\s*=\s*(STRING|Hex-STRING):[ \t]*"
+        r"([^\r\n]+?)\s*",
         line[len(IPV6_PREFIX):],
     ) if line.startswith(IPV6_PREFIX) else None
     if not match:
@@ -54,7 +54,12 @@ def parse_ipv6_neighbour(line):
     if ip.is_link_local or ip.is_multicast or ip.is_unspecified or ip.is_loopback:
         return None
 
-    raw_mac = match.group(3)
+    mac_format, raw_mac = match.group(3, 4)
+    if mac_format == 'Hex-STRING':
+        if not re.fullmatch(r"(?:[0-9a-fA-F]{2}[ \t]+){5}[0-9a-fA-F]{2}", raw_mac):
+            return None
+        raw_mac = ':'.join(raw_mac.split())
+
     if not re.fullmatch(r"(?:[0-9a-fA-F]{1,2}:){5}[0-9a-fA-F]{1,2}", raw_mac):
         return None
     mac = normalize_mac(raw_mac)

@@ -31,15 +31,32 @@ def load_helpers():
 parse, get_router_address = load_helpers()
 
 
-def row(address, mac="02:ab:c:d:ef:01"):
+def row(address, mac="02:ab:c:d:ef:01", mac_format="STRING"):
     octets = ".".join(str(b) for b in ipaddress.IPv6Address(address).packed)
-    return f".1.3.6.1.2.1.4.35.1.4.19.2.16.{octets} = STRING: {mac}"
+    return f".1.3.6.1.2.1.4.35.1.4.19.2.16.{octets} = {mac_format}: {mac}"
 
 
 class TestIPv6Neighbours(unittest.TestCase):
     def test_global_and_ula(self):
         for ip in ("2001:db8::9", "fd00::9"):
             self.assertEqual(parse(row(ip)), ("02:ab:0c:0d:ef:01", ip))
+
+    def test_hex_string_and_colon_format_match(self):
+        for mac in ("02 AB 0C 0D EF 01", "02 ab 0c 0d ef 01", "02  AB\t0C 0D EF 01 "):
+            with self.subTest(mac=mac):
+                self.assertEqual(parse(row("2001:db8::1", mac, "Hex-STRING")),
+                                 parse(row("2001:db8::1")))
+
+    def test_invalid_hex_string_mac(self):
+        for mac in ("", "00 00 00 00 00 00", "ff ff ff ff ff ff",
+                    "01 00 00 00 00 01", "02 AB 0C 0D EF", "02 AB 0C 0D EF 01 02",
+                    "02 AB C D EF 01", "02 AB GG 0D EF 01", "02:AB:0C:0D:EF:01"):
+            with self.subTest(mac=mac):
+                self.assertIsNone(parse(row("2001:db8::1", mac, "Hex-STRING")))
+
+    def test_hex_string_excluded_addresses(self):
+        for ip in ("fe80::1", "ff02::1", "::", "::1"):
+            self.assertIsNone(parse(row(ip, "02 AB 0C 0D EF 01", "Hex-STRING")))
 
     def test_excluded_addresses(self):
         for ip in ("fe80::1", "ff02::1", "::", "::1"):
