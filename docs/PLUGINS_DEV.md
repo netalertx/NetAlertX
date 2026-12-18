@@ -23,7 +23,7 @@ NetAlertX comes with a plugin system to feed events from third-party scripts int
 - **[Development Environment Setup](./DEV_ENV_SETUP.md)** - Set up your local development environment
 
 ### 📚 Core Concepts
-- **[Data Contract](PLUGINS_DEV_DATA_CONTRACT.md)** - The exact output format plugins must follow (9-13 columns, pipe-delimited)
+- **[Data Contract](PLUGINS_DEV_DATA_CONTRACT.md)** - The exact output format plugins must follow (9, 13 or 27 columns, pipe-delimited)
 - **[Data Sources](PLUGINS_DEV_DATASOURCES.md)** - How plugins retrieve data (scripts, databases, templates)
 - **[Plugin Settings System](PLUGINS_DEV_SETTINGS.md)** - Let users configure your plugin via the UI
 - **[UI Components](PLUGINS_DEV_UI_COMPONENTS.md)** - Display plugin results with color coding, links, and more
@@ -343,6 +343,20 @@ Restrict this to types that are never rendered as HTML; see the Conventions Chec
 ### Import Behavior Columns (`scanCreatesDevice`, `scanNotificationMode`, `scanPresence`)
 
 Three optional columns on `CurrentScan` control what happens once a row reaches it — see [Plugin Import Behavior](PLUGINS_IMPORT_BEHAVIOR.md) for the full contract (allowed values, defaults, downstream effects). All three default to today's behavior if never mapped, so existing plugins need no changes.
+
+The recommended way to set them (and any other `CurrentScan` field such as name, vendor or type) is a dedicated scan field - see [Dedicated Scan Fields](PLUGINS_DEV_DATA_CONTRACT.md#dedicated-scan-fields-1326). It needs no `mapped_to_column`, and the same `config.json` entry can show the value in the Plugin View:
+
+```python
+from plugin_helper import ScanFields
+
+plugin_objects.add_object(..., scan_fields=ScanFields(presence=True, createsDevice=False))
+```
+
+```json
+{ "column": "scanPresence" }
+```
+
+The slot-based mappings below still work and are the legacy way to do the same.
 
 Most plugins map a single static value for the whole import via `mapped_to_column_data` — e.g. an enrichment-only plugin that should never originate a new device:
 

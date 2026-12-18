@@ -5,7 +5,8 @@ import os
 import re
 import base64
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field, fields
+from typing import Optional
 
 INSTALL_PATH = os.getenv('NETALERTX_APP', '/app')
 
@@ -339,6 +340,90 @@ def per_item_timeout(run_timeout, item_count, floor=1):
     return max(floor, run_timeout // item_count)
 
 
+def _scan_column(column):
+    """Return a ScanFields attribute default (None) tagged with the CurrentScan / Plugins_* column it feeds."""
+    return field(default=None, metadata={"column": column})
+
+
+@dataclass
+class ScanFields:
+    """
+    Dedicated, typed, optional-everything slot for a plugin to populate a
+    named CurrentScan column directly, instead of squatting on a generic
+    helpVal1-4/watchedValue1-4 slot via a config.json mapped_to_column
+    declaration. Passed as Plugin_Object's/Plugin_Objects.add_object()'s
+    single optional scan_fields keyword argument - see
+    docs/PLUGINS_DEV_DATA_CONTRACT.md for the full wire-format contract.
+    Every attribute defaults to None; only an actually-omitted value falls
+    back to the wire format's "null" sentinel (same convention as
+    helpVal1-4) - a plugin passing a real 0/False/"" must have it survive.
+    """
+    presence: Optional[bool] = _scan_column("scanPresence")
+    createsDevice: Optional[bool] = _scan_column("scanCreatesDevice")
+    notificationMode: Optional[str] = _scan_column("scanNotificationMode")
+    site: Optional[str] = _scan_column("scanSite")
+    parentMAC: Optional[str] = _scan_column("scanParentMAC")
+    parentPort: Optional[str] = _scan_column("scanParentPort")
+    vendor: Optional[str] = _scan_column("scanVendor")
+    name: Optional[str] = _scan_column("scanName")
+    type: Optional[str] = _scan_column("scanType")
+    ssid: Optional[str] = _scan_column("scanSSID")
+    vlan: Optional[str] = _scan_column("scanVlan")
+    lastConnection: Optional[str] = _scan_column("scanLastConnection")
+    lastQuery: Optional[str] = _scan_column("scanLastQuery")
+    syncHubNode: Optional[str] = _scan_column("scanSyncHubNode")
+
+
+# Canonical wire-format order for the fourteen ScanFields attributes - the
+# writer (Plugin_Object.write()) and the reader (server/plugin.py's
+# execute_plugin()/plugin_object_class.__init__) both derive their column
+# order from this single tuple, never re-list the names independently.
+SCAN_FIELDS_NAMES = tuple(f.name for f in fields(ScanFields))
+
+# The two boolean-shaped attributes need "1"/"0"/"null" serialization (see
+# Plugin_Object.write()), not a bare str(bool) - every other attribute is
+# Optional[str] and serializes like any other plugin text field.
+SCAN_FIELDS_BOOLEAN_NAMES = ("presence", "createsDevice")
+
+# The twelve Optional[str] attributes - these are the ones server/plugin.py
+# must run through sanitize_plugin_text() unconditionally (no
+# allow_raw_text opt-out, same treatment as foreignKey) since none of them
+# has, or is required to have, a database_column_definitions entry to
+# attach an opt-out flag to. The two boolean-shaped names above are never
+# free text (their wire values are constrained to "0"/"1"/"null") and are
+# deliberately excluded here.
+SCAN_FIELDS_STRING_NAMES = tuple(n for n in SCAN_FIELDS_NAMES if n not in SCAN_FIELDS_BOOLEAN_NAMES)
+
+# Attribute name -> the CurrentScan column it feeds, read from each ScanFields
+# attribute's own "column" tag (a computed "scan" + attr.capitalize() would be
+# wrong for ssid -> scanSSID). Used by server/plugin.py to auto-resolve a
+# dedicated field's mapped_to_column when a plugin's database_column_definitions
+# entry doesn't declare one explicitly (these fourteen names are unambiguous -
+# unlike helpVal1-4, "presence" always means scanPresence for every plugin that
+# uses it). The same names are the columns that hold these values in
+# Plugins_Objects, Plugins_Events and Plugins_History.
+SCAN_FIELDS_TO_CURRENTSCAN_COLUMN = {f.name: f.metadata["column"] for f in fields(ScanFields)}
+
+# Column names of the fourteen ScanFields values in the Plugins_Objects,
+# Plugins_Events and Plugins_History tables, in SCAN_FIELDS_NAMES order.
+SCAN_FIELDS_DB_COLUMNS = tuple(SCAN_FIELDS_TO_CURRENTSCAN_COLUMN.values())
+
+
+def _serialize_scan_field(name, value):
+    """Serialize one ScanFields attribute to its wire-format string.
+
+    None (omitted) becomes the literal "null" sentinel for every attribute.
+    presence/createsDevice are boolean-shaped and must emit "1"/"0" (matching
+    CurrentScan's CHECK (col IN (0, 1)) constraint) - never str(bool), which
+    would produce "True"/"False" and fail that constraint outright.
+    """
+    if value is None:
+        return "null"
+    if name in SCAN_FIELDS_BOOLEAN_NAMES:
+        return "1" if value else "0"
+    return sanitize_plugin_result_value(value)
+
+
 # -------------------------------------------------------------------
 class Plugin_Object:
     """
@@ -361,6 +446,7 @@ class Plugin_Object:
         helpVal2="",
         helpVal3="",
         helpVal4="",
+        scan_fields: Optional[ScanFields] = None,
     ):
         self.pluginPref = ""
         self.primaryId = primaryId
@@ -382,6 +468,12 @@ class Plugin_Object:
         self.helpVal2 = helpVal2 if helpVal2 is not None else ""
         self.helpVal3 = helpVal3 if helpVal3 is not None else ""
         self.helpVal4 = helpVal4 if helpVal4 is not None else ""
+        # None (the default) means "no dedicated fields at all" -> 13-column
+        # wire line, unchanged from today. Any ScanFields instance (even one
+        # with every attribute left at its own default None) means "emit all
+        # fourteen on the wire" -> 27-column line, matching the data
+        # contract's existing all-or-nothing convention for optional columns.
+        self.scan_fields = scan_fields
 
     def write(self):
         """
@@ -406,7 +498,12 @@ class Plugin_Object:
                 self.helpVal4
             )
         ]
-        line = "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}\n".format(*values)
+        if self.scan_fields is not None:
+            values.extend(
+                _serialize_scan_field(name, getattr(self.scan_fields, name))
+                for name in SCAN_FIELDS_NAMES
+            )
+        line = "|".join(str(v) for v in values) + "\n"
         return line
 
 
@@ -435,6 +532,7 @@ class Plugin_Objects:
         helpVal2="",
         helpVal3="",
         helpVal4="",
+        scan_fields: Optional[ScanFields] = None,
     ):
         self.objects.append(
             Plugin_Object(
@@ -449,7 +547,8 @@ class Plugin_Objects:
                 helpVal1,
                 helpVal2,
                 helpVal3,
-                helpVal4
+                helpVal4,
+                scan_fields,
             )
         )
 

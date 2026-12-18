@@ -15,6 +15,8 @@ from const import logPath # noqa: E402, E261 [flake8 lint suppression]
 # docs/PLUGINS_DEV.md#persisting-plugin-data-state--config-files
 # from const import dbFolderPath, configPath
 from plugin_helper import Plugin_Objects, decode_settings_base64 # noqa: E402, E261 [flake8 lint suppression]
+# To fill the dedicated CurrentScan fields (see the scan_fields example below), also import ScanFields:
+# from plugin_helper import ScanFields
 from logger import mylog, Logger # noqa: E402, E261 [flake8 lint suppression]
 from helper import get_setting_value # noqa: E402, E261 [flake8 lint suppression]
 
@@ -85,6 +87,13 @@ def main():
                 # helpVal2  = "Something1",  # If you need to use even only 1, add the remaining ones too
                 # helpVal3  = "Something1",  # and set them to 'null'. Check the the docs for details:
                 # helpVal4  = "Something1",  # https://docs.netalertx.com/PLUGINS_DEV
+                #
+                # Optional dedicated CurrentScan fields (name, vendor, type, presence, createsDevice,
+                # notificationMode, site, parentMAC, parentPort, ssid, vlan, lastConnection, lastQuery,
+                # syncHubNode). Set only what you have - anything left out stays 'null' (not supplied).
+                # Add a comma after foreignKey above when enabling it. Docs:
+                # https://docs.netalertx.com/PLUGINS_DEV_DATA_CONTRACT
+                # scan_fields = ScanFields(name=device['hostname'], vendor=device['vendor'], presence=True),
             )
 
         mylog('verbose', [f'[{pluginName}] New entries: "{len(device_data)}"'])
