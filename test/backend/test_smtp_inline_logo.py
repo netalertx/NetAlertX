@@ -2,11 +2,8 @@
 import ast
 from email import policy
 from email.parser import BytesParser
-from email.mime.image import MIMEImage
 from email.mime.multipart import MIMEMultipart
-from email.mime.text import MIMEText
-from email.utils import make_msgid
-import os
+import sys
 from pathlib import Path
 import tempfile
 import unittest
@@ -21,13 +18,20 @@ def build_message(install_path, body):
     tree = ast.parse(path.read_text())
     helper = next(n for n in tree.body if isinstance(n, ast.FunctionDef)
                   and n.name == "attach_report_body")
+    # Use the publisher's actual standard-library imports so a bad import or
+    # missing dependency fails here instead of being hidden by injected names.
+    imports = [
+        n for n in tree.body
+        if (isinstance(n, ast.Import)
+            and all(a.name.split(".")[0] in sys.stdlib_module_names for a in n.names))
+        or (isinstance(n, ast.ImportFrom)
+            and n.module and n.module.split(".")[0] in sys.stdlib_module_names)
+    ]
     namespace = {
-        "os": os, "INSTALL_PATH": str(install_path),
-        "MIMEImage": MIMEImage, "MIMEMultipart": MIMEMultipart,
-        "MIMEText": MIMEText, "make_msgid": make_msgid,
+        "INSTALL_PATH": str(install_path),
         "mylog": lambda *args: None,
     }
-    exec(compile(ast.Module(body=[helper], type_ignores=[]), str(path), "exec"), namespace)
+    exec(compile(ast.Module(body=[*imports, helper], type_ignores=[]), str(path), "exec"), namespace)
     msg = MIMEMultipart("alternative")
     namespace["attach_report_body"](msg, body, "Plain text report")
     return BytesParser(policy=policy.default).parsebytes(msg.as_bytes())
@@ -45,18 +49,33 @@ class TestSMTPInlineLogo(unittest.TestCase):
         self.assertEqual(image.get_content_type(), "image/png")
         self.assertEqual(image.get_content_disposition(), "inline")
         self.assertEqual(image["Content-Transfer-Encoding"], "base64")
+        self.assertRegex(str(image["Content-ID"]), r"^<[0-9a-f]{32}@netalertx\.invalid>$")
         self.assertIn("cid:" + image["Content-ID"][1:-1], html.get_content())
         self.assertNotIn(URL, html.get_content())
         self.assertEqual(image.get_payload(decode=True),
                          (ROOT / "front/img/NetAlertX_logo.png").read_bytes())
 
+    def test_unique_content_ids(self):
+        ids = []
+        for _ in range(2):
+            msg = build_message(ROOT, f'<img src="{URL}">')
+            image = list(list(msg.iter_parts())[1].iter_parts())[1]
+            ids.append(str(image["Content-ID"]))
+        self.assertNotEqual(*ids)
+
     def test_missing_logo(self):
-        with tempfile.TemporaryDirectory() as directory:
-            msg = build_message(directory, f'<img src="{URL}">Report')
-        plain, html = list(msg.iter_parts())
-        self.assertEqual(html.get_content_type(), "text/html")
-        self.assertNotIn(URL, html.get_content())
-        self.assertIn("Report", html.get_content())
+        for logo in (
+            f'<img src="{URL}" alt="NetAlertX Logo" />',
+            f"<IMG alt='NetAlertX Logo' src='{URL}'>",
+            f'<img src={URL}>',
+        ):
+            with self.subTest(logo=logo), tempfile.TemporaryDirectory() as directory:
+                other = '<img src="cid:other" alt="Other image">'
+                msg = build_message(directory, logo + other + "Report")
+                plain, html = list(msg.iter_parts())
+                self.assertEqual(plain.get_content_type(), "text/plain")
+                self.assertEqual(html.get_content_type(), "text/html")
+                self.assertEqual(html.get_content().strip(), other + "Report")
 
     def test_custom_html_without_logo(self):
         body = "<p>Custom report</p>"

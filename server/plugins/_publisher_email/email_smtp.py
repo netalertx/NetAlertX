@@ -8,7 +8,7 @@ from email.mime.image import MIMEImage
 from email.header import Header
 from email.utils import parseaddr
 from email.utils import formatdate
-from uuid import uuid
+from uuid import uuid4
 import smtplib
 import socket
 import ssl
@@ -130,7 +130,9 @@ def attach_report_body(msg, message_html, message_text):
     except OSError:
         # Keep notifications working, without a remote image fallback.
         mylog('none', '[SMTP] Bundled logo unavailable; sending without logo.')
-        message_html = message_html.replace(logo_url, "")
+        logo_tag = (r"""<img\b[^>]*\s+src\s*=\s*(["']?)"""
+                    + re.escape(logo_url) + r"\1(?=[\s/>])[^>]*>")
+        message_html = re.sub(logo_tag, "", message_html, flags=re.IGNORECASE).replace(logo_url, "")
         msg.attach(MIMEText(message_html, 'html'))
         return
 
