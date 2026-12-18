@@ -324,6 +324,146 @@
           "string": "Custom text template for plugin event notifications. Use <code>{FieldName}</code> placeholders, e.g. <code>{plugin}: {objectPrimaryId} - {status}</code>. Leave empty for default formatting. Available fields: <code>{plugin}</code>, <code>{objectPrimaryId}</code>, <code>{objectSecondaryId}</code>, <code>{dateTimeChanged}</code>, <code>{watchedValue1}</code>, <code>{watchedValue2}</code>, <code>{watchedValue3}</code>, <code>{watchedValue4}</code>, <code>{status}</code>."
         }
       ]
+    },
+    {
+      "function": "HTML_FIELDS_new_devices",
+      "type": {
+        "dataType": "array",
+        "elements": [
+          {
+            "elementType": "select",
+            "elementOptions": [{ "multiple": "true", "orderable": "true" }],
+            "transformers": []
+          }
+        ]
+      },
+      "default_value": [],
+      "options": ["devName","eveMac","devVendor","eveIp","eveDateTime","eveEventType","devComments","devVlan","devSite","devSSID"],
+      "localized": ["name", "description"],
+      "name": [
+        {
+          "language_code": "en_us",
+          "string": "HTML Fields: New Devices"
+        }
+      ],
+      "description": [
+        {
+          "language_code": "en_us",
+          "string": "Select and order fields displayed in the HTML notification table and email preview. Leave empty to show all fields in the default order. Text and JSON notifications are unaffected."
+        }
+      ]
+    },
+    {
+      "function": "HTML_FIELDS_down_devices",
+      "type": {
+        "dataType": "array",
+        "elements": [
+          {
+            "elementType": "select",
+            "elementOptions": [{ "multiple": "true", "orderable": "true" }],
+            "transformers": []
+          }
+        ]
+      },
+      "default_value": [],
+      "options": ["devName","eveMac","devVendor","eveIp","eveDateTime","eveEventType","devComments","devVlan","devSite","devSSID"],
+      "localized": ["name", "description"],
+      "name": [
+        {
+          "language_code": "en_us",
+          "string": "HTML Fields: Down Devices"
+        }
+      ],
+      "description": [
+        {
+          "language_code": "en_us",
+          "string": "Select and order fields displayed in the HTML notification table and email preview. Leave empty to show all fields in the default order. Text and JSON notifications are unaffected."
+        }
+      ]
+    },
+    {
+      "function": "HTML_FIELDS_down_reconnected",
+      "type": {
+        "dataType": "array",
+        "elements": [
+          {
+            "elementType": "select",
+            "elementOptions": [{ "multiple": "true", "orderable": "true" }],
+            "transformers": []
+          }
+        ]
+      },
+      "default_value": [],
+      "options": ["devName","eveMac","devVendor","eveIp","eveDateTime","eveEventType","devComments","devVlan","devSite","devSSID"],
+      "localized": ["name", "description"],
+      "name": [
+        {
+          "language_code": "en_us",
+          "string": "HTML Fields: Reconnected"
+        }
+      ],
+      "description": [
+        {
+          "language_code": "en_us",
+          "string": "Select and order fields displayed in the HTML notification table and email preview. Leave empty to show all fields in the default order. Text and JSON notifications are unaffected."
+        }
+      ]
+    },
+    {
+      "function": "HTML_FIELDS_events",
+      "type": {
+        "dataType": "array",
+        "elements": [
+          {
+            "elementType": "select",
+            "elementOptions": [{ "multiple": "true", "orderable": "true" }],
+            "transformers": []
+          }
+        ]
+      },
+      "default_value": [],
+      "options": ["devName","eveMac","devVendor","eveIp","eveDateTime","eveEventType","devComments","devVlan","devSite","devSSID"],
+      "localized": ["name", "description"],
+      "name": [
+        {
+          "language_code": "en_us",
+          "string": "HTML Fields: Events"
+        }
+      ],
+      "description": [
+        {
+          "language_code": "en_us",
+          "string": "Select and order fields displayed in the HTML notification table and email preview. Leave empty to show all fields in the default order. Text and JSON notifications are unaffected."
+        }
+      ]
+    },
+    {
+      "function": "HTML_FIELDS_plugins",
+      "type": {
+        "dataType": "array",
+        "elements": [
+          {
+            "elementType": "select",
+            "elementOptions": [{ "multiple": "true", "orderable": "true" }],
+            "transformers": []
+          }
+        ]
+      },
+      "default_value": [],
+      "options": ["plugin","objectPrimaryId","objectSecondaryId","dateTimeChanged","watchedValue1","watchedValue2","watchedValue3","watchedValue4","status"],
+      "localized": ["name", "description"],
+      "name": [
+        {
+          "language_code": "en_us",
+          "string": "HTML Fields: Plugins"
+        }
+      ],
+      "description": [
+        {
+          "language_code": "en_us",
+          "string": "Select and order fields displayed in the HTML notification table and email preview. Leave empty to show all fields in the default order. Text and JSON notifications are unaffected."
+        }
+      ]
     }
   ],
 

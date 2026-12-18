@@ -1,7 +1,7 @@
 """
-NetAlertX Notification Text Template Tests
+NetAlertX Notification Template Tests
 
-Tests the template substitution and section header toggle in
+Tests text templates, HTML field selection and section header toggles in
 construct_notifications(). All tests mock get_setting_value to avoid
 database/config dependencies.
 
@@ -10,6 +10,7 @@ License: GNU GPLv3
 
 import sys
 import os
+from copy import deepcopy
 import unittest
 from unittest.mock import patch
 
@@ -60,7 +61,7 @@ class TestConstructNotificationsTemplates(unittest.TestCase):
         """Return a mock get_setting_value that resolves from overrides dict."""
         settings = overrides or {}
 
-        def mock_get(key):
+        def mock_get(key, **kwargs):
             return settings.get(key, "")
 
         return mock_get
@@ -356,6 +357,75 @@ class TestConstructNotificationsTemplates(unittest.TestCase):
             "none",
             "[Notification] Failed to pretty-print HTML report, sending unindented HTML instead: broken html",
         )
+
+
+    @patch("models.notification_instance.get_setting_value")
+    def test_html_fields_selection_and_order(self, mock_setting):
+        from models.notification_instance import construct_notifications
+
+        mock_setting.side_effect = self._setting_factory({
+            "NTFPRCS_HTML_FIELDS_new_devices": ["eveIp", "devName", "eveMac"],
+            "NTFPRCS_TEXT_TEMPLATE_new_devices": "{devName} - {devComments}",
+        })
+        json_data = _make_json("new_devices", SAMPLE_NEW_DEVICES, NEW_DEVICE_COLUMNS)
+        original = deepcopy(json_data)
+        html, text, preview = construct_notifications(json_data, "new_devices")
+
+        self.assertLess(html.index(">eveIp</th>"), html.index(">devName</th>"))
+        self.assertLess(html.index(">devName</th>"), html.index(">eveMac</th>"))
+        self.assertNotIn(">devComments</th>", html)
+        self.assertNotIn("Office", html)
+        self.assertIn("Laptop - Office", text)
+        self.assertIn("192.168.1.42 • MyPhone • aa:bb:cc:dd:ee:ff", preview)
+        self.assertEqual(json_data, original)
+
+    @patch("models.notification_instance.get_setting_value")
+    def test_html_fields_default_and_invalid_fallback(self, mock_setting):
+        from models.notification_instance import construct_notifications
+
+        json_data = _make_json("new_devices", SAMPLE_NEW_DEVICES, NEW_DEVICE_COLUMNS)
+        mock_setting.side_effect = self._setting_factory()
+        default = construct_notifications(json_data, "new_devices")
+
+        for fields in ([], ["unknown"], "devName", None):
+            with self.subTest(fields=fields):
+                mock_setting.side_effect = self._setting_factory({
+                    "NTFPRCS_HTML_FIELDS_new_devices": fields,
+                })
+                self.assertEqual(construct_notifications(json_data, "new_devices"), default)
+
+    @patch("models.notification_instance.get_setting_value")
+    def test_html_fields_ignore_unknown_and_duplicate_fields(self, mock_setting):
+        from models.notification_instance import construct_notifications
+
+        json_data = _make_json("new_devices", SAMPLE_NEW_DEVICES, NEW_DEVICE_COLUMNS)
+        mock_setting.side_effect = self._setting_factory({
+            "NTFPRCS_HTML_FIELDS_new_devices": ["devName", "eveIp"],
+        })
+        expected = construct_notifications(json_data, "new_devices")
+        mock_setting.side_effect = self._setting_factory({
+            "NTFPRCS_HTML_FIELDS_new_devices": ["devName", "unknown", "eveIp", "devName"],
+        })
+        self.assertEqual(construct_notifications(json_data, "new_devices"), expected)
+
+    @patch("models.notification_instance.get_setting_value")
+    def test_html_fields_section_specific_and_escaped(self, mock_setting):
+        from models.notification_instance import construct_notifications
+
+        devices = [{**SAMPLE_NEW_DEVICES[0], "devName": "<script>alert(1)</script>"}]
+        mock_setting.side_effect = self._setting_factory({
+            "NTFPRCS_HTML_FIELDS_new_devices": ["devName"],
+        })
+        new_json = _make_json("new_devices", devices, NEW_DEVICE_COLUMNS)
+        down_json = _make_json("down_devices", devices, NEW_DEVICE_COLUMNS)
+        html, text, _ = construct_notifications(new_json, "new_devices")
+        down_html, _, _ = construct_notifications(down_json, "down_devices")
+
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", html)
+        self.assertNotIn("<script>", html)
+        self.assertNotIn(">eveIp</th>", html)
+        self.assertIn(">eveIp</th>", down_html)
+        self.assertIn("<script>alert(1)</script>", text)
 
 
 if __name__ == "__main__":
