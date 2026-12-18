@@ -718,8 +718,8 @@ def execute_plugin(db, all_plugins, plugin):
                         tmp_SyncHubNodeName,  # Sync Hub Node name
                     ]
 
-                    # Extend the common part with the additional values if there are 13 columns
-                    if len(columns) == 13:
+                    # Extend the common part with the helpVal values if there are 13 or 27 columns
+                    if len(columns) in (13, 27):
                         base_params.extend(
                             [
                                 columns[9],  # "HelpVal1" value from columns list
@@ -1224,7 +1224,7 @@ def process_plugin_events(db, plugin, plugEventsArr, local_collection_ok: bool =
                 values = _resolve_target_values(pluginPref, target, definitions, plgEv, conflict_warned_targets)
 
                 if dbTable == "CurrentScan" and target in _MAC_COLUMNS:
-                    values = [normalize_mac(value) if value else value for value in values]
+                    values = [normalize_mac(value) if value and value != "null" else value for value in values]
 
                 tmpList.extend(values)
 

@@ -97,6 +97,27 @@ class TestDatabaseBusyTimeout(unittest.TestCase):
         self.assertIsNone(db.sql_connection)
         self.assertIsNone(db.sql)
 
+    def test_initdb_raises_when_ensure_plugins_tables_fails(self):
+        """ensure_plugins_tables() returns False on a failed column add; initDB()
+        must raise (and roll back) rather than commit a half-upgraded schema."""
+        app_sql_path = os.path.join(os.path.dirname(__file__), "..", "..", "server", "db", "schema", "app.sql")
+        bootstrap = sqlite3.connect(self._db_path)
+        with open(app_sql_path) as f:
+            bootstrap.executescript(f.read())
+        bootstrap.close()
+
+        db = DB()
+        with patch("database.fullDbPath", self._db_path):
+            db.open()
+        try:
+            with patch("database.ensure_plugins_tables", return_value=False), \
+                    patch.object(db, "commitDB") as commit_mock:
+                with self.assertRaises(RuntimeError):
+                    db.initDB()
+            commit_mock.assert_not_called()
+        finally:
+            db.sql_connection.close()
+
 
 if __name__ == "__main__":
     unittest.main()

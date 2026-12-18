@@ -353,7 +353,10 @@ plugin_objects.add_object(..., scan_fields=ScanFields(presence=True, createsDevi
 ```
 
 ```json
-{ "column": "scanPresence" }
+[
+  { "column": "scanPresence" },
+  { "column": "scanCreatesDevice" }
+]
 ```
 
 The slot-based mappings below still work and are the legacy way to do the same.
