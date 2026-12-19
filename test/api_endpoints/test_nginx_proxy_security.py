@@ -138,6 +138,44 @@ def test_nginx_proxy_security_block_server_docs():
         pytest.fail("Could not connect to Nginx. Is it running?")
 
 
+def test_nginx_does_not_log_mcp_token_in_query_string():
+    """
+    GET /app/mcp/sse?token=<marker> must 404 (nginx has no /app/ location of
+    its own - see docs/API_MCP.md, the real MCP SSE endpoint is reached
+    directly on BACKEND_PORT) without the marker token appearing in nginx's
+    own access/error logs. Regression guard for the `location ^~ /app/mcp/`
+    block in netalertx.conf.template - without it, this exact request shape
+    reaches the default static-file handler, which logs the full request
+    line (including the query string) before returning 404.
+    """
+    marker = "nginx-mcp-log-leak-test-marker"
+    url = f"http://localhost:{PORT}/app/mcp/sse?token={marker}"
+    try:
+        response = http_get(url)
+    except requests.exceptions.ConnectionError:
+        pytest.fail("Could not connect to Nginx. Is it running?")
+
+    assert response.status_code == 404, f"Expected 404 for unrouted /app/mcp/sse, got {response.status_code}"
+
+    checked_any = False
+    for log_path in ("/tmp/log/nginx-access.log", "/tmp/log/nginx-error.log"):
+        if not os.path.exists(log_path):
+            continue
+        checked_any = True
+        with open(log_path, "r", errors="replace") as f:
+            content = f.read()
+        assert marker not in content, (
+            f"Found the token marker in {log_path} - the /app/mcp/ location "
+            "is not suppressing access/error logging for this path"
+        )
+
+    if not checked_any:
+        pytest.skip(
+            "Neither nginx-access.log nor nginx-error.log is readable from this "
+            "test process - cannot verify the fix, not safe to assume it passed"
+        )
+
+
 def test_nginx_proxy_security_allow_port():
     """
     Test that the backend port (20212) is directly reachable without Nginx security filtering.

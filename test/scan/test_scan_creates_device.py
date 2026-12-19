@@ -217,3 +217,86 @@ class TestBlankMacNeverCreatesDevice:
             "must not create a device - most-permissive-wins does not override "
             "the blank-MAC guard"
         )
+
+
+def _device_row(db: DummyDB, mac: str) -> dict:
+    row = db._conn.execute(
+        "SELECT devName, devVendor, devType, devSite FROM Devices WHERE LOWER(devMac) = ?",
+        (mac.lower(),),
+    ).fetchone()
+    return dict(row)
+
+
+class TestScanFieldsNullSentinelFallsBackToDefaults:
+    """A dedicated ScanFields attribute left unset on a row reaches CurrentScan
+    as the literal wire-format text "null" (plugin_helper.py's not-supplied
+    sentinel - see docs/PLUGINS_DEV_DATA_CONTRACT.md). create_new_devices()
+    must treat that the same as an entirely-unmapped column, not store the
+    literal text "null" as the device's name/vendor/type/site. NULL_EQUIVALENTS
+    (server/const.py) already includes "null" - update_devices_data_from_scan()
+    already relies on it via FIELD_SPECS' empty_values for an *existing*
+    device; this is the same guard for a newly-*created* one."""
+
+    def test_null_sentinel_name_falls_back_to_unknown(self):
+        conn = make_db()
+        insert_current_scan_row_from_dict(
+            conn, make_current_scan_dict("aa:bb:cc:dd:ee:20", scanName="null")
+        )
+        db = DummyDB(conn)
+
+        device_handling.create_new_devices(db)
+
+        assert _device_row(db, "aa:bb:cc:dd:ee:20")["devName"] == "(unknown)"
+
+    def test_null_sentinel_type_falls_back_to_newdev_setting(self):
+        conn = make_db()
+        insert_current_scan_row_from_dict(
+            conn, make_current_scan_dict("aa:bb:cc:dd:ee:21", scanType="null")
+        )
+        db = DummyDB(conn)
+
+        def _fake_get_setting_value(key, *a, **kw):
+            return "DefaultType" if key == "NEWDEV_devType" else ""
+
+        # Patched in both places create_new_devices() can reach it from -
+        # matches test_scan_notification_mode.py's established pattern,
+        # since some helpers it calls (e.g. safe_int()) re-import
+        # get_setting_value from `helper` directly rather than using the
+        # module-local binding.
+        with patch("helper.get_setting_value", _fake_get_setting_value), \
+                patch("server.scan.device_handling.get_setting_value", _fake_get_setting_value):
+            device_handling.create_new_devices(db)
+
+        assert _device_row(db, "aa:bb:cc:dd:ee:21")["devType"] == "DefaultType"
+
+    def test_null_sentinel_vendor_and_site_fall_back_to_empty_not_literal_null(self):
+        conn = make_db()
+        insert_current_scan_row_from_dict(
+            conn,
+            make_current_scan_dict("aa:bb:cc:dd:ee:22", scanVendor="null", scanSite="null"),
+        )
+        db = DummyDB(conn)
+
+        device_handling.create_new_devices(db)
+
+        row = _device_row(db, "aa:bb:cc:dd:ee:22")
+        assert row["devVendor"] == ""
+        assert row["devSite"] == ""
+
+    def test_real_name_and_vendor_values_are_unaffected(self):
+        """Regression guard: a genuine, supplied value must not be mistaken for the sentinel."""
+        conn = make_db()
+        insert_current_scan_row_from_dict(
+            conn,
+            make_current_scan_dict(
+                "aa:bb:cc:dd:ee:23", scanName="kitchen-nas", scanVendor="Synology", scanSite="Home"
+            ),
+        )
+        db = DummyDB(conn)
+
+        device_handling.create_new_devices(db)
+
+        row = _device_row(db, "aa:bb:cc:dd:ee:23")
+        assert row["devName"] == "kitchen-nas"
+        assert row["devVendor"] == "Synology"
+        assert row["devSite"] == "Home"

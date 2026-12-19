@@ -3,7 +3,7 @@ from zoneinfo import ZoneInfo
 import datetime as dt
 from logger import mylog  # noqa: E402 [flake8 lint suppression]
 from messaging.in_app import write_notification  # noqa: E402 [flake8 lint suppression]
-from db.schema_columns import TABLE_COLUMNS  # noqa: E402 [flake8 lint suppression]
+from db.schema_columns import TABLE_COLUMNS, PLUGINS_TABLES, plugins_table_sql  # noqa: E402 [flake8 lint suppression]
 
 
 # Define the expected Devices table columns (hardcoded base schema) [v26.1/2.XX]
@@ -113,7 +113,7 @@ def ensure_table_columns(sql, table: str) -> bool:
     scan-pipeline-hardening.md Design §3).
 
     Skips silently (returns True) if the table doesn't exist yet - these
-    four tables are normally created by app.sql's first-run bootstrap before
+    tables are normally created by app.sql's first-run bootstrap before
     this ever runs, but this must not turn a not-yet-created table into a
     hard failure that rolls back the whole initDB() transaction.
     """
@@ -741,83 +741,10 @@ def ensure_plugins_tables(sql) -> bool:
     - sql: database cursor or connection wrapper (must support execute() and fetchall()).
     """
 
-    # Plugin state
-    sql_Plugins_Objects = """ CREATE TABLE IF NOT EXISTS Plugins_Objects(
-                                    "index"           INTEGER,
-                                    plugin TEXT NOT NULL,
-                                    objectPrimaryId TEXT NOT NULL,
-                                    objectSecondaryId TEXT NOT NULL,
-                                    dateTimeCreated TEXT NOT NULL,
-                                    dateTimeChanged TEXT NOT NULL,
-                                    watchedValue1 TEXT NOT NULL,
-                                    watchedValue2 TEXT NOT NULL,
-                                    watchedValue3 TEXT NOT NULL,
-                                    watchedValue4 TEXT NOT NULL,
-                                    "status" TEXT NOT NULL,
-                                    extra TEXT NOT NULL,
-                                    userData TEXT NOT NULL,
-                                    foreignKey TEXT NOT NULL,
-                                    syncHubNodeName TEXT,
-                                    helpVal1 TEXT,
-                                    helpVal2 TEXT,
-                                    helpVal3 TEXT,
-                                    helpVal4 TEXT,
-                                    objectGuid TEXT,
-                                    PRIMARY KEY("index" AUTOINCREMENT)
-                        ); """
-    sql.execute(sql_Plugins_Objects)
-
-    # Plugin execution results
-    sql_Plugins_Events = """ CREATE TABLE IF NOT EXISTS Plugins_Events(
-                                    "index"           INTEGER,
-                                    plugin TEXT NOT NULL,
-                                    objectPrimaryId TEXT NOT NULL,
-                                    objectSecondaryId TEXT NOT NULL,
-                                    dateTimeCreated TEXT NOT NULL,
-                                    dateTimeChanged TEXT NOT NULL,
-                                    watchedValue1 TEXT NOT NULL,
-                                    watchedValue2 TEXT NOT NULL,
-                                    watchedValue3 TEXT NOT NULL,
-                                    watchedValue4 TEXT NOT NULL,
-                                    "status" TEXT NOT NULL,
-                                    extra TEXT NOT NULL,
-                                    userData TEXT NOT NULL,
-                                    foreignKey TEXT NOT NULL,
-                                    syncHubNodeName TEXT,
-                                    helpVal1 TEXT,
-                                    helpVal2 TEXT,
-                                    helpVal3 TEXT,
-                                    helpVal4 TEXT,
-                                    objectGuid TEXT,
-                                    PRIMARY KEY("index" AUTOINCREMENT)
-                        ); """
-    sql.execute(sql_Plugins_Events)
-
-    # Plugin execution history
-    sql_Plugins_History = """ CREATE TABLE IF NOT EXISTS Plugins_History(
-                                    "index"           INTEGER,
-                                    plugin TEXT NOT NULL,
-                                    objectPrimaryId TEXT NOT NULL,
-                                    objectSecondaryId TEXT NOT NULL,
-                                    dateTimeCreated TEXT NOT NULL,
-                                    dateTimeChanged TEXT NOT NULL,
-                                    watchedValue1 TEXT NOT NULL,
-                                    watchedValue2 TEXT NOT NULL,
-                                    watchedValue3 TEXT NOT NULL,
-                                    watchedValue4 TEXT NOT NULL,
-                                    "status" TEXT NOT NULL,
-                                    extra TEXT NOT NULL,
-                                    userData TEXT NOT NULL,
-                                    foreignKey TEXT NOT NULL,
-                                    syncHubNodeName TEXT,
-                                    helpVal1 TEXT,
-                                    helpVal2 TEXT,
-                                    helpVal3 TEXT,
-                                    helpVal4 TEXT,
-                                    objectGuid TEXT,
-                                    PRIMARY KEY("index" AUTOINCREMENT)
-                        ); """
-    sql.execute(sql_Plugins_History)
+    for table in PLUGINS_TABLES:
+        sql.execute(plugins_table_sql(table))
+        if not ensure_table_columns(sql, table):
+            return False
 
     # Dynamically generated language strings
     sql.execute("DROP TABLE IF EXISTS Plugins_Language_Strings;")
@@ -836,6 +763,31 @@ def ensure_plugins_tables(sql) -> bool:
 # ===============================================================================
 # CamelCase Column Migration
 # ===============================================================================
+
+# Legacy -> camelCase names shared by Plugins_Objects, Plugins_Events and
+# Plugins_History (the three tables have always had one column list).
+_PLUGINS_LEGACY_COLUMN_MAP = {
+    "Index": "index",
+    "Plugin": "plugin",
+    "Object_PrimaryID": "objectPrimaryId",
+    "Object_SecondaryID": "objectSecondaryId",
+    "DateTimeCreated": "dateTimeCreated",
+    "DateTimeChanged": "dateTimeChanged",
+    "Watched_Value1": "watchedValue1",
+    "Watched_Value2": "watchedValue2",
+    "Watched_Value3": "watchedValue3",
+    "Watched_Value4": "watchedValue4",
+    "Status": "status",
+    "Extra": "extra",
+    "UserData": "userData",
+    "ForeignKey": "foreignKey",
+    "SyncHubNodeName": "syncHubNodeName",
+    "HelpVal1": "helpVal1",
+    "HelpVal2": "helpVal2",
+    "HelpVal3": "helpVal3",
+    "HelpVal4": "helpVal4",
+    "ObjectGUID": "objectGuid",
+}
 
 # Mapping of (table_name, old_column_name) → new_column_name.
 # Only entries where the name actually changes are listed.
@@ -871,72 +823,7 @@ _CAMELCASE_COLUMN_MAP = {
         "Archived_Devices": "archivedDevices",
         "Offline_Devices": "offlineDevices",
     },
-    "Plugins_Objects": {
-        "Index": "index",
-        "Plugin": "plugin",
-        "Object_PrimaryID": "objectPrimaryId",
-        "Object_SecondaryID": "objectSecondaryId",
-        "DateTimeCreated": "dateTimeCreated",
-        "DateTimeChanged": "dateTimeChanged",
-        "Watched_Value1": "watchedValue1",
-        "Watched_Value2": "watchedValue2",
-        "Watched_Value3": "watchedValue3",
-        "Watched_Value4": "watchedValue4",
-        "Status": "status",
-        "Extra": "extra",
-        "UserData": "userData",
-        "ForeignKey": "foreignKey",
-        "SyncHubNodeName": "syncHubNodeName",
-        "HelpVal1": "helpVal1",
-        "HelpVal2": "helpVal2",
-        "HelpVal3": "helpVal3",
-        "HelpVal4": "helpVal4",
-        "ObjectGUID": "objectGuid",
-    },
-    "Plugins_Events": {
-        "Index": "index",
-        "Plugin": "plugin",
-        "Object_PrimaryID": "objectPrimaryId",
-        "Object_SecondaryID": "objectSecondaryId",
-        "DateTimeCreated": "dateTimeCreated",
-        "DateTimeChanged": "dateTimeChanged",
-        "Watched_Value1": "watchedValue1",
-        "Watched_Value2": "watchedValue2",
-        "Watched_Value3": "watchedValue3",
-        "Watched_Value4": "watchedValue4",
-        "Status": "status",
-        "Extra": "extra",
-        "UserData": "userData",
-        "ForeignKey": "foreignKey",
-        "SyncHubNodeName": "syncHubNodeName",
-        "HelpVal1": "helpVal1",
-        "HelpVal2": "helpVal2",
-        "HelpVal3": "helpVal3",
-        "HelpVal4": "helpVal4",
-        "ObjectGUID": "objectGuid",
-    },
-    "Plugins_History": {
-        "Index": "index",
-        "Plugin": "plugin",
-        "Object_PrimaryID": "objectPrimaryId",
-        "Object_SecondaryID": "objectSecondaryId",
-        "DateTimeCreated": "dateTimeCreated",
-        "DateTimeChanged": "dateTimeChanged",
-        "Watched_Value1": "watchedValue1",
-        "Watched_Value2": "watchedValue2",
-        "Watched_Value3": "watchedValue3",
-        "Watched_Value4": "watchedValue4",
-        "Status": "status",
-        "Extra": "extra",
-        "UserData": "userData",
-        "ForeignKey": "foreignKey",
-        "SyncHubNodeName": "syncHubNodeName",
-        "HelpVal1": "helpVal1",
-        "HelpVal2": "helpVal2",
-        "HelpVal3": "helpVal3",
-        "HelpVal4": "helpVal4",
-        "ObjectGUID": "objectGuid",
-    },
+    **{table: _PLUGINS_LEGACY_COLUMN_MAP for table in PLUGINS_TABLES},
     "Plugins_Language_Strings": {
         "Index": "index",
         "Language_Code": "languageCode",

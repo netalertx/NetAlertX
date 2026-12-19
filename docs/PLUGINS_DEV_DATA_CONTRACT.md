@@ -13,7 +13,7 @@ Plugins communicate with NetAlertX by writing results to a **pipe-delimited log 
 
 **Format:** Pipe-delimited (`|`), one record per line. Values cannot contain `|`, carriage returns, or newlines; `Plugin_Objects` replaces these delimiter characters with spaces when serializing rows.
 
-**Required Columns:** 9 (mandatory) + up to 4 optional helper columns = 13 total
+**Columns:** 9 (mandatory), or 13 (+ 4 optional helper columns), or 27 (+ 14 optional dedicated scan fields). No other column count is accepted.
 
 
 ## Using `plugin_helper.py`
@@ -60,7 +60,7 @@ The library automatically:
 ## Column Specification
 
 > [!NOTE]
-> The order of columns is **FIXED** and cannot be changed. All 9 mandatory columns must be provided. If you use any optional column (`helpVal1`), you must supply all optional columns (`helpVal1` through `helpVal4`).
+> The order of columns is **FIXED** and cannot be changed. All 9 mandatory columns must be provided. Optional columns are all-or-nothing per group: if you use any helper column (`helpVal1`), supply `helpVal1` through `helpVal4`; if you use any dedicated scan field, supply all 14 (and therefore the 4 helpers before them). A line with any other column count (e.g. 10, 12, 14 or 26) is rejected.
 
 ### Mandatory Columns (0–8)
 
@@ -87,12 +87,56 @@ The library automatically:
 
 > **Note:** `plugin_helper.py`'s `Plugin_Object.__init__` defaults an omitted/`None` `helpVal1-4` to `""` - a real `0` or `False` you pass explicitly is preserved as-is (checked via `is not None`, not truthiness), same as `watchedValue1-4`.
 
+### Dedicated Scan Fields (13–26)
+
+Fourteen optional columns let a plugin fill a named `CurrentScan` column directly, instead of squatting on a generic `helpVal1-4` / `watchedValue1-4` slot and mapping it with `mapped_to_column`. They follow `helpVal4` in this fixed order:
+
+| Order | `ScanFields` attribute | Stored in column | Feeds `CurrentScan` column | Wire values |
+|-------|------------------------|------------------|----------------------------|-------------|
+| 13 | `presence` | `scanPresence` | `scanPresence` | `1`, `0`, `null` |
+| 14 | `createsDevice` | `scanCreatesDevice` | `scanCreatesDevice` | `1`, `0`, `null` |
+| 15 | `notificationMode` | `scanNotificationMode` | `scanNotificationMode` | text, `null` |
+| 16 | `site` | `scanSite` | `scanSite` | text, `null` |
+| 17 | `parentMAC` | `scanParentMAC` | `scanParentMAC` | text, `null` |
+| 18 | `parentPort` | `scanParentPort` | `scanParentPort` | text, `null` |
+| 19 | `vendor` | `scanVendor` | `scanVendor` | text, `null` |
+| 20 | `name` | `scanName` | `scanName` | text, `null` |
+| 21 | `type` | `scanType` | `scanType` | text, `null` |
+| 22 | `ssid` | `scanSSID` | `scanSSID` | text, `null` |
+| 23 | `vlan` | `scanVlan` | `scanVlan` | text, `null` |
+| 24 | `lastConnection` | `scanLastConnection` | `scanLastConnection` | text, `null` |
+| 25 | `lastQuery` | `scanLastQuery` | `scanLastQuery` | text, `null` |
+| 26 | `syncHubNode` | `scanSyncHubNode` | `scanSyncHubNode` | text, `null` |
+
+With `plugin_helper.py` you never build the line by hand - pass a `ScanFields` and leave out what you don't have:
+
+```python
+from plugin_helper import Plugin_Objects, ScanFields
+
+plugin_objects.add_object(
+    primaryId='aa:bb:cc:dd:ee:ff',
+    secondaryId='192.168.1.20',
+    watched1='online',
+    watched2='null',
+    watched3='null',
+    watched4='null',
+    extra='',
+    foreignKey='aa:bb:cc:dd:ee:ff',
+    scan_fields=ScanFields(name='Living room TV', vendor='Samsung', presence=True),
+)
+```
+
+`presence=True` is written as `1` and `False` as `0`; every attribute left out is written as `null`. Passing `scan_fields` at all makes the line 27 columns (any unused helper is written as empty).
+
+See [Recommended pattern](#recommended-pattern) for when to use these instead of a helper slot.
+
 ## Usage Guide
 
 ### Empty/Null Values
 
 - Represent empty values as the literal string `null` (not Python `None`, SQL `NULL`, or empty string)
 - Example: `device_id|null|2023-01-02 15:56:30|status|null|null|null|null|null`
+- `null` is a reserved sentinel meaning *not supplied*. A dedicated scan field can't carry the literal text `null` as a real value; an empty string (`""`) *is* a real value there, unlike for the legacy slots where `""` and `null` both mean unset.
 
 ### Watched Values
 
@@ -159,7 +203,62 @@ As the documentation might become outdated, it's good practice to check the late
 
 ### Import Behavior Columns
 
-Three optional `CurrentScan` columns — `scanCreatesDevice`, `scanNotificationMode`, `scanPresence` — control whether a row can create a device, whether it counts as a live presence signal, and whether its notifications are suppressed. Only relevant if your plugin maps to `mapped_to_table: "CurrentScan"`; all three default to today's behavior if never mapped. See **[Plugin Import Behavior](PLUGINS_IMPORT_BEHAVIOR.md)** for the full contract — value tables, precedence rules, decision flowcharts, and worked scenarios.
+Three optional `CurrentScan` columns — `scanCreatesDevice`, `scanNotificationMode`, `scanPresence` — control whether a row can create a device, whether it counts as a live presence signal, and whether its notifications are suppressed. Only relevant if your plugin maps to `mapped_to_table: "CurrentScan"`; all three default to today's behavior if never mapped. The recommended way to set them is the dedicated `createsDevice`, `notificationMode` and `presence` scan fields. See **[Plugin Import Behavior](PLUGINS_IMPORT_BEHAVIOR.md)** for the full contract — value tables, precedence rules, decision flowcharts, and worked scenarios.
+
+### Dedicated scan fields in `config.json`
+
+A dedicated scan field is declared in `database_column_definitions` by the name of the column it is stored in (`scanName`, `scanPresence`, ...), exactly like `objectPrimaryId` or `watchedValue1`. That one entry does both jobs:
+
+- With `mapped_to_table: "CurrentScan"` it feeds the `CurrentScan` column of the same name - no `mapped_to_column` needed.
+- With `"show": true` it shows the value in the Plugin View for the Objects, Events and History tables.
+
+```json
+{
+  "column": "scanName",
+  "css_classes": "col-sm-2",
+  "show": true,
+  "type": "label",
+  "default_value": "",
+  "options": [],
+  "localized": ["name"],
+  "name": [{"language_code": "en_us", "string": "Name"}]
+}
+```
+
+If the same `CurrentScan` column is also fed by a legacy slot (e.g. `watchedValue1` with `"mapped_to_column": "scanName"`), the dedicated value wins for any row that supplies it (not `null`); otherwise the legacy value is used. When both are supplied and differ, a warning is logged once per plugin and column - remove the legacy `mapped_to_column` entry to resolve it.
+
+**Decision: which value does this column's `CurrentScan` INSERT actually use?**
+
+```mermaid
+flowchart TD
+    A[CurrentScan target column] --> B{Dedicated ScanFields<br/>field declared for it?}
+    B -- no --> L[Legacy value used unchanged<br/>never defaulted]
+    B -- yes --> C{Legacy helpVal/watchedValue<br/>slot ALSO declared for it?}
+    C -- no, dedicated only --> D{Row supplied the<br/>dedicated value?<br/>value != 'null'}
+    D -- yes --> E[Dedicated value used]
+    D -- no --> F{scanPresence / scanCreatesDevice /<br/>scanNotificationMode?}
+    F -- yes --> G[CurrentScan schema default used]
+    F -- no --> H[Literal 'null' reaches the INSERT as-is]
+    C -- yes, both declared --> I{Row supplied the<br/>dedicated value?}
+    I -- no --> L
+    I -- yes --> J{Legacy value also supplied<br/>and differs?}
+    J -- yes --> K[Dedicated value wins<br/>+ warning logged once<br/>per plugin and column]
+    J -- no --> E
+```
+
+The "no legacy slot at all" and "legacy slot also declared" paths deliberately diverge once the dedicated value is unset (`D -- no` vs `I -- no`): a dedicated-only column gets the `CurrentScan` schema default so one unset row doesn't silently drop (see [Plugin Import Behavior](PLUGINS_IMPORT_BEHAVIOR.md)), but a column that also has a legacy mapping falls through to that legacy value completely unchanged, with no defaulting at all - adding a dedicated field alongside an existing legacy mapping must never silently change what that still-legacy-only producer's own rows already did.
+
+### Recommended pattern
+
+| Goal | Plugin config | Where to put the value |
+|------|---------------|------------------------|
+| Collect data and show it in the Plugin View only (e.g. a port scan, a health check) | No `mapped_to_table`; `show: true` on the columns to display | `objectPrimaryId`, `objectSecondaryId`, `watchedValue1-4`, `extra` |
+| Same, and notify when a value changes | As above, plus the `WATCH` setting | `watchedValue1-4` |
+| Feed discovered devices into the scan pipeline (`CurrentScan`) | `mapped_to_table: "CurrentScan"`; `objectPrimaryId` mapped to `scanMac` | Dedicated scan fields (`name`, `vendor`, `type`, `presence`, ...) with their `scan*` column declared |
+| Feed `CurrentScan` and also show/notify on a value | As above | The dedicated field, plus a watched slot holding the same value if it should drive change detection |
+
+- A dedicated scan field with `"show": true` is displayed even without `mapped_to_table`, so it can also carry extra per-object data for the UI only.
+- `helpVal1-4` with `mapped_to_column` still works and stays supported, but is the legacy way to do the mapping.
 
 ## Examples
 
@@ -177,6 +276,14 @@ gateway.local|null|2023-01-02 15:56:30|active|v2.1.5|null|null|Firmware version|
 service-api|192.168.1.100:8080|2023-01-02 15:56:30|200|45ms|true|null|Responding normally|aa:bb:cc:dd:ee:ff|extra1|extra2|extra3|extra4
 host-web-1|10.0.0.20|2023-01-02 15:56:30|active|256GB|online|ok|Production server|null|cpu:80|mem:92|disk:45|alerts:0
 ```
+
+### Valid Data (27 columns, with helpers and dedicated scan fields)
+
+```csv
+samsung-tv|192.168.1.20|2023-01-02 15:56:30|online|null|null|null|null|aa:bb:cc:dd:ee:ff|null|null|null|null|1|null|null|null|null|null|Samsung|Living room TV|null|null|null|null|null|null
+```
+
+The 14 values after the helpers are `presence`, `createsDevice`, `notificationMode`, `site`, `parentMAC`, `parentPort`, `vendor`, `name`, `type`, `ssid`, `vlan`, `lastConnection`, `lastQuery`, `syncHubNode`.
 
 ### Invalid Data (Common Errors)
 
@@ -250,7 +357,7 @@ date '+%Y-%m-%d %H:%M:%S'
 
 Before writing your plugin's `script.py`, ensure:
 
-- [ ] **9 or 13 columns** in each output line (8 or 12 pipe separators)
+- [ ] **9, 13 or 27 columns** in each output line (8, 12 or 26 pipe separators)
 - [ ] **Mandatory columns filled:**
   - Column 0: `objectPrimaryId` (not null)
   - Column 2: `DateTime` in `YYYY-MM-DD HH:MM:SS` format
@@ -258,6 +365,7 @@ Before writing your plugin's `script.py`, ensure:
 - [ ] **Null values as literal string** `null` (not empty string or special chars)
 - [ ] **No extra pipes or misaligned columns**
 - [ ] **If using optional helpers** (columns 9–12), all 4 must be present
+- [ ] **If using dedicated scan fields** (columns 13–26), all 14 must be present (use `null` for the ones you don't have)
 - [ ] **File written to** `/tmp/log/plugins/last_result.<PREFIX>.log`
 - [ ] **One record per line** (newline-delimited)
 - [ ] **No header row** (data only)
@@ -274,10 +382,10 @@ cat /tmp/log/plugins/last_result.YOURPREFIX.log
 wc -l /tmp/log/plugins/last_result.YOURPREFIX.log
 ```
 
-**Validate column count (should be 8 or 12 pipes per line):**
+**Validate column count (should be 8, 12 or 26 pipes per line):**
 ```bash
 cat /tmp/log/plugins/last_result.YOURPREFIX.log | awk -F'|' '{print NF}' | sort | uniq
-# Output: 9 (for minimal) or 13 (for with helpers)
+# Output: 9 (minimal), 13 (with helpers) or 27 (with helpers and scan fields)
 ```
 
 **Check core processing in logs:**

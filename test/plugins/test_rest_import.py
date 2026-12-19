@@ -10,8 +10,6 @@ import sys
 import os
 from unittest.mock import patch, MagicMock
 
-import pytest
-
 # ---------------------------------------------------------------------------
 # Path setup
 # ---------------------------------------------------------------------------
@@ -264,3 +262,176 @@ class TestBuildAuth:
         headers = {}
         rest_import.build_auth('bearer', '', '', '', headers)
         assert 'Authorization' not in headers
+
+
+# ---------------------------------------------------------------------------
+# fetch_import_rows - per-import "Counts as present" / "Creates new devices"
+# ---------------------------------------------------------------------------
+# rest_import already commits all four watchedValue and all four helpVal
+# slots (name/vendor/ssid/type, parentMAC/parentPort/site/vlan) - the
+# motivating real-world case for dedicated ScanFields fields, since there is
+# no generic slot left to add a fifth mapped value to.
+
+class TestFetchImportRows:
+    def _rows(self, monkeypatch, cfg_overrides):
+        cfg = {
+            'RSTIMPRT_name': 'test',
+            'RSTIMPRT_url': 'https://example.test/api',
+            'RSTIMPRT_method': 'GET',
+            'RSTIMPRT_device_path': '',
+            'RSTIMPRT_scanMac': 'mac',
+            'RSTIMPRT_scanLastIP': 'ip',
+        }
+        cfg.update(cfg_overrides)
+
+        fake_response = MagicMock()
+        fake_response.json.return_value = [{'mac': 'aa:bb:cc:dd:ee:ff', 'ip': '10.0.0.5'}]
+        monkeypatch.setattr(rest_import, 'make_request', lambda *a, **kw: fake_response)
+
+        rows = rest_import.fetch_import_rows(cfg)
+        assert len(rows) == 1
+        return rows[0]
+
+    def test_defaults_to_present_and_creates_device_when_unset(self, monkeypatch):
+        """Backward compatibility: an import saved before these settings existed
+        (no RSTIMPRT_counts_as_present/RSTIMPRT_creates_device keys at all) must
+        behave exactly as today - both default to True."""
+        row = self._rows(monkeypatch, {})
+        assert row['presence'] is True
+        assert row['creates_device'] is True
+
+    def test_counts_as_present_disabled(self, monkeypatch):
+        row = self._rows(monkeypatch, {'RSTIMPRT_counts_as_present': False})
+        assert row['presence'] is False
+        assert row['creates_device'] is True
+
+    def test_creates_device_disabled(self, monkeypatch):
+        row = self._rows(monkeypatch, {'RSTIMPRT_creates_device': False})
+        assert row['presence'] is True
+        assert row['creates_device'] is False
+
+    def test_both_disabled_for_pure_enrichment_import(self, monkeypatch):
+        """The exact scenario reported: an identity/inventory source (e.g. DHCP
+        lease records) that should update known devices without asserting
+        presence or ever originating a new one."""
+        row = self._rows(
+            monkeypatch,
+            {'RSTIMPRT_counts_as_present': False, 'RSTIMPRT_creates_device': False},
+        )
+        assert row['presence'] is False
+        assert row['creates_device'] is False
+
+    def test_multiple_records_share_import_level_flags(self, monkeypatch):
+        """Every record from one import carries that import's own flags -
+        not rebuilt or varied per record."""
+        fake_response = MagicMock()
+        fake_response.json.return_value = [
+            {'mac': 'aa:bb:cc:dd:ee:01', 'ip': '10.0.0.1'},
+            {'mac': 'aa:bb:cc:dd:ee:02', 'ip': '10.0.0.2'},
+        ]
+        monkeypatch.setattr(rest_import, 'make_request', lambda *a, **kw: fake_response)
+        cfg = {
+            'RSTIMPRT_name': 'test',
+            'RSTIMPRT_url': 'https://example.test/api',
+            'RSTIMPRT_method': 'GET',
+            'RSTIMPRT_device_path': '',
+            'RSTIMPRT_scanMac': 'mac',
+            'RSTIMPRT_scanLastIP': 'ip',
+            'RSTIMPRT_counts_as_present': False,
+        }
+
+        rows = rest_import.fetch_import_rows(cfg)
+
+        assert len(rows) == 2
+        assert all(row['presence'] is False for row in rows)
+        assert all(row['creates_device'] is True for row in rows)
+
+
+# ---------------------------------------------------------------------------
+# reconcile_scan_fields - merging presence/createsDevice across every
+# configured import's rows for the same (mac, ip), before any row reaches
+# plugin_objects.
+# ---------------------------------------------------------------------------
+
+class TestReconcileScanFields:
+    def test_single_row_keeps_its_own_flags(self):
+        rows = [{'mac': 'aa', 'ip': '1.1.1.1', 'presence': False, 'creates_device': True}]
+        result = rest_import.reconcile_scan_fields(rows)
+        assert result[('aa', '1.1.1.1')].presence is False
+        assert result[('aa', '1.1.1.1')].createsDevice is True
+
+    def test_two_rows_same_key_merge_via_most_permissive_wins(self):
+        """The actual reported risk: one import says enrichment-only (both
+        False), another says real discovery (both True) for the exact same
+        device - the merged value must be the permissive one, matching the
+        same precedence CurrentScan already applies across different
+        plugins, applied here before this plugin's own rows can collide."""
+        rows = [
+            {'mac': 'aa', 'ip': '1.1.1.1', 'presence': False, 'creates_device': False},
+            {'mac': 'aa', 'ip': '1.1.1.1', 'presence': True, 'creates_device': True},
+        ]
+        result = rest_import.reconcile_scan_fields(rows)
+        assert result[('aa', '1.1.1.1')].presence is True
+        assert result[('aa', '1.1.1.1')].createsDevice is True
+
+    def test_two_rows_same_key_both_false_stays_false(self):
+        rows = [
+            {'mac': 'aa', 'ip': '1.1.1.1', 'presence': False, 'creates_device': False},
+            {'mac': 'aa', 'ip': '1.1.1.1', 'presence': False, 'creates_device': False},
+        ]
+        result = rest_import.reconcile_scan_fields(rows)
+        assert result[('aa', '1.1.1.1')].presence is False
+        assert result[('aa', '1.1.1.1')].createsDevice is False
+
+    def test_different_keys_stay_independent(self):
+        rows = [
+            {'mac': 'aa', 'ip': '1.1.1.1', 'presence': False, 'creates_device': False},
+            {'mac': 'bb', 'ip': '2.2.2.2', 'presence': True, 'creates_device': True},
+        ]
+        result = rest_import.reconcile_scan_fields(rows)
+        assert result[('aa', '1.1.1.1')].presence is False
+        assert result[('bb', '2.2.2.2')].presence is True
+
+    def test_empty_rows_returns_empty_dict(self):
+        assert rest_import.reconcile_scan_fields([]) == {}
+
+
+# ---------------------------------------------------------------------------
+# main() - end-to-end: reconciliation actually happens across imports
+# before plugin_objects.add_object() is ever called.
+# ---------------------------------------------------------------------------
+
+class TestMainCrossImportReconciliation:
+    def test_two_imports_same_device_conflicting_flags_both_rows_get_most_permissive(self, monkeypatch):
+        fake_plugin_objects = MagicMock()
+        monkeypatch.setattr(rest_import, 'Plugin_Objects', lambda *a, **kw: fake_plugin_objects)
+        monkeypatch.setattr(
+            rest_import, 'get_setting_value',
+            lambda k: ['raw_a', 'raw_b'] if k == 'RSTIMPRT_imports' else None,
+        )
+
+        decoded = {'raw_a': {'RSTIMPRT_name': 'enrichment'}, 'raw_b': {'RSTIMPRT_name': 'discovery'}}
+        monkeypatch.setattr(rest_import, 'decode_settings_base64', lambda raw: decoded[raw])
+
+        base_row = {
+            'mac': 'aa:bb:cc:dd:ee:ff', 'ip': '10.0.0.5', 'name': '', 'vendor': '', 'ssid': '',
+            'dev_type': '', 'parent_mac': '', 'parent_port': '', 'site': '', 'vlan': '',
+        }
+        row_enrichment = dict(base_row, presence=False, creates_device=False)
+        row_discovery = dict(base_row, presence=True, creates_device=True)
+
+        def fake_fetch(cfg):
+            return [row_enrichment] if cfg['RSTIMPRT_name'] == 'enrichment' else [row_discovery]
+
+        monkeypatch.setattr(rest_import, 'fetch_import_rows', fake_fetch)
+
+        rest_import.main()
+
+        assert fake_plugin_objects.add_object.call_count == 2
+        for call in fake_plugin_objects.add_object.call_args_list:
+            scan_fields = call.kwargs['scan_fields']
+            assert scan_fields.presence is True, (
+                "the enrichment-only import's row must still carry the "
+                "discovery import's permissive presence claim"
+            )
+            assert scan_fields.createsDevice is True

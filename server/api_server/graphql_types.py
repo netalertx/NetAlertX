@@ -208,6 +208,20 @@ class PluginEntry(ObjectType):
     helpVal3          = String(description="Helper value 3")
     helpVal4          = String(description="Helper value 4")
     objectGuid        = String(description="Object GUID")
+    scanPresence         = String(description="ScanFields presence (0/1, null = not supplied)")
+    scanCreatesDevice    = String(description="ScanFields createsDevice (0/1, null = not supplied)")
+    scanNotificationMode = String(description="ScanFields notification mode")
+    scanSite             = String(description="ScanFields site")
+    scanParentMAC        = String(description="ScanFields parent MAC")
+    scanParentPort       = String(description="ScanFields parent port")
+    scanVendor           = String(description="ScanFields vendor")
+    scanName             = String(description="ScanFields name")
+    scanType             = String(description="ScanFields type")
+    scanSSID             = String(description="ScanFields SSID")
+    scanVlan             = String(description="ScanFields VLAN")
+    scanLastConnection   = String(description="ScanFields last connection")
+    scanLastQuery        = String(description="ScanFields last query")
+    scanSyncHubNode      = String(description="ScanFields sync hub node")
 
 
 class PluginsObjectsResult(ObjectType):

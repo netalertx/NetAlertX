@@ -248,7 +248,8 @@ class DB:
             migrate_timestamps_to_utc(self.sql)
 
             # Plugins tables setup
-            ensure_plugins_tables(self.sql)
+            if not ensure_plugins_tables(self.sql):
+                raise RuntimeError("ensure_plugins_tables failed")
 
             # CurrentScan table setup
             ensure_CurrentScan(self.sql)

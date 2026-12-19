@@ -203,6 +203,23 @@ http {
             proxy_set_header X-Forwarded-Proto $scheme;
         }
 
+        # A client (or a misconfigured upstream proxy that didn't strip the
+        # path prefix it added - see X-Forwarded-Prefix above) can reach
+        # this nginx with /app/ still attached to the path, e.g.
+        # /app/mcp/sse?token=... X-Forwarded-Prefix "/app" is purely
+        # informational for the backend; nginx itself has no /app/
+        # location of its own, so a request shaped this way falls through
+        # to the default static-file handler and 404s - but still gets
+        # logged with the full query string first, by the same mechanism
+        # the /mcp/ and /server/mcp/ blocks above exist to avoid. Confirmed
+        # via a live repro: GET /app/mcp/sse?token=<real token> against
+        # this exact path shape recorded the token in nginx-error.log even
+        # though the request never reached Flask.
+        location ^~ /app/mcp/ {
+            access_log off;
+            error_log /dev/null crit;
+        }
+
         location ~* \.php$ {
             # Set Cache-Control header to prevent caching on the first load
             add_header Cache-Control "no-store";

@@ -45,6 +45,7 @@ from db_test_helpers import (  # noqa: E402
     make_plugin_db,
     make_plugin_dict,
     make_plugin_event_row,
+    no_report_on as _no_report_on,
     seed_plugin_object,
     plugin_objects_rows,
 )
@@ -61,13 +62,6 @@ def plugin_db():
     db, conn = make_plugin_db()
     yield db, conn
     conn.close()
-
-
-def _no_report_on(key, default=""):
-    """Monkeypatch target: return empty REPORT_ON so no events are generated."""
-    if key.endswith("_REPORT_ON"):
-        return []
-    return default
 
 
 class TestCollisionResolvesToWinnerNeverRejectsBatch:

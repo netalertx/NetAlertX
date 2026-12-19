@@ -1070,6 +1070,76 @@
                         "string": "When enabled, a deterministic fake MAC is generated from the IP address if the MAC field is missing or invalid. Requires a valid IP mapping."
                       }
                     ]
+                  },
+                  {
+                    "function": "RSTIMPRT_counts_as_present",
+                    "type": {
+                      "dataType": "boolean",
+                      "elements": [
+                        {
+                          "elementType": "input",
+                          "elementOptions": [
+                            {
+                              "type": "checkbox"
+                            }
+                          ],
+                          "transformers": []
+                        }
+                      ]
+                    },
+                    "default_value": 1,
+                    "options": [],
+                    "localized": [
+                      "name",
+                      "description"
+                    ],
+                    "name": [
+                      {
+                        "language_code": "en_us",
+                        "string": "Counts as present"
+                      }
+                    ],
+                    "description": [
+                      {
+                        "language_code": "en_us",
+                        "string": "Disable for identity/inventory sources (e.g. DHCP lease records) that can list a device long after it actually left - only a real scan (e.g. ARPSCAN) will then decide whether the device is online. Name, vendor and other fields from this import still update normally."
+                      }
+                    ]
+                  },
+                  {
+                    "function": "RSTIMPRT_creates_device",
+                    "type": {
+                      "dataType": "boolean",
+                      "elements": [
+                        {
+                          "elementType": "input",
+                          "elementOptions": [
+                            {
+                              "type": "checkbox"
+                            }
+                          ],
+                          "transformers": []
+                        }
+                      ]
+                    },
+                    "default_value": 1,
+                    "options": [],
+                    "localized": [
+                      "name",
+                      "description"
+                    ],
+                    "name": [
+                      {
+                        "language_code": "en_us",
+                        "string": "Creates new devices"
+                      }
+                    ],
+                    "description": [
+                      {
+                        "language_code": "en_us",
+                        "string": "Disable to use this import for enrichment only - it can update fields on a device already known from another source, but never originates a new one."
+                      }
+                    ]
                   }
                 ],
                 "transformers": []
@@ -1432,6 +1502,40 @@
         {
           "language_code": "en_us",
           "string": "VLAN"
+        }
+      ]
+    },
+    {
+      "column": "scanPresence",
+      "css_classes": "col-sm-2",
+      "show": false,
+      "type": "label",
+      "default_value": "",
+      "options": [],
+      "localized": [
+        "name"
+      ],
+      "name": [
+        {
+          "language_code": "en_us",
+          "string": "Present"
+        }
+      ]
+    },
+    {
+      "column": "scanCreatesDevice",
+      "css_classes": "col-sm-2",
+      "show": false,
+      "type": "label",
+      "default_value": "",
+      "options": [],
+      "localized": [
+        "name"
+      ],
+      "name": [
+        {
+          "language_code": "en_us",
+          "string": "Creates Device"
         }
       ]
     },

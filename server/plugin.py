@@ -30,7 +30,33 @@ from models.notification_instance import NotificationInstance
 from messaging.in_app import write_notification
 from models.user_events_queue_instance import UserEventsQueueInstance
 from utils.crypto_utils import generate_deterministic_guid
-from plugin_helper import normalize_mac, sanitize_plugin_text
+from plugin_helper import (
+    normalize_mac,
+    sanitize_plugin_text,
+    SCAN_FIELDS_DB_COLUMNS,
+    SCAN_FIELDS_NAMES,
+    SCAN_FIELDS_TO_CURRENTSCAN_COLUMN,
+)
+
+# SQL fragments for the fourteen scan* columns on Plugins_Objects,
+# Plugins_Events and Plugins_History. Built from SCAN_FIELDS_DB_COLUMNS so all four
+# INSERT/UPDATE statements below list the same columns in the same order.
+_SCAN_FIELDS_COLUMNS_SQL = ", ".join(f'"{column}"' for column in SCAN_FIELDS_DB_COLUMNS)
+_SCAN_FIELDS_PLACEHOLDERS_SQL = ", ".join(["?"] * len(SCAN_FIELDS_DB_COLUMNS))
+_SCAN_FIELDS_SET_SQL = ", ".join(f'"{column}" = ?' for column in SCAN_FIELDS_DB_COLUMNS)
+
+# Column list for loading existing Plugins_Objects rows: the 19 base columns,
+# then the scan* columns, so a loaded row has the same layout as an event row
+# and does not depend on the table's physical column order.
+_PLUGIN_OBJECT_BASE_COLUMNS = (
+    "index", "plugin", "objectPrimaryId", "objectSecondaryId", "dateTimeCreated",
+    "dateTimeChanged", "watchedValue1", "watchedValue2", "watchedValue3",
+    "watchedValue4", "status", "extra", "userData", "foreignKey",
+    "syncHubNodeName", "helpVal1", "helpVal2", "helpVal3", "helpVal4",
+)
+_PLUGIN_OBJECT_LOAD_COLUMNS_SQL = ", ".join(
+    f'"{column}"' for column in _PLUGIN_OBJECT_BASE_COLUMNS + SCAN_FIELDS_DB_COLUMNS
+)
 
 
 # -------------------------------------------------------------------------------
@@ -497,6 +523,50 @@ def resolve_duplicate_identities(pluginEvents: list, pluginPref: str) -> list:
     return result
 
 
+def _query_row_to_event_params(plugin, row):
+    """Build the event tuple for one app-db-query / sqlite-db-query result row.
+
+    A row has 9, 13 or 27 columns (the same three shapes a script plugin may
+    print: the 9 mandatory ones, plus helpVal1-4, plus the fourteen ScanFields
+    values). The tuple has the 19 base values followed by the fourteen scan
+    values, ready for plugin_object_class; values a row does not carry are the
+    "null" (not supplied) sentinel. Returns None for a row of any other length
+    or without a primary id.
+    """
+    if len(row) not in [9, 13, 27] or row[0] in ["", "null"]:
+        return None
+
+    base_params = [
+        0,  # "index" placeholder
+        plugin["unique_prefix"],  # "plugin"
+        row[0],  # "objectPrimaryId"
+        handle_empty(row[1]),  # "objectSecondaryId"
+        "null",  # "dateTimeCreated" placeholder
+        row[2],  # "dateTimeChanged"
+        row[3],  # "watchedValue1"
+        row[4],  # "watchedValue2"
+        handle_empty(row[5]),  # "watchedValue3"
+        handle_empty(row[6]),  # "watchedValue4"
+        "not-processed",  # "status" placeholder
+        row[7],  # "extra"
+        "null",  # "userData" placeholder
+        row[8],  # "foreignKey"
+        "null",  # "syncHubNodeName" - only supported with scripts
+    ]
+
+    if len(row) >= 13:
+        base_params.extend(row[9:13])  # "helpVal1-4"
+    else:
+        base_params.extend(["null"] * 4)
+
+    if len(row) == 27:
+        base_params.extend(row[13:27])  # ScanFields values
+    else:
+        base_params.extend(["null"] * len(SCAN_FIELDS_NAMES))
+
+    return tuple(base_params)
+
+
 def execute_plugin(db, all_plugins, plugin):
     """Run the plugin's CMD setting (script or SQL), then load its result files -
     including ones received from sync nodes - into the plugin tables."""
@@ -640,9 +710,11 @@ def execute_plugin(db, all_plugins, plugin):
 
                 for line in newLines:
                     columns = line.split("|")
-                    # There have to be 9 or 13 columns
-                    if len(columns) not in [9, 13]:
-                        mylog("none", f"[Plugins] Wrong number of input values, must be 9 or 13, got {len(columns)} from: {line}")
+                    # A line has 9, 13 or 27 columns (27 = the 13 plus the fourteen
+                    # ScanFields values, in SCAN_FIELDS_NAMES order). Any other
+                    # length is a corrupted line: log it and skip it.
+                    if len(columns) not in [9, 13, 27]:
+                        mylog("none", f"[Plugins] Wrong number of input values, must be 9, 13 or 27, got {len(columns)} from: {line}")
                         continue  # Skip lines with incorrect number of columns
 
                     # Common part of the SQL parameters
@@ -666,8 +738,8 @@ def execute_plugin(db, all_plugins, plugin):
                         tmp_SyncHubNodeName,  # Sync Hub Node name
                     ]
 
-                    # Extend the common part with the additional values if there are 13 columns
-                    if len(columns) == 13:
+                    # Extend the common part with the helpVal values if there are 13 or 27 columns
+                    if len(columns) in (13, 27):
                         base_params.extend(
                             [
                                 columns[9],  # "HelpVal1" value from columns list
@@ -686,6 +758,13 @@ def execute_plugin(db, all_plugins, plugin):
                                 "null",  # "HelpVal4"
                             ]
                         )
+
+                    # Add the fourteen ScanFields values. A 9/13-column line carries
+                    # none, so they are "null" (meaning "not supplied", not "empty").
+                    if len(columns) == 27:
+                        base_params.extend(columns[13:27])
+                    else:
+                        base_params.extend(["null"] * len(SCAN_FIELDS_NAMES))
 
                     # Create a tuple containing values to be inserted into the database.
                     # Each value corresponds to a column in the table in the order of the columns.
@@ -715,62 +794,13 @@ def execute_plugin(db, all_plugins, plugin):
         arr = db.get_sql_array(q)
 
         for row in arr:
-            # There has to be always 9 or 13 columns
-            if len(row) in [9, 13] and row[0] not in ["", "null"]:
-                # Create a base tuple containing values to be inserted into the database.
-                # Each value corresponds to a column in the table in the order of the columns.
-                # Must match the Plugins_Objects and Plugins_Events database tables and can be used as input for the plugin_object_class.
-                base_params = [
-                    0,  # "index" placeholder
-                    plugin["unique_prefix"],  # "plugin" plugin dictionary
-                    row[0],  # "objectPrimaryId" row
-                    handle_empty(
-                        row[1]
-                    ),  # "objectSecondaryId" column after handling empty values
-                    "null",  # Placeholder "dateTimeCreated" column
-                    row[2],  # "dateTimeChanged" row
-                    row[3],  # "watchedValue1" row
-                    row[4],  # "watchedValue2" row
-                    handle_empty(
-                        row[5]
-                    ),  # "watchedValue3" column after handling empty values
-                    handle_empty(
-                        row[6]
-                    ),  # "watchedValue4" column after handling empty values
-                    "not-processed",  # "status" column (placeholder)
-                    row[7],  # "extra" row
-                    "null",  # Placeholder "userData" column
-                    row[8],  # "foreignKey" row
-                    "null",  # Sync Hub Node name - Only supported with scripts
-                ]
-
-                # Extend the base tuple with additional values if there are 13 columns
-                if len(row) == 13:
-                    base_params.extend(
-                        [
-                            row[9],  # "HelpVal1" row
-                            row[10],  # "HelpVal2" row
-                            row[11],  # "HelpVal3" row
-                            row[12],  # "HelpVal4" row
-                        ]
-                    )
-                else:
-                    # add padding
-                    base_params.extend(
-                        [
-                            "null",  # "HelpVal1"
-                            "null",  # "HelpVal2"
-                            "null",  # "HelpVal3"
-                            "null",  # "HelpVal4"
-                        ]
-                    )
-
-                # Append the final parameters to sqlParams
-                sqlParams.append(tuple(base_params))
-            else:
+            event_params = _query_row_to_event_params(plugin, row)
+            if event_params is None:
                 mylog("none", "[Plugins] Skipped invalid sql result")
+            else:
+                sqlParams.append(event_params)
 
-    # app-db-query
+    # sqlite-db-query
     if plugin["data_source"] == "sqlite-db-query":
         # replace single quotes wildcards
         # set_CMD should contain a SQL query
@@ -808,54 +838,11 @@ def execute_plugin(db, all_plugins, plugin):
             return
 
         for row in arr:
-            # There has to be always 9 or 13 columns
-            if len(row) in [9, 13] and row[0] not in ["", "null"]:
-                # Create a base tuple containing values to be inserted into the database.
-                # Each value corresponds to a column in the table in the order of the columns.
-                # Must match the Plugins_Objects and Plugins_Events database tables and can be used as input for the plugin_object_class.
-                base_params = [
-                    0,  # "index" placeholder
-                    plugin["unique_prefix"],  # "plugin"
-                    row[0],  # "objectPrimaryId"
-                    handle_empty(row[1]),  # "objectSecondaryId"
-                    "null",  # "dateTimeCreated" column (null placeholder)
-                    row[2],  # "dateTimeChanged"
-                    row[3],  # "watchedValue1"
-                    row[4],  # "watchedValue2"
-                    handle_empty(row[5]),  # "watchedValue3"
-                    handle_empty(row[6]),  # "watchedValue4"
-                    "not-processed",  # "status" column (placeholder)
-                    row[7],  # "extra"
-                    "null",  # "userData" column (null placeholder)
-                    row[8],  # "foreignKey"
-                    "null",  # syncHubNodeName - Only supported with scripts
-                ]
-
-                # Extend the base tuple with additional values if there are 13 columns
-                if len(row) == 13:
-                    base_params.extend(
-                        [
-                            row[9],  # "helpVal1"
-                            row[10],  # "helpVal2"
-                            row[11],  # "helpVal3"
-                            row[12],  # "helpVal4"
-                        ]
-                    )
-                else:
-                    # add padding
-                    base_params.extend(
-                        [
-                            "null",  # "helpVal1"
-                            "null",  # "helpVal2"
-                            "null",  # "helpVal3"
-                            "null",  # "helpVal4"
-                        ]
-                    )
-
-                # Append the final parameters to sqlParams
-                sqlParams.append(tuple(base_params))
-            else:
+            event_params = _query_row_to_event_params(plugin, row)
+            if event_params is None:
                 mylog("none", "[Plugins] Skipped invalid sql result")
+            else:
+                sqlParams.append(event_params)
 
         # A successful query may legitimately return zero rows. Do not count
         # a nonempty result consisting entirely of invalid plugin rows.
@@ -931,7 +918,7 @@ def process_plugin_events(db, plugin, plugEventsArr, local_collection_ok: bool =
 
             #  Create plugin objects from existing database entries
             plugObjectsArr = db.get_sql_array(
-                "SELECT * FROM Plugins_Objects where plugin = '" + str(pluginPref) + "'"
+                f"SELECT {_PLUGIN_OBJECT_LOAD_COLUMNS_SQL} FROM Plugins_Objects where plugin = '" + str(pluginPref) + "'"
             )
 
             for obj in plugObjectsArr:
@@ -1078,7 +1065,10 @@ def process_plugin_events(db, plugin, plugEventsArr, local_collection_ok: bool =
                 createdTime = (
                     plugObj.changed if plugObj.status == "new" and not plugObj.index else plugObj.created
                 )
-                #  19 values without Index
+                # Column order: the 18 base values, the fourteen ScanFields
+                # values, then objectGuid (no Index).
+                scan_field_values = tuple(getattr(plugObj, name) for name in SCAN_FIELDS_NAMES)
+
                 values = (
                     plugObj.pluginPref,
                     plugObj.primaryId,
@@ -1098,8 +1088,7 @@ def process_plugin_events(db, plugin, plugEventsArr, local_collection_ok: bool =
                     plugObj.helpVal2,
                     plugObj.helpVal3,
                     plugObj.helpVal4,
-                    plugObj.objectGUID,
-                )
+                ) + scan_field_values + (plugObj.objectGUID,)
 
                 # plugObj.index is the real Plugins_Objects autoincrement PK for an
                 # object loaded from the DB at the top of this function, and the
@@ -1154,14 +1143,15 @@ def process_plugin_events(db, plugin, plugEventsArr, local_collection_ok: bool =
             # Bulk insert objects
             if objects_to_insert:
                 sql.executemany(
-                    """
+                    f"""
                     INSERT INTO Plugins_Objects
                     ("plugin", "objectPrimaryId", "objectSecondaryId", "dateTimeCreated",
                     "dateTimeChanged", "watchedValue1", "watchedValue2", "watchedValue3",
                     "watchedValue4", "status", "extra", "userData", "foreignKey", "syncHubNodeName",
                     "helpVal1", "helpVal2", "helpVal3", "helpVal4",
+                    {_SCAN_FIELDS_COLUMNS_SQL},
                     "objectGuid")
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, {_SCAN_FIELDS_PLACEHOLDERS_SQL}, ?)
                     """,
                     objects_to_insert,
                 )
@@ -1169,12 +1159,13 @@ def process_plugin_events(db, plugin, plugEventsArr, local_collection_ok: bool =
             # Bulk update objects
             if objects_to_update:
                 sql.executemany(
-                    """
+                    f"""
                     UPDATE Plugins_Objects
                     SET "plugin" = ?, "objectPrimaryId" = ?, "objectSecondaryId" = ?, "dateTimeCreated" = ?,
                         "dateTimeChanged" = ?, "watchedValue1" = ?, "watchedValue2" = ?, "watchedValue3" = ?,
                         "watchedValue4" = ?, "status" = ?, "extra" = ?, "userData" = ?, "foreignKey" = ?, "syncHubNodeName" = ?,
                         "helpVal1" = ?, "helpVal2" = ?, "helpVal3" = ?, "helpVal4" = ?,
+                        {_SCAN_FIELDS_SET_SQL},
                         "objectGuid" = ?
                     WHERE "index" = ?
                     """,
@@ -1184,14 +1175,15 @@ def process_plugin_events(db, plugin, plugEventsArr, local_collection_ok: bool =
             # Bulk insert events
             if events_to_insert:
                 sql.executemany(
-                    """
+                    f"""
                     INSERT INTO Plugins_Events
                     ("plugin", "objectPrimaryId", "objectSecondaryId", "dateTimeCreated",
                     "dateTimeChanged", "watchedValue1", "watchedValue2", "watchedValue3",
                     "watchedValue4", "status", "extra", "userData", "foreignKey", "syncHubNodeName",
                     "helpVal1", "helpVal2", "helpVal3", "helpVal4",
+                    {_SCAN_FIELDS_COLUMNS_SQL},
                     "objectGuid")
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, {_SCAN_FIELDS_PLACEHOLDERS_SQL}, ?)
                     """,
                     events_to_insert,
                 )
@@ -1199,14 +1191,15 @@ def process_plugin_events(db, plugin, plugEventsArr, local_collection_ok: bool =
             # Bulk insert history entries
             if history_to_insert:
                 sql.executemany(
-                    """
+                    f"""
                     INSERT INTO Plugins_History
                     ("plugin", "objectPrimaryId", "objectSecondaryId", "dateTimeCreated",
                     "dateTimeChanged", "watchedValue1", "watchedValue2", "watchedValue3",
                     "watchedValue4", "status", "extra", "userData", "foreignKey", "syncHubNodeName",
                     "helpVal1", "helpVal2", "helpVal3", "helpVal4",
+                    {_SCAN_FIELDS_COLUMNS_SQL},
                     "objectGuid")
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, {_SCAN_FIELDS_PLACEHOLDERS_SQL}, ?)
                     """,
                     history_to_insert,
                 )
@@ -1242,24 +1235,11 @@ def process_plugin_events(db, plugin, plugEventsArr, local_collection_ok: bool =
         # Log a debug message indicating the mapping of objects to the database table.
         mylog("debug", f"[Plugins] Mapping objects to database table: {dbTable}")
 
-        # Initialize lists to hold mapped column names, columnsStr, and valuesStr for SQL query.
-        mappedCols = []
-        columnsStr = ""
-        valuesStr = ""
+        # {target column: [database_column_definitions entries feeding it]}
+        definitionsByTarget = _group_definitions_by_target(plugin["database_column_definitions"])
 
-        # Loop through the 'database_column_definitions' in the 'plugin' dictionary to collect mapped columns.
-        # Build the columnsStr and valuesStr for the SQL query.
-        for clmn in plugin["database_column_definitions"]:
-            if "mapped_to_column" in clmn:
-                mappedCols.append(clmn)
-
-                columnsStr = f'{columnsStr}, "{clmn["mapped_to_column"]}"'
-                valuesStr = f"{valuesStr}, ?"
-
-        # Remove the first ',' from columnsStr and valuesStr.
-        if len(columnsStr) > 0:
-            columnsStr = columnsStr[1:]
-            valuesStr = valuesStr[1:]
+        columnsStr = ", ".join(f'"{target}"' for target in definitionsByTarget)
+        valuesStr = ", ".join("?" for _ in definitionsByTarget)
 
         # Destination CurrentScan columns that hold a MAC address.
         # scanMac is normally already lowercase by this point - plugin_object_class.__init__
@@ -1270,60 +1250,21 @@ def process_plugin_events(db, plugin, plugEventsArr, local_collection_ok: bool =
         # only ever checks objectPrimaryId), so this is the only place it gets normalized.
         _MAC_COLUMNS = ("scanMac", "scanParentMAC")
 
-        # Map the column names to plugin object event values and create a list of tuples 'sqlParams'.
+        # Targets already warned about during this call, so a conflicting
+        # config logs once per run instead of once per row.
+        conflict_warned_targets = set()
+
+        # Build one tuple of SQL values per plugin event, in the same order as columnsStr.
         for plgEv in pluginEvents:
             tmpList = []
 
-            for col in mappedCols:
-                _tmpList_len_before = len(tmpList)
+            for target, definitions in definitionsByTarget.items():
+                values = _resolve_target_values(pluginPref, target, definitions, plgEv, conflict_warned_targets)
 
-                if col["column"] == "index":
-                    tmpList.append(plgEv.index)
-                elif col["column"] == "plugin":
-                    tmpList.append(plgEv.pluginPref)
-                elif col["column"] == "objectPrimaryId":
-                    tmpList.append(plgEv.primaryId)
-                elif col["column"] == "objectSecondaryId":
-                    tmpList.append(plgEv.secondaryId)
-                elif col["column"] == "dateTimeCreated":
-                    tmpList.append(plgEv.created)
-                elif col["column"] == "dateTimeChanged":
-                    tmpList.append(plgEv.changed)
-                elif col["column"] == "watchedValue1":
-                    tmpList.append(plgEv.watched1)
-                elif col["column"] == "watchedValue2":
-                    tmpList.append(plgEv.watched2)
-                elif col["column"] == "watchedValue3":
-                    tmpList.append(plgEv.watched3)
-                elif col["column"] == "watchedValue4":
-                    tmpList.append(plgEv.watched4)
-                elif col["column"] == "userData":
-                    tmpList.append(plgEv.userData)
-                elif col["column"] == "extra":
-                    tmpList.append(plgEv.extra)
-                elif col["column"] == "status":
-                    tmpList.append(plgEv.status)
-                elif col["column"] == "syncHubNodeName":
-                    tmpList.append(plgEv.syncHubNodeName)
-                elif col["column"] == "helpVal1":
-                    tmpList.append(plgEv.helpVal1)
-                elif col["column"] == "helpVal2":
-                    tmpList.append(plgEv.helpVal2)
-                elif col["column"] == "helpVal3":
-                    tmpList.append(plgEv.helpVal3)
-                elif col["column"] == "helpVal4":
-                    tmpList.append(plgEv.helpVal4)
+                if dbTable == "CurrentScan" and target in _MAC_COLUMNS:
+                    values = [normalize_mac(value) if value and value != "null" else value for value in values]
 
-                # Check if there's a default value specified for this column in the JSON.
-                if (
-                    "mapped_to_column_data" in col and "value" in col["mapped_to_column_data"]
-                ):
-                    tmpList.append(col["mapped_to_column_data"]["value"])
-
-                if dbTable == "CurrentScan" and col.get("mapped_to_column") in _MAC_COLUMNS:
-                    for _i in range(_tmpList_len_before, len(tmpList)):
-                        if tmpList[_i]:
-                            tmpList[_i] = normalize_mac(tmpList[_i])
+                tmpList.extend(values)
 
             # Append the mapped values to the list 'sqlParams' as a tuple.
             sqlParams.append(tuple(tmpList))
@@ -1361,8 +1302,202 @@ def process_plugin_events(db, plugin, plugEventsArr, local_collection_ok: bool =
 
 
 # Maps a database_column_definitions "column" name to the plugin_object_class
-# attribute it feeds, for the sanitize-by-default pass below. Same vocabulary
-# already used by the CurrentScan-mapping loop in process_plugin_events().
+# attribute that holds its value. The fourteen scan* columns (scanName, ...)
+# map to the ScanFields attribute that feeds them (name, ...).
+_COLUMN_ATTR_MAP = {
+    "index": "index",
+    "plugin": "pluginPref",
+    "objectPrimaryId": "primaryId",
+    "objectSecondaryId": "secondaryId",
+    "dateTimeCreated": "created",
+    "dateTimeChanged": "changed",
+    "watchedValue1": "watched1",
+    "watchedValue2": "watched2",
+    "watchedValue3": "watched3",
+    "watchedValue4": "watched4",
+    "userData": "userData",
+    "extra": "extra",
+    "status": "status",
+    "syncHubNodeName": "syncHubNodeName",
+    "helpVal1": "helpVal1",
+    "helpVal2": "helpVal2",
+    "helpVal3": "helpVal3",
+    "helpVal4": "helpVal4",
+    **{column: name for name, column in SCAN_FIELDS_TO_CURRENTSCAN_COLUMN.items()},
+}
+
+
+# CurrentScan defaults of the three import-behavior columns (see PLUGINS_IMPORT_BEHAVIOR.md).
+_IMPORT_BEHAVIOR_DEFAULTS = {
+    "scanPresence": 1,
+    "scanCreatesDevice": 1,
+    "scanNotificationMode": "normal",
+}
+
+
+def _group_definitions_by_target(column_definitions):
+    """Return {target column: [definitions feeding it]} for the entries that map to a table column.
+
+    A definition's target is its explicit "mapped_to_column", or, for one of
+    the fourteen scan* columns (scanName, ...), the CurrentScan column of the
+    same name. Definitions with neither are not mapped and are skipped.
+    """
+    definitions_by_target = {}
+
+    for definition in column_definitions:
+        target = definition.get("mapped_to_column")
+
+        if target is None and definition.get("column") in SCAN_FIELDS_DB_COLUMNS:
+            target = definition["column"]
+
+        if target is None:
+            continue
+
+        definitions_by_target.setdefault(target, []).append(definition)
+
+    return definitions_by_target
+
+
+def _resolve_column_value(definition, plgEv):
+    """Return the value(s) one database_column_definitions entry contributes for one event.
+
+    Normally that is the event attribute named by "column" (if it is a known
+    column), followed by the static "mapped_to_column_data" value (if
+    declared) - both, not either/or. This has always been able to return
+    two values for one column (e.g. a legacy "helpVal1" entry that also
+    carries mapped_to_column_data); no shipped plugin does that today, and
+    changing that long-standing behavior is out of scope here.
+
+    The one exception is a scan* column (e.g. "scanPresence"): before
+    ScanFields, a "column" paired with a static value was always a
+    placeholder like "Dummy" that no attribute lookup recognized, so only
+    the static branch ever fired. Now that scan* column names resolve to a
+    real attribute too, a dedicated-field definition combining one with a
+    static value - a shape this PR's own docs show as valid - would
+    otherwise return two values for the one SQL placeholder reserved for
+    its target column, raising "Incorrect number of bindings" on every row.
+    For a scan* column specifically, the static value is used alone.
+    """
+    is_scan_column = definition["column"] in SCAN_FIELDS_DB_COLUMNS
+    mapped_data = definition.get("mapped_to_column_data")
+    has_static_value = mapped_data is not None and "value" in mapped_data
+
+    if is_scan_column and has_static_value:
+        return [mapped_data["value"]]
+
+    values = []
+    attribute_name = _COLUMN_ATTR_MAP.get(definition["column"])
+    if attribute_name is not None:
+        values.append(getattr(plgEv, attribute_name))
+    if has_static_value:
+        values.append(mapped_data["value"])
+    return values
+
+
+def _resolve_target_values(plugin_pref, target, definitions, plgEv, warned_targets):
+    """Return the value(s) one event contributes to one target column.
+
+    An import-behavior column (scanPresence, scanCreatesDevice,
+    scanNotificationMode) fed *only* by dedicated ScanFields field(s) that the
+    row left genuinely unset ("null") gets its CurrentScan default, since a
+    non-0/1 value would fail the column's CHECK and the "INSERT OR IGNORE"
+    would then drop the whole row silently. A column with a legacy
+    helpVal/watchedValue mapping present - whether or not a dedicated field
+    is *also* declared for it - keeps its original semantics: its value
+    reaches the INSERT unchanged. This must be "no legacy definition at
+    all", not just "at least one dedicated definition" - otherwise simply
+    adding a dedicated database_column_definitions entry alongside an
+    existing legacy mapping (e.g. mid-migration, before a plugin's script
+    is updated to actually populate the dedicated field) would silently
+    change that still-legacy-only producer's own rows from "fails the CHECK,
+    row dropped" to "defaulted to 1/'normal'" - a real behavior change for
+    an existing plugin that never asked for one, from a config edit alone.
+
+    Only the "null" sentinel defaults - not "". On the dedicated side, ""
+    is a real, explicitly-supplied value, never "not supplied" (matching
+    _resolve_dedicated_vs_legacy_value's own dedicated_is_supplied check,
+    which is `!= "null"`, not `not in ("", "null")`). The real ScanFields
+    API can never actually emit "" for presence/createsDevice (
+    _serialize_scan_field only ever writes "1"/"0"/"null" for them), so an
+    explicit "" reaching here is already a malformed/invalid value - it
+    must fail the column's CHECK and drop that one row, the same safe
+    failure mode an invalid legacy value already gets, not be silently
+    rescued into the most-permissive default (presence=1/createsDevice=1).
+    """
+    values = _select_target_values(plugin_pref, target, definitions, plgEv, warned_targets)
+
+    fed_only_by_dedicated_fields = all(d["column"] in SCAN_FIELDS_DB_COLUMNS for d in definitions)
+
+    if target in _IMPORT_BEHAVIOR_DEFAULTS and fed_only_by_dedicated_fields:
+        default = _IMPORT_BEHAVIOR_DEFAULTS[target]
+        values = [default if value == "null" else value for value in values]
+
+    return values
+
+
+def _select_target_values(plugin_pref, target, definitions, plgEv, warned_targets):
+    """Pick the value(s) for one target column from the definitions feeding it.
+
+    A target is normally fed by one definition. If a config feeds it from
+    both a dedicated ScanFields field and a legacy helpVal/watchedValue slot,
+    the two are reconciled into one value. Any other multi-definition setup is
+    a config mistake: the first definition wins so the INSERT keeps exactly
+    one value per column.
+    """
+    if len(definitions) == 1:
+        return _resolve_column_value(definitions[0], plgEv)
+
+    dedicated = [d for d in definitions if d["column"] in SCAN_FIELDS_DB_COLUMNS]
+    legacy = [d for d in definitions if d["column"] not in SCAN_FIELDS_DB_COLUMNS]
+
+    if len(dedicated) == 1 and len(legacy) == 1:
+        return [_resolve_dedicated_vs_legacy_value(plugin_pref, target, dedicated[0], legacy[0], plgEv, warned_targets)]
+
+    return _resolve_column_value(definitions[0], plgEv)
+
+
+def _resolve_dedicated_vs_legacy_value(plugin_pref, target, dedicated_definition, legacy_definition, plgEv, warned_targets):
+    """Pick the value for a target fed by both a dedicated ScanFields field and a legacy slot.
+
+    Decided per row: the dedicated value wins when this row supplied it,
+    otherwise the legacy value is used. "Not supplied" is spelled differently
+    on each side: the dedicated side uses "null" ("" is a real value there),
+    the legacy side uses "" or "null". When both are supplied and differ, the
+    dedicated value wins and a warning is logged once per plugin and target
+    (tracked in warned_targets).
+    """
+    # Routed through _resolve_column_value (not a bare attribute read) so a
+    # static mapped_to_column_data on the dedicated definition itself is
+    # respected here too, consistent with every other call site.
+    dedicated_values = _resolve_column_value(dedicated_definition, plgEv)
+    dedicated_value = dedicated_values[0] if dedicated_values else "null"
+    legacy_values = _resolve_column_value(legacy_definition, plgEv)
+    legacy_value = legacy_values[0] if legacy_values else ""
+
+    dedicated_is_supplied = dedicated_value != "null"
+    legacy_is_supplied = legacy_value not in ("", "null")
+
+    if not dedicated_is_supplied:
+        return legacy_value
+
+    values_conflict = legacy_is_supplied and str(legacy_value) != str(dedicated_value)
+    warn_key = (plugin_pref, target)
+
+    if values_conflict and warn_key not in warned_targets:
+        warned_targets.add(warn_key)
+        mylog(
+            "none",
+            f"[Plugins] {plugin_pref}: a dedicated ScanFields field and a legacy "
+            f"helpVal/watchedValue slot both map to \"{target}\" and disagree "
+            f"(dedicated={dedicated_value!r}, legacy={legacy_value!r}). "
+            "The dedicated value is used - remove the legacy mapped_to_column entry.",
+        )
+
+    return dedicated_value
+
+
+# Maps a database_column_definitions "column" name to the plugin_object_class
+# attribute that gets sanitized by default (see plugin_object_class.__init__).
 _SANITIZE_COLUMN_MAP = {
     "objectPrimaryId": "primaryId",
     "objectSecondaryId": "secondaryId",
@@ -1403,6 +1538,14 @@ class plugin_object_class:
         self.helpVal3 = objDbRow[17]
         self.helpVal4 = objDbRow[18]
 
+        # ScanFields values sit at positions 19-32, in SCAN_FIELDS_NAMES order.
+        # Each is "null" (not supplied), "0"/"1" (presence/createsDevice) or a
+        # string. A row stored before the scan* columns existed holds SQL NULL,
+        # which reads as "null" too.
+        for offset, name in enumerate(SCAN_FIELDS_NAMES):
+            value = objDbRow[19 + offset]
+            setattr(self, name, "null" if value is None else value)
+
         # Sanitize plugin-sourced text fields by default (defense-in-depth
         # against a plugin persisting HTML-dangerous content) - skip a field
         # only if its config.json entry declares "allow_raw_text": true.
@@ -1429,6 +1572,27 @@ class plugin_object_class:
                     f"[Plugins] {plugin['unique_prefix']}.foreignKey sanitized (HTML/control chars stripped): {self.foreignKey!r} -> {sanitized!r}",
                 )
             self.foreignKey = sanitized
+
+        # Always sanitize every ScanFields value, like foreignKey: the
+        # config-driven loop above doesn't cover them and they offer no
+        # "allow_raw_text" opt-out. presence/createsDevice are included here
+        # too (not just SCAN_FIELDS_STRING_NAMES) - the "0"/"1"/"null"
+        # constraint on their wire values only holds for output produced by
+        # Plugin_Object.write()'s own _serialize_scan_field(); a hand-written
+        # result file (or any other row reaching this constructor, e.g. a
+        # malformed/malicious one) isn't bound by that, and these two values
+        # can still be displayed raw in the Plugin View if a plugin's config
+        # sets "show": true on a scanPresence/scanCreatesDevice column with
+        # no CurrentScan mapping to constrain it via CHECK.
+        for name in SCAN_FIELDS_NAMES:
+            raw_value = getattr(self, name)
+            sanitized = sanitize_plugin_text(raw_value)
+            if sanitized != raw_value:
+                mylog(
+                    "none",
+                    f"[Plugins] {plugin['unique_prefix']}.{name} sanitized (HTML/control chars stripped): {raw_value!r} -> {sanitized!r}",
+                )
+            setattr(self, name, sanitized)
 
         self.objectGUID = generate_deterministic_guid(
             self.pluginPref, self.primaryId, self.secondaryId

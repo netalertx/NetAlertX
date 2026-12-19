@@ -23,7 +23,7 @@ NetAlertX comes with a plugin system to feed events from third-party scripts int
 - **[Development Environment Setup](./DEV_ENV_SETUP.md)** - Set up your local development environment
 
 ### 📚 Core Concepts
-- **[Data Contract](PLUGINS_DEV_DATA_CONTRACT.md)** - The exact output format plugins must follow (9-13 columns, pipe-delimited)
+- **[Data Contract](PLUGINS_DEV_DATA_CONTRACT.md)** - The exact output format plugins must follow (9, 13 or 27 columns, pipe-delimited)
 - **[Data Sources](PLUGINS_DEV_DATASOURCES.md)** - How plugins retrieve data (scripts, databases, templates)
 - **[Plugin Settings System](PLUGINS_DEV_SETTINGS.md)** - Let users configure your plugin via the UI
 - **[UI Components](PLUGINS_DEV_UI_COMPONENTS.md)** - Display plugin results with color coding, links, and more
@@ -323,7 +323,7 @@ Every `mapped_to_table: "CurrentScan"` plugin needs this `scanSourcePlugin` mapp
 
 ### Field Sanitization
 
-Plugin output is untrusted: it's parsed from network responses, device-reported names, headers, and similar attacker-influenceable sources. `plugin_object_class.__init__` (`server/plugin.py`) strips HTML tag-delimiter (`<`, `>`) and control characters from every mapped `objectPrimaryId`/`objectSecondaryId`/`watchedValue1-4`/`extra`/`helpVal1-4` field by default, via `plugin_helper.sanitize_plugin_text()`, before the value is persisted. `foreignKey` is sanitized unconditionally the same way, since it has no `database_column_definitions` entry of its own to attach an opt-out to.
+Plugin output is untrusted: it's parsed from network responses, device-reported names, headers, and similar attacker-influenceable sources. `plugin_object_class.__init__` (`server/plugin.py`) strips HTML tag-delimiter (`<`, `>`) and control characters from every mapped `objectPrimaryId`/`objectSecondaryId`/`watchedValue1-4`/`extra`/`helpVal1-4` field by default, via `plugin_helper.sanitize_plugin_text()`, before the value is persisted. `foreignKey` and all fourteen [dedicated scan fields](#import-behavior-columns-scancreatesdevice-scannotificationmode-scanpresence) (`presence`, `createsDevice`, `name`, `vendor`, ... - including the two boolean-shaped ones) are sanitized unconditionally the same way, since none of them has a `database_column_definitions` entry shaped to attach an `allow_raw_text` opt-out to.
 
 This is defense-in-depth, not a substitute for output encoding: every renderer must still escape on display. It's also not a validator: a MAC-shaped `objectPrimaryId` still goes through `normalize_mac()` separately, and a malformed value is stripped of dangerous characters, not rejected or blanked.
 
@@ -343,6 +343,23 @@ Restrict this to types that are never rendered as HTML; see the Conventions Chec
 ### Import Behavior Columns (`scanCreatesDevice`, `scanNotificationMode`, `scanPresence`)
 
 Three optional columns on `CurrentScan` control what happens once a row reaches it — see [Plugin Import Behavior](PLUGINS_IMPORT_BEHAVIOR.md) for the full contract (allowed values, defaults, downstream effects). All three default to today's behavior if never mapped, so existing plugins need no changes.
+
+The recommended way to set them (and any other `CurrentScan` field such as name, vendor or type) is a dedicated scan field - see [Dedicated Scan Fields](PLUGINS_DEV_DATA_CONTRACT.md#dedicated-scan-fields-1326). It needs no `mapped_to_column`, and the same `config.json` entry can show the value in the Plugin View:
+
+```python
+from plugin_helper import ScanFields
+
+plugin_objects.add_object(..., scan_fields=ScanFields(presence=True, createsDevice=False))
+```
+
+```json
+[
+  { "column": "scanPresence" },
+  { "column": "scanCreatesDevice" }
+]
+```
+
+The slot-based mappings below still work and are the legacy way to do the same.
 
 Most plugins map a single static value for the whole import via `mapped_to_column_data` — e.g. an enrichment-only plugin that should never originate a new device:
 

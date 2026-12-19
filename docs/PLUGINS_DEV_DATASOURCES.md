@@ -69,7 +69,7 @@ Execute any Linux command or Python script and capture its output.
 
 Must write to: `/tmp/log/plugins/last_result.<PREFIX>.log`
 
-Format: Pipe-delimited, 9 or 13 columns
+Format: Pipe-delimited, 9, 13 or 27 columns
 
 See [Plugin Data Contract](PLUGINS_DEV_DATA_CONTRACT.md) for exact format
 
@@ -97,7 +97,7 @@ Query the NetAlertX SQLite database and display results.
 
 ### SQL Query Requirements
 
-- Must return exactly **9 or 13 columns** matching the [data contract](PLUGINS_DEV_DATA_CONTRACT.md)
+- Must return exactly **9, 13 or 27 columns** matching the [data contract](PLUGINS_DEV_DATA_CONTRACT.md) (13 adds `helpVal1-4`, 27 also adds the 14 dedicated scan fields). Rows of any other length are skipped.
 - Column names must match (order matters!)
 - Must be **readable SQLite SQL** (not vendor-specific)
 

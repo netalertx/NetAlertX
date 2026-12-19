@@ -282,6 +282,9 @@ query GetPluginObjects($options: PluginQueryOptionsInput) {
       watchedValue1 watchedValue2 watchedValue3 watchedValue4
       status extra userData foreignKey
       syncHubNodeName helpVal1 helpVal2 helpVal3 helpVal4 objectGuid
+      scanPresence scanCreatesDevice scanNotificationMode scanSite
+      scanParentMAC scanParentPort scanVendor scanName scanType
+      scanSSID scanVlan scanLastConnection scanLastQuery scanSyncHubNode
     }
   }
 }

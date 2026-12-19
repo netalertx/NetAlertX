@@ -104,3 +104,19 @@ class TestScanParentMacNormalization:
             assert parent_mac == ""
         finally:
             conn.close()
+
+    def test_null_sentinel_scanparentmac_is_preserved(self):
+        """The reserved "null" ("not supplied") sentinel must reach CurrentScan
+        unchanged - normalize_mac("null") would turn it into 'nu:ll'."""
+        db, conn = _plugin_db()
+        try:
+            plugin = _plugin_with_parentmac_mapping(PREFIX)
+            row = make_plugin_event_row(
+                PREFIX, "aa:bb:cc:dd:ee:01", help_val1="null"
+            )
+            process_plugin_events(db, plugin, [row])
+
+            _, parent_mac = _current_scan_row(conn)
+            assert parent_mac == "null"
+        finally:
+            conn.close()

@@ -1,6 +1,6 @@
 """
-Single source of truth for the Events/Sessions/AppEvents/Notifications column
-lists - used by both the runtime backfill loop (db_upgrade.ensure_table_columns())
+Single source of truth for the Events/Sessions/AppEvents/Notifications/Plugins_*
+column lists - used by both the runtime backfill loop (db_upgrade.ensure_table_columns())
 and the CI drift-check test (test/db/test_schema_drift_guard.py) against
 server/db/schema/app.sql, per scan-pipeline-hardening.md Design §3.
 
@@ -21,9 +21,15 @@ drift harmless the same way ensure_CurrentScan() does for CurrentScan. Found
 this while implementing the backfill loop, not before - the correction is
 recorded in scan-pipeline-hardening.md.
 
-Column types are copied verbatim from server/db/schema/app.sql's CREATE
-TABLE statements for these four tables - keep in sync if that file changes,
-the drift-check test will fail loudly if it doesn't.
+Column types for the first four tables are copied verbatim from
+server/db/schema/app.sql's CREATE TABLE statements - keep in sync if that file
+changes, the drift-check test will fail loudly if it doesn't.
+
+Plugins_Objects, Plugins_Events and Plugins_History are the reverse: their
+column list, types and constraints are defined once in PLUGINS_COLUMN_SPEC,
+plugins_table_sql() renders their CREATE TABLE statement, and app.sql's
+generated Plugins_* block is rewritten from it by
+server/db/sync_plugins_tables_sql.py.
 """
 
 EVENTS_COLUMNS = {
@@ -83,12 +89,79 @@ NOTIFICATIONS_COLUMNS = {
     "extra": "TEXT",
 }
 
+# (column, type, constraints) for Plugins_Objects, Plugins_Events and
+# Plugins_History, in table order. The scan* columns follow objectGuid in the
+# same order as plugin_helper.SCAN_FIELDS_DB_COLUMNS.
+PLUGINS_COLUMN_SPEC = (
+    ("index", "INTEGER", ""),
+    ("plugin", "TEXT", "NOT NULL"),
+    ("objectPrimaryId", "TEXT", "NOT NULL"),
+    ("objectSecondaryId", "TEXT", "NOT NULL"),
+    ("dateTimeCreated", "TEXT", "NOT NULL"),
+    ("dateTimeChanged", "TEXT", "NOT NULL"),
+    ("watchedValue1", "TEXT", "NOT NULL"),
+    ("watchedValue2", "TEXT", "NOT NULL"),
+    ("watchedValue3", "TEXT", "NOT NULL"),
+    ("watchedValue4", "TEXT", "NOT NULL"),
+    ("status", "TEXT", "NOT NULL"),
+    ("extra", "TEXT", "NOT NULL"),
+    ("userData", "TEXT", "NOT NULL"),
+    ("foreignKey", "TEXT", "NOT NULL"),
+    ("syncHubNodeName", "TEXT", ""),
+    ("helpVal1", "TEXT", ""),
+    ("helpVal2", "TEXT", ""),
+    ("helpVal3", "TEXT", ""),
+    ("helpVal4", "TEXT", ""),
+    ("objectGuid", "TEXT", ""),
+    ("scanPresence", "TEXT", ""),
+    ("scanCreatesDevice", "TEXT", ""),
+    ("scanNotificationMode", "TEXT", ""),
+    ("scanSite", "TEXT", ""),
+    ("scanParentMAC", "TEXT", ""),
+    ("scanParentPort", "TEXT", ""),
+    ("scanVendor", "TEXT", ""),
+    ("scanName", "TEXT", ""),
+    ("scanType", "TEXT", ""),
+    ("scanSSID", "TEXT", ""),
+    ("scanVlan", "TEXT", ""),
+    ("scanLastConnection", "TEXT", ""),
+    ("scanLastQuery", "TEXT", ""),
+    ("scanSyncHubNode", "TEXT", ""),
+)
+
+PLUGINS_COLUMNS = {name: column_type for name, column_type, _ in PLUGINS_COLUMN_SPEC}
+
+PLUGINS_TABLES = ("Plugins_Objects", "Plugins_Events", "Plugins_History")
+
+PLUGINS_TABLE_CONSTRAINTS = ('PRIMARY KEY("index" AUTOINCREMENT)',)
+
+_QUOTED_COLUMN_NAMES = frozenset({"index", "status"})
+
+
+def plugins_table_sql(table, if_not_exists=True):
+    """Return the CREATE TABLE statement for one of the Plugins_* tables,
+    rendered from PLUGINS_COLUMN_SPEC. Raises ValueError for any other table."""
+    if table not in PLUGINS_TABLES:
+        raise ValueError(f"'{table}' is not one of {PLUGINS_TABLES}")
+
+    lines = []
+    for name, column_type, constraints in PLUGINS_COLUMN_SPEC:
+        quoted = f'"{name}"' if name in _QUOTED_COLUMN_NAMES else name
+        lines.append(f"    {quoted} {column_type} {constraints}".rstrip())
+    lines.extend(f"    {constraint}" for constraint in PLUGINS_TABLE_CONSTRAINTS)
+
+    prefix = "CREATE TABLE IF NOT EXISTS" if if_not_exists else "CREATE TABLE"
+    return f"{prefix} {table}(\n" + ",\n".join(lines) + "\n);"
+
+
 # Table name -> {column_name: sql_type}. Drives both the backfill loop and
-# the drift-detection test - the one place these four tables' expected
-# column lists are written down in Python.
+# the drift-detection test - the one place these tables' expected
+# column lists are written down in Python. Plugins_Objects, Plugins_Events and
+# Plugins_History share one column list (PLUGINS_COLUMN_SPEC).
 TABLE_COLUMNS = {
     "Events": EVENTS_COLUMNS,
     "Sessions": SESSIONS_COLUMNS,
     "AppEvents": APPEVENTS_COLUMNS,
     "Notifications": NOTIFICATIONS_COLUMNS,
+    **{table: PLUGINS_COLUMNS for table in PLUGINS_TABLES},
 }

@@ -29,6 +29,7 @@ from db_test_helpers import (  # noqa: E402
     make_plugin_db,
     make_plugin_dict,
     make_plugin_event_row,
+    no_report_on as _no_report_on,
     seed_plugin_object,
     plugin_history_rows,
     plugin_objects_rows,
@@ -49,19 +50,6 @@ def plugin_db():
     db, conn = make_plugin_db()
     yield db, conn
     conn.close()
-
-
-def _no_report_on(key, default=""):
-    """Monkeypatch target: return empty REPORT_ON so no events are generated.
-
-    Accepts `default` to match the real get_setting_value(key, default="")
-    signature - process_plugin_events() now calls it with an explicit
-    `default=None` for the optional IMPORT_ON setting, and a mock narrower
-    than the function it replaces breaks on that call with a TypeError.
-    """
-    if key.endswith("_REPORT_ON"):
-        return []
-    return default
 
 
 # ---------------------------------------------------------------------------

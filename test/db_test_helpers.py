@@ -9,6 +9,7 @@ Import from any test subdirectory with:
     from db_test_helpers import make_current_scan_dict, insert_current_scan_row_from_dict
     from db_test_helpers import make_plugin_db, make_plugin_dict, make_plugin_event_row, seed_plugin_object, plugin_history_rows, plugin_objects_rows, PluginFakeDB
     from db_test_helpers import make_history_db
+    from db_test_helpers import APP_SQL_PATH, no_report_on, PLUGIN_RESULT_BASE_ROW, PLUGIN_RESULT_HELP_VALUES, PLUGIN_RESULT_SCAN_VALUES
 """
 
 import sqlite3
@@ -18,7 +19,10 @@ from datetime import datetime, timezone, timedelta
 
 # Make the 'server' package importable when this module is loaded directly.
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "server"))
+sys.path.append(os.path.join(os.path.dirname(__file__), "..", "server", "plugins"))
 from db.db_upgrade import ensure_views  # noqa: E402
+from db.schema_columns import plugins_table_sql  # noqa: E402
+from plugin_helper import SCAN_FIELDS_NAMES  # noqa: E402
 from db.db_history import ensure_deviceshistory_table, ensure_deviceshistory_triggers  # noqa: E402
 
 
@@ -574,55 +578,37 @@ class DummyDB:
 # Plugin tables DDL & helpers  (used by test/server/test_plugin_history_filtering.py)
 # ---------------------------------------------------------------------------
 
-CREATE_PLUGINS_OBJECTS = """
-CREATE TABLE IF NOT EXISTS Plugins_Objects(
-    "index"           INTEGER PRIMARY KEY AUTOINCREMENT,
-    plugin            TEXT NOT NULL,
-    objectPrimaryId   TEXT NOT NULL,
-    objectSecondaryId TEXT NOT NULL,
-    dateTimeCreated   TEXT NOT NULL,
-    dateTimeChanged   TEXT NOT NULL,
-    watchedValue1     TEXT NOT NULL,
-    watchedValue2     TEXT NOT NULL,
-    watchedValue3     TEXT NOT NULL,
-    watchedValue4     TEXT NOT NULL,
-    "status"          TEXT NOT NULL,
-    extra             TEXT NOT NULL,
-    userData          TEXT NOT NULL,
-    foreignKey        TEXT NOT NULL,
-    syncHubNodeName   TEXT,
-    helpVal1          TEXT,
-    helpVal2          TEXT,
-    helpVal3          TEXT,
-    helpVal4          TEXT,
-    objectGuid        TEXT
-);
-"""
+# Path to the committed app.sql, for tests that check its generated content
+# against a runtime-built schema (e.g. test/db/test_plugins_table_ddl.py,
+# test/db/test_plugins_tables_scan_columns.py).
+APP_SQL_PATH = os.path.join(os.path.dirname(__file__), "..", "server", "db", "schema", "app.sql")
 
-CREATE_PLUGINS_EVENTS = """
-CREATE TABLE IF NOT EXISTS Plugins_Events(
-    "index"           INTEGER PRIMARY KEY AUTOINCREMENT,
-    plugin            TEXT NOT NULL,
-    objectPrimaryId   TEXT NOT NULL,
-    objectSecondaryId TEXT NOT NULL,
-    dateTimeCreated   TEXT NOT NULL,
-    dateTimeChanged   TEXT NOT NULL,
-    watchedValue1     TEXT NOT NULL,
-    watchedValue2     TEXT NOT NULL,
-    watchedValue3     TEXT NOT NULL,
-    watchedValue4     TEXT NOT NULL,
-    "status"          TEXT NOT NULL,
-    extra             TEXT NOT NULL,
-    userData          TEXT NOT NULL,
-    foreignKey        TEXT NOT NULL,
-    syncHubNodeName   TEXT,
-    helpVal1          TEXT,
-    helpVal2          TEXT,
-    helpVal3          TEXT,
-    helpVal4          TEXT,
-    objectGuid        TEXT
-);
-"""
+# Shared row-shape fixtures for the 9/13/27-column contract execute_plugin()
+# parses from both a script's result file and an app-db-query/sqlite-db-query
+# result set - used by test/server/test_plugin_script_result_scan_fields.py
+# and test_plugin_query_data_sources_scan_fields.py, which exercise the same
+# row shapes against two different data sources.
+PLUGIN_RESULT_BASE_ROW = ["aa:bb:cc:dd:ee:01", "", "2026-01-01 00:00:00", "w1", "w2", "w3", "w4", "extra", "fk"]
+PLUGIN_RESULT_HELP_VALUES = ["h1", "h2", "h3", "h4"]
+PLUGIN_RESULT_SCAN_VALUES = [f"scan-{name}" for name in SCAN_FIELDS_NAMES]
+
+
+def no_report_on(key, default=""):
+    """Monkeypatch target for get_setting_value: no statuses produce Plugins_Events rows.
+
+    Accepts `default` to match the real get_setting_value(key, default="")
+    signature - process_plugin_events() calls it with an explicit
+    `default=None` for the optional IMPORT_ON setting, and a mock narrower
+    than the function it replaces breaks on that call with a TypeError.
+    """
+    if key.endswith("_REPORT_ON"):
+        return []
+    return default
+
+
+CREATE_PLUGINS_OBJECTS = plugins_table_sql("Plugins_Objects")
+
+CREATE_PLUGINS_EVENTS = plugins_table_sql("Plugins_Events")
 
 CREATE_NOTIFICATIONS = """
 CREATE TABLE IF NOT EXISTS "Notifications" (
@@ -674,30 +660,7 @@ def insert_notification(
     conn.commit()
 
 
-CREATE_PLUGINS_HISTORY = """
-CREATE TABLE IF NOT EXISTS Plugins_History(
-    "index"           INTEGER PRIMARY KEY AUTOINCREMENT,
-    plugin            TEXT NOT NULL,
-    objectPrimaryId   TEXT NOT NULL,
-    objectSecondaryId TEXT NOT NULL,
-    dateTimeCreated   TEXT NOT NULL,
-    dateTimeChanged   TEXT NOT NULL,
-    watchedValue1     TEXT NOT NULL,
-    watchedValue2     TEXT NOT NULL,
-    watchedValue3     TEXT NOT NULL,
-    watchedValue4     TEXT NOT NULL,
-    "status"          TEXT NOT NULL,
-    extra             TEXT NOT NULL,
-    userData          TEXT NOT NULL,
-    foreignKey        TEXT NOT NULL,
-    syncHubNodeName   TEXT,
-    helpVal1          TEXT,
-    helpVal2          TEXT,
-    helpVal3          TEXT,
-    helpVal4          TEXT,
-    objectGuid        TEXT
-);
-"""
+CREATE_PLUGINS_HISTORY = plugins_table_sql("Plugins_History")
 
 
 class PluginFakeSQL:
@@ -761,12 +724,17 @@ def make_plugin_event_row(prefix: str, primary_id: str, secondary_id="sec",
                           watched4="", changed="2026-01-01 00:00:00",
                           extra="", user_data="", foreign_key="",
                           status="not-processed", help_val1=None, help_val4=None,
-                          sync_hub_node_name=None):
-    """Build a tuple mimicking a raw plugin output row (19 columns + index).
+                          sync_hub_node_name=None, scan_fields=None):
+    """Build a tuple mimicking a raw plugin output row (19 base columns, then the ScanFields values).
 
     sync_hub_node_name: pass a node name (e.g. "Node_1") to simulate a row received
     from another NetAlertX instance via the SYNC plugin, rather than a local one.
+
+    scan_fields: optional {ScanFields attribute name: wire value} (e.g. {"name": "nas"});
+    every attribute not listed carries the "null" (not supplied) sentinel.
     """
+    scan_fields = scan_fields or {}
+    scan_values = tuple(scan_fields.get(name, "null") for name in SCAN_FIELDS_NAMES)
     return (
         0,              # index (placeholder, not used for events)
         prefix,         # plugin
@@ -787,7 +755,7 @@ def make_plugin_event_row(prefix: str, primary_id: str, secondary_id="sec",
         None,           # helpVal2
         None,           # helpVal3
         help_val4,
-    )
+    ) + scan_values
 
 
 def seed_plugin_object(cur, prefix: str, primary_id: str,

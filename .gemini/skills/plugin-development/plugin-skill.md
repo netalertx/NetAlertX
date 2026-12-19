@@ -52,7 +52,14 @@ plugin_objects.write_result_file()   # exactly once, at the end
 
 Full column spec: `docs/PLUGINS_DEV_DATA_CONTRACT.md`. Note `helpVal1-4`/`watchedValue1-4` both preserve a real `0`/`False` you pass explicitly - only an omitted (`None`) value defaults to `""`.
 
-Every mapped field (`objectPrimaryId`/`objectSecondaryId`/`watchedValue1-4`/`extra`/`helpVal1-4`) is HTML/control-char-stripped by default before it's persisted: plugin output is untrusted (network responses, device-reported names, etc.). `foreignKey` is always sanitized too, unconditionally. Only opt a column out (`"allow_raw_text": true`) if it's a display-only type (`textarea_readonly`); see `docs/PLUGINS_DEV.md#field-sanitization`.
+A result line is **9, 13 or 27 columns** - any other count is rejected (the same applies to `app-db-query` / `sqlite-db-query` rows). 13 adds `helpVal1-4`; 27 also adds the fourteen dedicated scan fields (`presence`, `createsDevice`, `notificationMode`, `site`, `parentMAC`, `parentPort`, `vendor`, `name`, `type`, `ssid`, `vlan`, `lastConnection`, `lastQuery`, `syncHubNode`), passed as `add_object(..., scan_fields=ScanFields(name=..., vendor=...))` (`from plugin_helper import ScanFields`). Optional columns are all-or-nothing per group; the wire value `"null"` is a reserved sentinel meaning "not supplied".
+
+- **Recommended pattern:** to feed `CurrentScan`, populate the dedicated field and declare its `scan*` column (`scanName`, `scanPresence`, ...) in `database_column_definitions` - the column name is the Plugins_* / GraphQL column, no `mapped_to_column` needed, and `"show": true` displays it in the Plugin View. Use `watchedValue1-4` (additionally) only for values that should drive change detection/notifications. `helpVal1-4` + `mapped_to_column` is the legacy mapping and still works.
+- If a dedicated field and a legacy slot both feed the same `CurrentScan` column, the dedicated value wins for rows that supply it (not `"null"`), with a once-per-run warning when they disagree.
+- A row that leaves `presence` / `createsDevice` / `notificationMode` unset gets the `CurrentScan` default (1 / 1 / `normal`) - see `docs/PLUGINS_IMPORT_BEHAVIOR.md`.
+- Any new count/shape assumption (a place that checks column counts or reads event tuples) must handle all three: `_query_row_to_event_params()` and the script path in `server/plugin.py`, and `plugin_object_class` (19 base values + 14 scan values).
+
+Every mapped field (`objectPrimaryId`/`objectSecondaryId`/`watchedValue1-4`/`extra`/`helpVal1-4`) is HTML/control-char-stripped by default before it's persisted: plugin output is untrusted (network responses, device-reported names, etc.). `foreignKey` and all fourteen dedicated scan fields (including the two boolean-shaped ones, `presence`/`createsDevice`) are always sanitized too, unconditionally - none of them has an `allow_raw_text`-capable config entry to opt out with. Only opt a legacy column out (`"allow_raw_text": true`) if it's a display-only type (`textarea_readonly`); see `docs/PLUGINS_DEV.md#field-sanitization`.
 
 ## Execution Phases
 
