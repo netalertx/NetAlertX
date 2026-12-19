@@ -10,6 +10,8 @@ Three optional `CurrentScan` columns, all independent of each other, control wha
 
 **Setting them from a plugin.** The recommended way is the dedicated scan fields `createsDevice`, `notificationMode` and `presence` (see [Dedicated Scan Fields](PLUGINS_DEV_DATA_CONTRACT.md#dedicated-scan-fields-1326)): pass them in `ScanFields(...)` and declare `scanCreatesDevice` / `scanNotificationMode` / `scanPresence` in `database_column_definitions`; no `mapped_to_column` is needed, and `True`/`False` are written as `1`/`0`. A row that leaves one of them unset (`null`) gets the default from the table above, so a plugin can set `presence` for only some rows without losing the others. Mapping a `helpVal`/`watchedValue` slot with `mapped_to_column` still works and is the legacy way; if both feed the same column, the dedicated value wins for the rows that supply it.
 
+**This defaulting only applies when the column has no legacy mapping at all.** If a legacy `mapped_to_column` entry is *also* declared for the same column - e.g. mid-migration, before the plugin's script is updated to actually populate the dedicated field - an unset row falls through to the legacy value exactly as it would without any dedicated field present, including an empty/`"null"` legacy value failing the column's `CHECK` and that row being dropped from `CurrentScan`. This is deliberate: simply adding a dedicated `database_column_definitions` entry alongside an existing legacy mapping must not silently change that still-legacy-only producer's own behavior.
+
 **Missing vs. invalid values — these behave differently, not interchangeably:**
 
 | Column | Column never mapped (missing) | Mapped but sent an unexpected value (invalid) |

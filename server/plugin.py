@@ -35,7 +35,6 @@ from plugin_helper import (
     sanitize_plugin_text,
     SCAN_FIELDS_DB_COLUMNS,
     SCAN_FIELDS_NAMES,
-    SCAN_FIELDS_STRING_NAMES,
     SCAN_FIELDS_TO_CURRENTSCAN_COLUMN,
 )
 
@@ -1323,19 +1322,36 @@ def _group_definitions_by_target(column_definitions):
 def _resolve_column_value(definition, plgEv):
     """Return the value(s) one database_column_definitions entry contributes for one event.
 
-    That is the event attribute named by "column" (if it is a known column),
-    followed by the static "mapped_to_column_data" value (if declared).
-    """
-    values = []
+    Normally that is the event attribute named by "column" (if it is a known
+    column), followed by the static "mapped_to_column_data" value (if
+    declared) - both, not either/or. This has always been able to return
+    two values for one column (e.g. a legacy "helpVal1" entry that also
+    carries mapped_to_column_data); no shipped plugin does that today, and
+    changing that long-standing behavior is out of scope here.
 
+    The one exception is a scan* column (e.g. "scanPresence"): before
+    ScanFields, a "column" paired with a static value was always a
+    placeholder like "Dummy" that no attribute lookup recognized, so only
+    the static branch ever fired. Now that scan* column names resolve to a
+    real attribute too, a dedicated-field definition combining one with a
+    static value - a shape this PR's own docs show as valid - would
+    otherwise return two values for the one SQL placeholder reserved for
+    its target column, raising "Incorrect number of bindings" on every row.
+    For a scan* column specifically, the static value is used alone.
+    """
+    is_scan_column = definition["column"] in SCAN_FIELDS_DB_COLUMNS
+    mapped_data = definition.get("mapped_to_column_data")
+    has_static_value = mapped_data is not None and "value" in mapped_data
+
+    if is_scan_column and has_static_value:
+        return [mapped_data["value"]]
+
+    values = []
     attribute_name = _COLUMN_ATTR_MAP.get(definition["column"])
     if attribute_name is not None:
         values.append(getattr(plgEv, attribute_name))
-
-    mapped_data = definition.get("mapped_to_column_data")
-    if mapped_data is not None and "value" in mapped_data:
+    if has_static_value:
         values.append(mapped_data["value"])
-
     return values
 
 
@@ -1343,17 +1359,26 @@ def _resolve_target_values(plugin_pref, target, definitions, plgEv, warned_targe
     """Return the value(s) one event contributes to one target column.
 
     An import-behavior column (scanPresence, scanCreatesDevice,
-    scanNotificationMode) fed by a dedicated ScanFields field that the row left
-    unset ("" or "null") gets its CurrentScan default, since a non-0/1 value
-    would fail the column's CHECK and the "INSERT OR IGNORE" would then drop
-    the whole row silently. A column fed only by a legacy helpVal/watchedValue
-    slot keeps its original semantics: its value reaches the INSERT unchanged.
+    scanNotificationMode) fed *only* by dedicated ScanFields field(s) that the
+    row left unset ("" or "null") gets its CurrentScan default, since a
+    non-0/1 value would fail the column's CHECK and the "INSERT OR IGNORE"
+    would then drop the whole row silently. A column with a legacy
+    helpVal/watchedValue mapping present - whether or not a dedicated field
+    is *also* declared for it - keeps its original semantics: its value
+    reaches the INSERT unchanged. This must be "no legacy definition at
+    all", not just "at least one dedicated definition" - otherwise simply
+    adding a dedicated database_column_definitions entry alongside an
+    existing legacy mapping (e.g. mid-migration, before a plugin's script
+    is updated to actually populate the dedicated field) would silently
+    change that still-legacy-only producer's own rows from "fails the CHECK,
+    row dropped" to "defaulted to 1/'normal'" - a real behavior change for
+    an existing plugin that never asked for one, from a config edit alone.
     """
     values = _select_target_values(plugin_pref, target, definitions, plgEv, warned_targets)
 
-    has_dedicated_definition = any(d["column"] in SCAN_FIELDS_DB_COLUMNS for d in definitions)
+    fed_only_by_dedicated_fields = all(d["column"] in SCAN_FIELDS_DB_COLUMNS for d in definitions)
 
-    if target in _IMPORT_BEHAVIOR_DEFAULTS and has_dedicated_definition:
+    if target in _IMPORT_BEHAVIOR_DEFAULTS and fed_only_by_dedicated_fields:
         default = _IMPORT_BEHAVIOR_DEFAULTS[target]
         values = [default if value in ("", "null") else value for value in values]
 
@@ -1391,7 +1416,11 @@ def _resolve_dedicated_vs_legacy_value(plugin_pref, target, dedicated_definition
     dedicated value wins and a warning is logged once per plugin and target
     (tracked in warned_targets).
     """
-    dedicated_value = getattr(plgEv, _COLUMN_ATTR_MAP[dedicated_definition["column"]])
+    # Routed through _resolve_column_value (not a bare attribute read) so a
+    # static mapped_to_column_data on the dedicated definition itself is
+    # respected here too, consistent with every other call site.
+    dedicated_values = _resolve_column_value(dedicated_definition, plgEv)
+    dedicated_value = dedicated_values[0] if dedicated_values else "null"
     legacy_values = _resolve_column_value(legacy_definition, plgEv)
     legacy_value = legacy_values[0] if legacy_values else ""
 
@@ -1494,11 +1523,18 @@ class plugin_object_class:
                 )
             self.foreignKey = sanitized
 
-        # Always sanitize the string-typed ScanFields values, like foreignKey: the
+        # Always sanitize every ScanFields value, like foreignKey: the
         # config-driven loop above doesn't cover them and they offer no
-        # "allow_raw_text" opt-out. presence and createsDevice are skipped - they
-        # only ever hold "0", "1" or "null".
-        for name in SCAN_FIELDS_STRING_NAMES:
+        # "allow_raw_text" opt-out. presence/createsDevice are included here
+        # too (not just SCAN_FIELDS_STRING_NAMES) - the "0"/"1"/"null"
+        # constraint on their wire values only holds for output produced by
+        # Plugin_Object.write()'s own _serialize_scan_field(); a hand-written
+        # result file (or any other row reaching this constructor, e.g. a
+        # malformed/malicious one) isn't bound by that, and these two values
+        # can still be displayed raw in the Plugin View if a plugin's config
+        # sets "show": true on a scanPresence/scanCreatesDevice column with
+        # no CurrentScan mapping to constrain it via CHECK.
+        for name in SCAN_FIELDS_NAMES:
             raw_value = getattr(self, name)
             sanitized = sanitize_plugin_text(raw_value)
             if sanitized != raw_value:

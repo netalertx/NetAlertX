@@ -59,7 +59,7 @@ A result line is **9, 13 or 27 columns** - any other count is rejected (the same
 - A row that leaves `presence` / `createsDevice` / `notificationMode` unset gets the `CurrentScan` default (1 / 1 / `normal`) - see `docs/PLUGINS_IMPORT_BEHAVIOR.md`.
 - Any new count/shape assumption (a place that checks column counts or reads event tuples) must handle all three: `_query_row_to_event_params()` and the script path in `server/plugin.py`, and `plugin_object_class` (19 base values + 14 scan values).
 
-Every mapped field (`objectPrimaryId`/`objectSecondaryId`/`watchedValue1-4`/`extra`/`helpVal1-4`) is HTML/control-char-stripped by default before it's persisted: plugin output is untrusted (network responses, device-reported names, etc.). `foreignKey` is always sanitized too, unconditionally. Only opt a column out (`"allow_raw_text": true`) if it's a display-only type (`textarea_readonly`); see `docs/PLUGINS_DEV.md#field-sanitization`.
+Every mapped field (`objectPrimaryId`/`objectSecondaryId`/`watchedValue1-4`/`extra`/`helpVal1-4`) is HTML/control-char-stripped by default before it's persisted: plugin output is untrusted (network responses, device-reported names, etc.). `foreignKey` and all fourteen dedicated scan fields (including the two boolean-shaped ones, `presence`/`createsDevice`) are always sanitized too, unconditionally - none of them has an `allow_raw_text`-capable config entry to opt out with. Only opt a legacy column out (`"allow_raw_text": true`) if it's a display-only type (`textarea_readonly`); see `docs/PLUGINS_DEV.md#field-sanitization`.
 
 ## Execution Phases
 
