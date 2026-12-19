@@ -1075,6 +1075,29 @@ function genListWithInputSet(options, valuesArray, targetField, transformers, pl
 }
 
 // -----------------------------------------------------------------
+/**
+ * Inverse of the textarea handler's `JSON.stringify(value).slice(1, -1)`
+ * save-time encoding below - turns a stored literal "\n" back into a real
+ * line break (and "\\"/"\"" back into "\"/'"') before the value is shown
+ * for editing. Without this, the textarea displays the escaped form
+ * verbatim, and re-saving without touching the field re-escapes it on top
+ * of what's already stored, compounding on every save.
+ * @param {string} value - Raw stored setting value.
+ * @returns {string} Decoded value, or the original string unchanged if it
+ * isn't valid escaped content (e.g. legacy data saved before this existed).
+ */
+function decodeTextareaEscapes(value) {
+  if (typeof value !== "string" || value === "") {
+    return value;
+  }
+  try {
+    return JSON.parse(`"${value}"`);
+  } catch (e) {
+    return value;
+  }
+}
+
+// -----------------------------------------------------------------
 // Collects a setting based on code name
 function collectSetting(prefix, setCodeName, setType, settingsArray) {
   // Parse setType if it's a JSON string
@@ -1112,12 +1135,14 @@ function collectSetting(prefix, setCodeName, setType, settingsArray) {
   const handlers = {
       textarea: () => {
           let value = $(`#${setCodeName}`).val();
-      
-          // Only escape multiline plain text values
+
+          // Only escape multiline plain text values - paired with
+          // decodeTextareaEscapes() above, which undoes this when the
+          // field is re-rendered for editing.
           if (dataType === "string") {
               value = JSON.stringify(value).slice(1, -1);
           }
-      
+
           return applyTransformers(value, transformers);
       },
       datatableString: () => {
@@ -1369,6 +1394,7 @@ function generateFormHtml(settingsData, set, overrideValue, overrideOptions, ori
         break;
 
       case 'textarea':
+        const textareaVal = dataType === "string" ? decodeTextareaEscapes(val) : val;
         inputHtml += `<textarea
                         class="form-control input"
                         onChange="settingsChanged();${onChange}"
@@ -1378,7 +1404,7 @@ function generateFormHtml(settingsData, set, overrideValue, overrideOptions, ori
                         my-originalSetKey="${originalSetKey}"
                         my-data-type="${dataType}"
                         id="${setKey}"
-                        ${readOnly}>${encodeSpecialChars(val)}</textarea>`;
+                        ${readOnly}>${encodeSpecialChars(textareaVal)}</textarea>`;
         break;
 
       case 'span':
