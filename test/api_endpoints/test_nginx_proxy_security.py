@@ -157,14 +157,22 @@ def test_nginx_does_not_log_mcp_token_in_query_string():
 
     assert response.status_code == 404, f"Expected 404 for unrouted /app/mcp/sse, got {response.status_code}"
 
+    checked_any = False
     for log_path in ("/tmp/log/nginx-access.log", "/tmp/log/nginx-error.log"):
         if not os.path.exists(log_path):
             continue
+        checked_any = True
         with open(log_path, "r", errors="replace") as f:
             content = f.read()
         assert marker not in content, (
             f"Found the token marker in {log_path} - the /app/mcp/ location "
             "is not suppressing access/error logging for this path"
+        )
+
+    if not checked_any:
+        pytest.skip(
+            "Neither nginx-access.log nor nginx-error.log is readable from this "
+            "test process - cannot verify the fix, not safe to assume it passed"
         )
 
 

@@ -56,15 +56,83 @@ def main():
 
     mylog('verbose', [f'[{pluginName}] Import definitions: {len(import_configs)}'])
 
+    # Every configured import is fetched and mapped first, with nothing
+    # added to plugin_objects yet - see reconcile_scan_fields()'s docstring
+    # for why the presence/createsDevice reconciliation below must happen
+    # before any row is emitted, not per-import as each one is fetched.
+    all_rows = []
     for raw_config in import_configs:
         cfg = decode_settings_base64(raw_config)
-        process_import(cfg, plugin_objects)
+        all_rows.extend(fetch_import_rows(cfg))
+
+    scan_fields_by_key = reconcile_scan_fields(all_rows)
+
+    for row in all_rows:
+        plugin_objects.add_object(
+            primaryId   = row['mac'],
+            secondaryId = row['ip'],
+            watched1    = row['name'],
+            watched2    = row['vendor'],
+            watched3    = row['ssid'],
+            watched4    = row['dev_type'],
+            extra       = '',
+            foreignKey  = row['mac'],
+            helpVal1    = row['parent_mac'],
+            helpVal2    = row['parent_port'],
+            helpVal3    = row['site'],
+            helpVal4    = row['vlan'],
+            scan_fields = scan_fields_by_key[(row['mac'], row['ip'])],
+        )
 
     plugin_objects.write_result_file()
     return 0
 
 
-def process_import(cfg, plugin_objects):
+def reconcile_scan_fields(rows):
+    """Merge presence/createsDevice across every row sharing the same
+    (mac, ip) identity, before any row reaches plugin_objects.
+
+    process_plugin_events()'s own identity-collision resolution
+    (resolve_duplicate_identities(), server/plugin.py) groups events by
+    idsHash = hash((primaryId, secondaryId)) - exactly (mac, ip) here - and
+    keeps exactly *one* winner per colliding identity, discarding the rest
+    entirely (not just their scan_fields - the whole row). For a
+    "local-only" collision (two rows from this same plugin run, which is
+    exactly what two of RSTIMPRT's own configured imports reporting the
+    same device produces), the tie-break is purely by timestamp/declaration
+    order - nothing to do with presence/createsDevice semantics. So if one
+    import says createsDevice=False (enrichment-only) and another says
+    createsDevice=True (real discovery) for the same device, whichever row
+    core's arbitrary tie-break happens to keep decides whether the device
+    gets created at all - the other import's claim is gone before
+    CurrentScan's own cross-plugin most-permissive-wins aggregation ever
+    gets a chance to run, since only one row from this plugin survives to
+    reach it. Reconciling here, before emission, means every candidate row
+    for a given (mac, ip) already carries the same, correctly-merged value,
+    so it no longer matters which one wins that unrelated tie-break.
+
+    Returns {(mac, ip): ScanFields(...)} for every key present in rows.
+    """
+    presence_by_key = {}
+    creates_by_key = {}
+    for row in rows:
+        key = (row['mac'], row['ip'])
+        presence_by_key[key] = presence_by_key.get(key, False) or row['presence']
+        creates_by_key[key] = creates_by_key.get(key, False) or row['creates_device']
+
+    return {
+        key: ScanFields(presence=presence_by_key[key], createsDevice=creates_by_key[key])
+        for key in presence_by_key
+    }
+
+
+def fetch_import_rows(cfg):
+    """Fetch and map one import definition's records. Does not touch
+    plugin_objects - main() reconciles presence/createsDevice across every
+    configured import (see reconcile_scan_fields()) before any row is
+    emitted, so this function only fetches and maps, returning each row's
+    own presence/creates_device alongside its mapped fields for that step.
+    """
     name = cfg.get('RSTIMPRT_name', 'Unnamed')
     url = cfg.get('RSTIMPRT_url', '').strip()
     method = cfg.get('RSTIMPRT_method', 'GET').strip().upper()
@@ -83,41 +151,39 @@ def process_import(cfg, plugin_objects):
     # existed - "on" is the only backward-compatible default for both.
     counts_as_present = bool(cfg.get('RSTIMPRT_counts_as_present', True))
     creates_device = bool(cfg.get('RSTIMPRT_creates_device', True))
-    # Same for every record from this one import - built once, not per-record.
-    scan_fields = ScanFields(presence=counts_as_present, createsDevice=creates_device)
 
     mylog('none', [f'[{pluginName}] {name}'])
 
     if not url:
         mylog('none', [f'[{pluginName}] Skipping "{name}" - URL is empty'])
-        return
+        return []
 
     if method not in VALID_METHODS:
         mylog('none', [f'[{pluginName}] Skipping "{name}" - invalid method "{method}"'])
-        return
+        return []
 
     if auth_type not in VALID_AUTH_TYPES:
         mylog('none', [f'[{pluginName}] Skipping "{name}" - invalid auth_type "{auth_type}"'])
-        return
+        return []
 
     headers = build_headers(raw_headers)
     auth = build_auth(auth_type, username, password, bearer_token, headers)
 
     response = make_request(name, url, method, verify_ssl, auth, headers, post_body)
     if response is None:
-        return
+        return []
 
     try:
         data = response.json()
     except ValueError:
         mylog('none', [f'[{pluginName}] Invalid JSON response from "{name}"'])
-        return
+        return []
 
     records = resolve_path(name, data, device_path)
     if records is None:
-        return
+        return []
 
-    imported = 0
+    rows = []
     skipped = 0
 
     for idx, record in enumerate(records):
@@ -126,27 +192,16 @@ def process_import(cfg, plugin_objects):
             skipped += 1
             continue
 
-        plugin_objects.add_object(
-            primaryId   = result['mac'],
-            secondaryId = result['ip'],
-            watched1    = result['name'],
-            watched2    = result['vendor'],
-            watched3    = result['ssid'],
-            watched4    = result['dev_type'],
-            extra       = '',
-            foreignKey  = result['mac'],
-            helpVal1    = result['parent_mac'],
-            helpVal2    = result['parent_port'],
-            helpVal3    = result['site'],
-            helpVal4    = result['vlan'],
-            scan_fields = scan_fields,
-        )
-        imported += 1
+        result['presence'] = counts_as_present
+        result['creates_device'] = creates_device
+        rows.append(result)
 
     mylog('none', [f'[{pluginName}] Retrieved {len(records)} records'])
-    mylog('none', [f'[{pluginName}] Imported {imported} devices'])
+    mylog('none', [f'[{pluginName}] Imported {len(rows)} devices'])
     if skipped:
         mylog('none', [f'[{pluginName}] Skipped {skipped} devices'])
+
+    return rows
 
 
 def build_headers(raw_headers_str):

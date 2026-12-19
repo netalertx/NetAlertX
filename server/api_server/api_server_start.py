@@ -2,6 +2,8 @@ import threading
 import time
 import sys
 import os
+import re
+import logging
 from datetime import timedelta
 
 # flake8: noqa: E402
@@ -2297,11 +2299,51 @@ except Exception as e:
     mylog("none", [f"[MCP] Error applying MCP_DISABLED_TOOLS: {e}"])
 
 
+# Matches the API_TOKEN value in a "?token=<value>" query parameter inside a
+# request line, wherever it appears - not scoped to /mcp/ or /health
+# specifically, since both routes legitimately accept a token this way (see
+# is_authorized()'s allow_query_token parameter and mcp_endpoint.check_auth())
+# and the app's own request log must never contain a real credential value
+# regardless of which route it came in on.
+_QUERY_TOKEN_RE = re.compile(r'(token=)[^&\s"]+')
+
+
+class RedactQueryTokenFilter(logging.Filter):
+    """Redacts a "?token=<value>" query parameter from werkzeug's per-request
+    log line before it's written, mirroring nginx's own access/error log
+    scoping for the same query-string-auth exceptions (see
+    netalertx.conf.template's `location ^~ /mcp/` block) - the application's
+    own request log must not re-leak the same credential nginx already
+    stops logging. Acts on the log record's raw args (the request line
+    werkzeug.serving.WSGIRequestHandler.log_request() passes to
+    logger.log(level, '"%s" %s %s', self.requestline, code, size)) rather
+    than the already-formatted message string, so it works regardless of
+    how the final message happens to be assembled.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.args:
+            record.args = tuple(
+                _QUERY_TOKEN_RE.sub(r'\1<redacted>', arg) if isinstance(arg, str) else arg
+                for arg in record.args
+            )
+        return True
+
+
 def start_server(graphql_port, app_state):
     """Start the GraphQL server in a background thread."""
 
     if app_state.graphQLServerStarted == 0:
         mylog("verbose", [f"[graphql endpoint] Starting on port: {graphql_port}"])
+
+        # werkzeug's own per-request logger (the one app.run() below installs
+        # a WSGIRequestHandler against) logs the raw request line, query
+        # string included, for every request - including ?token=<value> on
+        # /mcp/sse, /mcp/messages and /health, reached either through nginx
+        # or directly on this port. Must be registered before app.run()
+        # starts serving, and only once (this branch already only runs once
+        # per process, guarded by graphQLServerStarted above).
+        logging.getLogger("werkzeug").addFilter(RedactQueryTokenFilter())
 
         # First check environment variable override (direct env like FLASK_DEBUG)
         env_val = get_env_setting_value("FLASK_DEBUG", None)
