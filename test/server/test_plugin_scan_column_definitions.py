@@ -76,6 +76,21 @@ class TestNotSuppliedImportBehaviorValues:
     def test_not_supplied_text_field_is_left_alone(self):
         assert _resolve_target_values("TST", "scanName", [{"column": "scanName"}], _event(), set()) == ["null"]
 
+    @pytest.mark.parametrize("attribute,column", [
+        ("presence", "scanPresence"),
+        ("createsDevice", "scanCreatesDevice"),
+    ])
+    def test_explicit_empty_string_is_not_defaulted(self, attribute, column):
+        """"" is never produced by the real ScanFields API for these two
+        (_serialize_scan_field only ever writes "1"/"0"/"null") - this
+        simulates a malformed/hand-written result line. It must fail the
+        CHECK and drop the row, not be silently rescued into the
+        most-permissive default (1), matching how an invalid legacy value
+        already behaves and how _resolve_dedicated_vs_legacy_value already
+        treats "" as supplied (not unset) on the dedicated side."""
+        event = _event(**{attribute: ""})
+        assert _resolve_target_values("TST", column, [{"column": column}], event, set()) == [""]
+
 
 class TestLegacyImportBehaviorMapping:
     """An import-behavior column fed only by a legacy helpVal slot keeps its pre-ScanFields semantics.

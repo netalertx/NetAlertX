@@ -26,10 +26,7 @@ from db.schema_columns import (  # noqa: E402
 )
 from db.db_upgrade import ensure_plugins_tables  # noqa: E402
 from db.sync_plugins_tables_sql import BEGIN_MARKER, END_MARKER, sync_app_sql  # noqa: E402
-
-_APP_SQL_PATH = os.path.join(
-    os.path.dirname(__file__), "..", "..", "server", "db", "schema", "app.sql"
-)
+from db_test_helpers import APP_SQL_PATH as _APP_SQL_PATH  # noqa: E402
 
 
 def _normalize(sql):

@@ -227,6 +227,27 @@ A dedicated scan field is declared in `database_column_definitions` by the name 
 
 If the same `CurrentScan` column is also fed by a legacy slot (e.g. `watchedValue1` with `"mapped_to_column": "scanName"`), the dedicated value wins for any row that supplies it (not `null`); otherwise the legacy value is used. When both are supplied and differ, a warning is logged once per plugin and column - remove the legacy `mapped_to_column` entry to resolve it.
 
+**Decision: which value does this column's `CurrentScan` INSERT actually use?**
+
+```mermaid
+flowchart TD
+    A[CurrentScan target column] --> B{Dedicated ScanFields<br/>field declared for it?}
+    B -- no --> L[Legacy value used unchanged<br/>never defaulted]
+    B -- yes --> C{Legacy helpVal/watchedValue<br/>slot ALSO declared for it?}
+    C -- no, dedicated only --> D{Row supplied the<br/>dedicated value?<br/>value != 'null'}
+    D -- yes --> E[Dedicated value used]
+    D -- no --> F{scanPresence / scanCreatesDevice /<br/>scanNotificationMode?}
+    F -- yes --> G[CurrentScan schema default used]
+    F -- no --> H[Literal 'null' reaches the INSERT as-is]
+    C -- yes, both declared --> I{Row supplied the<br/>dedicated value?}
+    I -- no --> L
+    I -- yes --> J{Legacy value also supplied<br/>and differs?}
+    J -- yes --> K[Dedicated value wins<br/>+ warning logged once<br/>per plugin and column]
+    J -- no --> E
+```
+
+The "no legacy slot at all" and "legacy slot also declared" paths deliberately diverge once the dedicated value is unset (`D -- no` vs `I -- no`): a dedicated-only column gets the `CurrentScan` schema default so one unset row doesn't silently drop (see [Plugin Import Behavior](PLUGINS_IMPORT_BEHAVIOR.md)), but a column that also has a legacy mapping falls through to that legacy value completely unchanged, with no defaulting at all - adding a dedicated field alongside an existing legacy mapping must never silently change what that still-legacy-only producer's own rows already did.
+
 ### Recommended pattern
 
 | Goal | Plugin config | Where to put the value |

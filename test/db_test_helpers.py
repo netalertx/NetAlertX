@@ -9,6 +9,7 @@ Import from any test subdirectory with:
     from db_test_helpers import make_current_scan_dict, insert_current_scan_row_from_dict
     from db_test_helpers import make_plugin_db, make_plugin_dict, make_plugin_event_row, seed_plugin_object, plugin_history_rows, plugin_objects_rows, PluginFakeDB
     from db_test_helpers import make_history_db
+    from db_test_helpers import APP_SQL_PATH, no_report_on, PLUGIN_RESULT_BASE_ROW, PLUGIN_RESULT_HELP_VALUES, PLUGIN_RESULT_SCAN_VALUES
 """
 
 import sqlite3
@@ -576,6 +577,34 @@ class DummyDB:
 # ---------------------------------------------------------------------------
 # Plugin tables DDL & helpers  (used by test/server/test_plugin_history_filtering.py)
 # ---------------------------------------------------------------------------
+
+# Path to the committed app.sql, for tests that check its generated content
+# against a runtime-built schema (e.g. test/db/test_plugins_table_ddl.py,
+# test/db/test_plugins_tables_scan_columns.py).
+APP_SQL_PATH = os.path.join(os.path.dirname(__file__), "..", "server", "db", "schema", "app.sql")
+
+# Shared row-shape fixtures for the 9/13/27-column contract execute_plugin()
+# parses from both a script's result file and an app-db-query/sqlite-db-query
+# result set - used by test/server/test_plugin_script_result_scan_fields.py
+# and test_plugin_query_data_sources_scan_fields.py, which exercise the same
+# row shapes against two different data sources.
+PLUGIN_RESULT_BASE_ROW = ["aa:bb:cc:dd:ee:01", "", "2026-01-01 00:00:00", "w1", "w2", "w3", "w4", "extra", "fk"]
+PLUGIN_RESULT_HELP_VALUES = ["h1", "h2", "h3", "h4"]
+PLUGIN_RESULT_SCAN_VALUES = [f"scan-{name}" for name in SCAN_FIELDS_NAMES]
+
+
+def no_report_on(key, default=""):
+    """Monkeypatch target for get_setting_value: no statuses produce Plugins_Events rows.
+
+    Accepts `default` to match the real get_setting_value(key, default="")
+    signature - process_plugin_events() calls it with an explicit
+    `default=None` for the optional IMPORT_ON setting, and a mock narrower
+    than the function it replaces breaks on that call with a TypeError.
+    """
+    if key.endswith("_REPORT_ON"):
+        return []
+    return default
+
 
 CREATE_PLUGINS_OBJECTS = plugins_table_sql("Plugins_Objects")
 

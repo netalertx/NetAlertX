@@ -10,7 +10,7 @@ Three optional `CurrentScan` columns, all independent of each other, control wha
 
 **Setting them from a plugin.** The recommended way is the dedicated scan fields `createsDevice`, `notificationMode` and `presence` (see [Dedicated Scan Fields](PLUGINS_DEV_DATA_CONTRACT.md#dedicated-scan-fields-1326)): pass them in `ScanFields(...)` and declare `scanCreatesDevice` / `scanNotificationMode` / `scanPresence` in `database_column_definitions`; no `mapped_to_column` is needed, and `True`/`False` are written as `1`/`0`. A row that leaves one of them unset (`null`) gets the default from the table above, so a plugin can set `presence` for only some rows without losing the others. Mapping a `helpVal`/`watchedValue` slot with `mapped_to_column` still works and is the legacy way; if both feed the same column, the dedicated value wins for the rows that supply it.
 
-**This defaulting only applies when the column has no legacy mapping at all.** If a legacy `mapped_to_column` entry is *also* declared for the same column - e.g. mid-migration, before the plugin's script is updated to actually populate the dedicated field - an unset row falls through to the legacy value exactly as it would without any dedicated field present, including an empty/`"null"` legacy value failing the column's `CHECK` and that row being dropped from `CurrentScan`. This is deliberate: simply adding a dedicated `database_column_definitions` entry alongside an existing legacy mapping must not silently change that still-legacy-only producer's own behavior.
+**This defaulting only applies when the column has no legacy mapping at all.** If a legacy `mapped_to_column` entry is *also* declared for the same column - e.g. mid-migration, before the plugin's script is updated to actually populate the dedicated field - an unset row falls through to the legacy value exactly as it would without any dedicated field present. This is deliberate: simply adding a dedicated `database_column_definitions` entry alongside an existing legacy mapping must not silently change that still-legacy-only producer's own behavior. What "falls through unchanged" means differs per column, matching each one's own constraint (see the missing-vs-invalid table below): for `scanPresence`/`scanCreatesDevice`, an empty/`"null"` legacy value fails the `CHECK` and that row is dropped from `CurrentScan` entirely, exactly as it always has been for a legacy-only plugin. `scanNotificationMode` has no `CHECK` at all, so there's no row to drop either way - an unset legacy value there is stored as the literal text `"null"`/`""` rather than `"normal"`, which is functionally identical (every consumer only ever compares against the literal string `'quiet'`), just a cosmetic difference in what's stored.
 
 **Missing vs. invalid values — these behave differently, not interchangeably:**
 
@@ -58,6 +58,20 @@ flowchart TD
     D -- off --> S
     D -- on --> N
 ```
+
+**Decision: does this row count as a live presence sighting?**
+
+```mermaid
+flowchart TD
+    A[Row reaches CurrentScan this cycle] --> B{scanPresence = 1?}
+    B -- yes --> C[Counts as a live sighting:<br/>devPresentLastScan = 1,<br/>Connected/Down Reconnected event fires,<br/>Sessions marked still-connected]
+    B -- no, scanPresence = 0 --> D[Abstains - NOT an offline claim.<br/>This row alone proves nothing either way.]
+    D --> E{Any OTHER row this cycle for the<br/>same MAC says scanPresence = 1?<br/>another plugin, or a NIC child<br/>per devReqNicsOnline}
+    E -- yes --> C
+    E -- no --> F[devPresentLastScan = 0.<br/>No Connected event this cycle;<br/>Device Down/Disconnected can fire.]
+```
+
+`devForceStatus`, when set on the device, overrides this whole decision unconditionally and is checked last - a manual override always wins regardless of what any row reports this cycle.
 
 **Worked scenarios:**
 

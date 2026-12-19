@@ -16,17 +16,19 @@ import pytest
 
 INSTALL_PATH = os.getenv("NETALERTX_APP", "/app")
 sys.path.extend([f"{INSTALL_PATH}/server/plugins", f"{INSTALL_PATH}/server"])
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import plugin  # noqa: E402
 from plugin import execute_plugin, plugin_object_class  # noqa: E402
 from plugin_helper import SCAN_FIELDS_NAMES  # noqa: E402
+from db_test_helpers import (  # noqa: E402
+    PLUGIN_RESULT_BASE_ROW as _BASE,
+    PLUGIN_RESULT_HELP_VALUES as _HELP,
+    PLUGIN_RESULT_SCAN_VALUES as _SCAN,
+)
 
 PREFIX = "TESTSCR"
 SCAN_COUNT = len(SCAN_FIELDS_NAMES)
-
-_BASE = ["aa:bb:cc:dd:ee:01", "", "2026-01-01 00:00:00", "w1", "w2", "w3", "w4", "extra", "fk"]
-_HELP = ["h1", "h2", "h3", "h4"]
-_SCAN = [f"scan-{name}" for name in SCAN_FIELDS_NAMES]
 
 
 def _plugin_dict():

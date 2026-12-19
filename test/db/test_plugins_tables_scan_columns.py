@@ -22,12 +22,14 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from db.db_upgrade import ensure_plugins_tables  # noqa: E402
 from db.schema_columns import TABLE_COLUMNS  # noqa: E402
 from db_test_helpers import (  # noqa: E402
+    APP_SQL_PATH as _APP_SQL_PATH,
     CREATE_PLUGINS_EVENTS,
     CREATE_PLUGINS_HISTORY,
     CREATE_PLUGINS_OBJECTS,
     PluginFakeDB,
     make_plugin_dict,
     make_plugin_event_row,
+    no_report_on as _no_report_on,
     plugin_objects_rows,
     seed_plugin_object,
 )
@@ -41,10 +43,6 @@ from plugin_helper import (  # noqa: E402
 
 PLUGIN_TABLES = ("Plugins_Objects", "Plugins_Events", "Plugins_History")
 PREFIX = "TESTPLG"
-
-_APP_SQL_PATH = os.path.join(
-    os.path.dirname(__file__), "..", "..", "server", "db", "schema", "app.sql"
-)
 
 _BASE_COLUMNS_BEFORE_SCAN_FIELDS = (
     '"index" INTEGER, plugin TEXT NOT NULL, objectPrimaryId TEXT NOT NULL, '
@@ -68,13 +66,6 @@ def _create_tables_without_scan_columns(conn):
     for table in PLUGIN_TABLES:
         conn.execute(f"CREATE TABLE {table} ({_BASE_COLUMNS_BEFORE_SCAN_FIELDS})")
     conn.commit()
-
-
-def _no_report_on(key, default=""):
-    """Monkeypatch target for get_setting_value: no statuses produce Plugins_Events rows."""
-    if key.endswith("_REPORT_ON"):
-        return []
-    return default
 
 
 @pytest.fixture

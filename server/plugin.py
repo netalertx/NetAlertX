@@ -1360,7 +1360,7 @@ def _resolve_target_values(plugin_pref, target, definitions, plgEv, warned_targe
 
     An import-behavior column (scanPresence, scanCreatesDevice,
     scanNotificationMode) fed *only* by dedicated ScanFields field(s) that the
-    row left unset ("" or "null") gets its CurrentScan default, since a
+    row left genuinely unset ("null") gets its CurrentScan default, since a
     non-0/1 value would fail the column's CHECK and the "INSERT OR IGNORE"
     would then drop the whole row silently. A column with a legacy
     helpVal/watchedValue mapping present - whether or not a dedicated field
@@ -1373,6 +1373,17 @@ def _resolve_target_values(plugin_pref, target, definitions, plgEv, warned_targe
     change that still-legacy-only producer's own rows from "fails the CHECK,
     row dropped" to "defaulted to 1/'normal'" - a real behavior change for
     an existing plugin that never asked for one, from a config edit alone.
+
+    Only the "null" sentinel defaults - not "". On the dedicated side, ""
+    is a real, explicitly-supplied value, never "not supplied" (matching
+    _resolve_dedicated_vs_legacy_value's own dedicated_is_supplied check,
+    which is `!= "null"`, not `not in ("", "null")`). The real ScanFields
+    API can never actually emit "" for presence/createsDevice (
+    _serialize_scan_field only ever writes "1"/"0"/"null" for them), so an
+    explicit "" reaching here is already a malformed/invalid value - it
+    must fail the column's CHECK and drop that one row, the same safe
+    failure mode an invalid legacy value already gets, not be silently
+    rescued into the most-permissive default (presence=1/createsDevice=1).
     """
     values = _select_target_values(plugin_pref, target, definitions, plgEv, warned_targets)
 
@@ -1380,7 +1391,7 @@ def _resolve_target_values(plugin_pref, target, definitions, plgEv, warned_targe
 
     if target in _IMPORT_BEHAVIOR_DEFAULTS and fed_only_by_dedicated_fields:
         default = _IMPORT_BEHAVIOR_DEFAULTS[target]
-        values = [default if value in ("", "null") else value for value in values]
+        values = [default if value == "null" else value for value in values]
 
     return values
 
