@@ -45,9 +45,17 @@ def apply_common_pagination(data, options):
     total_count = len(data)
 
     # --- PAGINATE ---
-    if options.page is not None and options.limit is not None:
-        effective_limit = min(options.limit, _MAX_LIMIT)
-        page = max(1, options.page)
+    # Either option alone is enough to request a page: a client that sends
+    # only `limit` asks for the first N rows, and the documented contract
+    # (docs/API_GRAPHQL.md) does not require `page`. Ignoring `limit` in that
+    # case returned the whole table.
+    if options.page is not None or options.limit is not None:
+        page = max(1, options.page or 1)
+        limit = options.limit if options.limit is not None else _DEFAULT_LIMIT
+        # A negative limit would turn `data[start:end]` into a slice from the
+        # end (`data[0:-5]`), returning more rows than the documented maximum.
+        # Clamp at zero: `limit: 0` stays an explicit empty page.
+        effective_limit = max(0, min(limit, _MAX_LIMIT))
         start = (page - 1) * effective_limit
         end = start + effective_limit
         data = data[start:end]

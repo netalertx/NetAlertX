@@ -358,6 +358,17 @@ def construct_notifications(JSON, section):
     if show_headers is None or show_headers == "":
         show_headers = True
     text_template = get_setting_value(f"NTFPRCS_TEXT_TEMPLATE_{section}") or ""
+    html_fields = get_setting_value(f"NTFPRCS_HTML_FIELDS_{section}", use_cache=False)
+
+    # Keep the original data for text/JSON notifications. Only project HTML rows
+    # when valid fields are configured, preserving their selected order.
+    html_headers = headers
+    html_rows = jsn
+    if isinstance(html_fields, list):
+        selected = list(dict.fromkeys(field for field in html_fields if field in headers))
+        if selected:
+            html_headers = selected
+            html_rows = [{field: row.get(field) for field in selected} for row in jsn]
 
     if len(jsn) > 0:
         # Section header (text)
@@ -365,7 +376,7 @@ def construct_notifications(JSON, section):
             text = tableTitle + "\n---------\n"
 
         # Convert a JSON into an HTML table
-        html_data = escape_html_rows(jsn)
+        html_data = escape_html_rows(html_rows)
         html = convert(
             {"data": html_data},
             build_direction=build_direction,
@@ -373,7 +384,7 @@ def construct_notifications(JSON, section):
         )
 
         # pre-header in emails (html) to show a more valuable preview
-        preheader_preview = build_preheader(tableTitle, jsn, headers)
+        preheader_preview = build_preheader(tableTitle, html_rows, html_headers)
 
         # Cleanup the generated HTML table notification
         html = (
@@ -403,7 +414,7 @@ def construct_notifications(JSON, section):
                 text += "\n"
 
         #  Format HTML table headers
-        for header in headers:
+        for header in html_headers:
             html = format_table(html, header, thProps)
 
     return html, text, preheader_preview

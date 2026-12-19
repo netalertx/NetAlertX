@@ -834,10 +834,17 @@ function getMac(){
 // -----------------------------------------------------------------------------
 // A function used to make the IP address orderable
 function isValidIPv6(ipAddress) {
-  // Regular expression for IPv6 validation
-  const ipv6Regex = /^([0-9a-fA-F]{1,4}:){7,7}[0-9a-fA-F]{1,4}$|^([0-9a-fA-F]{1,4}:){1,7}:|^([0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}$|^([0-9a-fA-F]{1,4}:){1,5}(:[0-9a-fA-F]{1,4}){1,2}$|^([0-9a-fA-F]{1,4}:){1,4}(:[0-9a-fA-F]{1,4}){1,3}$|^([0-9a-fA-F]{1,4}:){1,3}(:[0-9a-fA-F]{1,4}){1,4}$|^([0-9a-fA-F]{1,4}:){1,2}(:[0-9a-fA-F]{1,4}){1,5}$|^[0-9a-fA-F]{1,4}:((:[0-9a-fA-F]{1,4}){1,6})$/;
+  // Accept only an IPv6 literal, including an IPv4-mapped dotted suffix.
+  if (typeof ipAddress !== 'string' || !ipAddress.includes(':') || !/^[0-9a-fA-F:.]+$/.test(ipAddress)) {
+    return false;
+  }
 
-  return ipv6Regex.test(ipAddress);
+  try {
+    new URL(`http://[${ipAddress}]/`);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function isValidIPv4(ip) {
