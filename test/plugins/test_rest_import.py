@@ -10,8 +10,6 @@ import sys
 import os
 from unittest.mock import patch, MagicMock
 
-import pytest
-
 # ---------------------------------------------------------------------------
 # Path setup
 # ---------------------------------------------------------------------------
@@ -264,3 +262,89 @@ class TestBuildAuth:
         headers = {}
         rest_import.build_auth('bearer', '', '', '', headers)
         assert 'Authorization' not in headers
+
+
+# ---------------------------------------------------------------------------
+# process_import - per-import "Counts as present" / "Creates new devices"
+# ---------------------------------------------------------------------------
+# rest_import already commits all four watchedValue and all four helpVal
+# slots (name/vendor/ssid/type, parentMAC/parentPort/site/vlan) - the
+# motivating real-world case for dedicated ScanFields fields, since there is
+# no generic slot left to add a fifth mapped value to.
+
+class TestProcessImportScanFields:
+    def _run(self, monkeypatch, cfg_overrides):
+        cfg = {
+            'RSTIMPRT_name': 'test',
+            'RSTIMPRT_url': 'https://example.test/api',
+            'RSTIMPRT_method': 'GET',
+            'RSTIMPRT_device_path': '',
+            'RSTIMPRT_scanMac': 'mac',
+            'RSTIMPRT_scanLastIP': 'ip',
+        }
+        cfg.update(cfg_overrides)
+
+        fake_response = MagicMock()
+        fake_response.json.return_value = [{'mac': 'aa:bb:cc:dd:ee:ff', 'ip': '10.0.0.5'}]
+        monkeypatch.setattr(rest_import, 'make_request', lambda *a, **kw: fake_response)
+
+        plugin_objects = MagicMock()
+        rest_import.process_import(cfg, plugin_objects)
+        assert plugin_objects.add_object.call_count == 1
+        return plugin_objects.add_object.call_args.kwargs['scan_fields']
+
+    def test_defaults_to_present_and_creates_device_when_unset(self, monkeypatch):
+        """Backward compatibility: an import saved before these settings existed
+        (no RSTIMPRT_counts_as_present/RSTIMPRT_creates_device keys at all) must
+        behave exactly as today - both default to True."""
+        scan_fields = self._run(monkeypatch, {})
+        assert scan_fields.presence is True
+        assert scan_fields.createsDevice is True
+
+    def test_counts_as_present_disabled(self, monkeypatch):
+        scan_fields = self._run(monkeypatch, {'RSTIMPRT_counts_as_present': False})
+        assert scan_fields.presence is False
+        assert scan_fields.createsDevice is True
+
+    def test_creates_device_disabled(self, monkeypatch):
+        scan_fields = self._run(monkeypatch, {'RSTIMPRT_creates_device': False})
+        assert scan_fields.presence is True
+        assert scan_fields.createsDevice is False
+
+    def test_both_disabled_for_pure_enrichment_import(self, monkeypatch):
+        """The exact scenario reported: an identity/inventory source (e.g. DHCP
+        lease records) that should update known devices without asserting
+        presence or ever originating a new one."""
+        scan_fields = self._run(
+            monkeypatch,
+            {'RSTIMPRT_counts_as_present': False, 'RSTIMPRT_creates_device': False},
+        )
+        assert scan_fields.presence is False
+        assert scan_fields.createsDevice is False
+
+    def test_same_scan_fields_instance_reused_across_records(self, monkeypatch):
+        """Per-import, not per-record: every record from one import shares
+        the identical ScanFields instance rather than rebuilding it."""
+        fake_response = MagicMock()
+        fake_response.json.return_value = [
+            {'mac': 'aa:bb:cc:dd:ee:01', 'ip': '10.0.0.1'},
+            {'mac': 'aa:bb:cc:dd:ee:02', 'ip': '10.0.0.2'},
+        ]
+        monkeypatch.setattr(rest_import, 'make_request', lambda *a, **kw: fake_response)
+        cfg = {
+            'RSTIMPRT_name': 'test',
+            'RSTIMPRT_url': 'https://example.test/api',
+            'RSTIMPRT_method': 'GET',
+            'RSTIMPRT_device_path': '',
+            'RSTIMPRT_scanMac': 'mac',
+            'RSTIMPRT_scanLastIP': 'ip',
+            'RSTIMPRT_counts_as_present': False,
+        }
+        plugin_objects = MagicMock()
+
+        rest_import.process_import(cfg, plugin_objects)
+
+        assert plugin_objects.add_object.call_count == 2
+        first = plugin_objects.add_object.call_args_list[0].kwargs['scan_fields']
+        second = plugin_objects.add_object.call_args_list[1].kwargs['scan_fields']
+        assert first is second

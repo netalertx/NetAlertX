@@ -9,7 +9,7 @@ from pytz import timezone
 INSTALL_PATH = os.getenv('NETALERTX_APP', '/app')
 sys.path.extend([f"{INSTALL_PATH}/server/plugins", f"{INSTALL_PATH}/server"])
 
-from plugin_helper import Plugin_Objects, decode_settings_base64, normalize_mac  # noqa: E402
+from plugin_helper import Plugin_Objects, ScanFields, decode_settings_base64, normalize_mac  # noqa: E402
 from logger import mylog, Logger  # noqa: E402
 from helper import get_setting_value  # noqa: E402
 from const import logPath  # noqa: E402
@@ -79,6 +79,12 @@ def process_import(cfg, plugin_objects):
     mac_field = cfg.get('RSTIMPRT_scanMac', '').strip()
     ip_field = cfg.get('RSTIMPRT_scanLastIP', '').strip()
     fake_mac = bool(cfg.get('RSTIMPRT_fake_mac', False))
+    # Defaults preserve today's behavior for every import saved before these
+    # existed - "on" is the only backward-compatible default for both.
+    counts_as_present = bool(cfg.get('RSTIMPRT_counts_as_present', True))
+    creates_device = bool(cfg.get('RSTIMPRT_creates_device', True))
+    # Same for every record from this one import - built once, not per-record.
+    scan_fields = ScanFields(presence=counts_as_present, createsDevice=creates_device)
 
     mylog('none', [f'[{pluginName}] {name}'])
 
@@ -133,6 +139,7 @@ def process_import(cfg, plugin_objects):
             helpVal2    = result['parent_port'],
             helpVal3    = result['site'],
             helpVal4    = result['vlan'],
+            scan_fields = scan_fields,
         )
         imported += 1
 

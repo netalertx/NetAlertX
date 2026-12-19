@@ -868,7 +868,11 @@ def create_new_devices(db):
 
         # Preserve raw values to determine source attribution
         raw_name = str(scanName).strip() if scanName else ""
+        if raw_name.lower() in NULL_EQUIVALENTS:
+            raw_name = ""
         raw_vendor = str(scanVendor).strip() if scanVendor else ""
+        if raw_vendor.lower() in NULL_EQUIVALENTS:
+            raw_vendor = ""
         raw_ip = str(scanLastIP).strip() if scanLastIP else ""
         if raw_ip.lower() in NULL_EQUIVALENTS:
             raw_ip = ""
@@ -881,12 +885,27 @@ def create_new_devices(db):
         raw_parent_port = str(scanParentPort).strip() if scanParentPort else ""
         if raw_parent_port.lower() in NULL_EQUIVALENTS:
             raw_parent_port = ""
+        raw_site = str(scanSite).strip() if scanSite else ""
+        if raw_site.lower() in NULL_EQUIVALENTS:
+            raw_site = ""
+        raw_type = str(scanType).strip() if scanType else ""
+        if raw_type.lower() in NULL_EQUIVALENTS:
+            raw_type = ""
 
-        # Handle NoneType
+        # Handle NoneType / null-equivalent sentinels (including the
+        # ScanFields "null" not-supplied sentinel - see
+        # docs/PLUGINS_DEV_DATA_CONTRACT.md's dedicated scan fields section.
+        # A dedicated field left unset on this row must fall back to the
+        # same default an entirely-unmapped column already gets, not be
+        # stored as the literal text "null" - this is the creation-path
+        # counterpart to update_devices_data_from_scan()'s own FIELD_SPECS
+        # empty_values: NULL_EQUIVALENTS guard, which already protects
+        # every one of these fields for an *existing* device, just not a
+        # newly-created one.
         scanName = raw_name if raw_name else "(unknown)"
-        scanType = (
-            str(scanType).strip() if scanType else get_setting_value("NEWDEV_devType")
-        )
+        scanVendor = raw_vendor
+        scanType = raw_type if raw_type else get_setting_value("NEWDEV_devType")
+        scanSite = raw_site
         scanParentMAC = raw_parent_mac
         scanParentMAC = (
             scanParentMAC
