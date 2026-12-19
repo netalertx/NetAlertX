@@ -4,9 +4,11 @@ import sys
 import re
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
+from email.mime.image import MIMEImage
 from email.header import Header
 from email.utils import parseaddr
 from email.utils import formatdate
+from uuid import uuid4
 import smtplib
 import socket
 import ssl
@@ -114,6 +116,35 @@ def check_config():
 
 
 # -------------------------------------------------------------------------------
+def attach_report_body(msg, message_html, message_text):
+    """Embed the bundled logo for SMTP without loading remote content."""
+    msg.attach(MIMEText(message_text, 'plain'))
+    logo_url = "https://netalertx.com/NetAlertX_logo.png"
+    if logo_url not in message_html:
+        msg.attach(MIMEText(message_html, 'html'))
+        return
+
+    try:
+        with open(os.path.join(INSTALL_PATH, "front", "img", "NetAlertX_logo.png"), "rb") as logo:
+            image = MIMEImage(logo.read(), _subtype="png")
+    except OSError:
+        # Keep notifications working, without a remote image fallback.
+        mylog('none', '[SMTP] Bundled logo unavailable; sending without logo.')
+        logo_tag = (r"""<img\b[^>]*\s+src\s*=\s*(["']?)"""
+                    + re.escape(logo_url) + r"\1(?=[\s/>])[^>]*>")
+        message_html = re.sub(logo_tag, "", message_html, flags=re.IGNORECASE).replace(logo_url, "")
+        msg.attach(MIMEText(message_html, 'html'))
+        return
+
+    cid = f"<{uuid4().hex}@netalertx.invalid>"
+    image.add_header("Content-ID", cid)
+    image.add_header("Content-Disposition", "inline", filename="NetAlertX_logo.png")
+    related = MIMEMultipart("related", type="text/html")
+    related.attach(MIMEText(message_html.replace(logo_url, "cid:" + cid[1:-1]), 'html'))
+    related.attach(image)
+    msg.attach(related)
+
+
 def send(pHTML, pText):
 
     mylog('debug', [f'[{pluginName}] SMTP_REPORT_TO: {hide_email(str(get_setting_value("SMTP_REPORT_TO")))} SMTP_USER: {hide_email(str(get_setting_value("SMTP_USER")))}'])
@@ -155,8 +186,7 @@ def send(pHTML, pText):
         msg['To']       = mail_addr
         msg['Date']     = formatdate(localtime=True)
 
-        msg.attach(MIMEText(message_text, 'plain'))
-        msg.attach(MIMEText(message_html, 'html'))
+        attach_report_body(msg, message_html, message_text)
 
         # Set a timeout for the SMTP connection (in seconds)
         smtp_timeout = 30

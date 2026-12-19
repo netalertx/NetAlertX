@@ -78,7 +78,9 @@ function loadEventsData() {
           eveMac:   mac,  // local const from getMac() above
           dateFrom: start,
           dateTo:   end,
-          limit:    500,
+          // No limit: the table below loads the whole result set client-side
+          // and offers an "All" page length. Sending a limit here would cap
+          // the history server-side while the UI still claims to show all.
           sort:     [{ field: "eveDateTime", order: "desc" }]
         }
       }
