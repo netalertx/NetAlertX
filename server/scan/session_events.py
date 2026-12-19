@@ -439,15 +439,14 @@ def insert_events(db, all_plugins=None):
 # -------------------------------------------------------------------------------
 def insertOnlineHistory(db):
     """Compute per-status device counts from DevicesView for the current scan and
-    append them as one row to Online_History, feeding the Presence page's chart.
+    append them as one row to Online_History, feeding the Presence page's chart
+    and (via sql_devices_stats) the MQTT publisher's device-count sensors.
 
-    archivedDevices/onlineDevices/offlineDevices are each counted directly via
-    db_helper.get_device_conditions()'s canonical status conditions (the same
-    ones backing the Device Cards tiles) rather than derived by subtraction -
-    devPresentLastScan is not reset when a device is archived, so an
-    archived-but-still-present device would otherwise be counted in both
-    archivedDevices and onlineDevices and double-subtracted from allDevices,
-    undercounting offlineDevices (and occasionally driving it negative).
+    All five counts are computed directly via db_helper.get_device_conditions()'s
+    canonical status conditions (the same ones backing the Device Cards tiles),
+    so Online_History's numbers stay consistent with the live UI dashboard and
+    Prometheus /metrics, which already derive from the same canonical
+    definitions via get_sql_devices_tiles().
     """
     sql = db.sql  # TO-DO: Implement sql object
 
@@ -456,10 +455,10 @@ def insertOnlineHistory(db):
     # Query to fetch all relevant device counts in one go
     query = f"""
     SELECT
-        COUNT(*) AS allDevices,
+        COALESCE(SUM(CASE WHEN {get_device_condition_clause('all')} THEN 1 ELSE 0 END), 0) AS allDevices,
         COALESCE(SUM(CASE WHEN {get_device_condition_clause('archived')} THEN 1 ELSE 0 END), 0) AS archivedDevices,
         COALESCE(SUM(CASE WHEN {get_device_condition_clause('connected')} THEN 1 ELSE 0 END), 0) AS onlineDevices,
-        COALESCE(SUM(CASE WHEN devPresentLastScan = 0 AND devAlertDown = 1 AND devIsSleeping = 0 THEN 1 ELSE 0 END), 0) AS downDevices,
+        COALESCE(SUM(CASE WHEN {get_device_condition_clause('down')} THEN 1 ELSE 0 END), 0) AS downDevices,
         COALESCE(SUM(CASE WHEN {get_device_condition_clause('offline')} THEN 1 ELSE 0 END), 0) AS offlineDevices
     FROM DevicesView
     """

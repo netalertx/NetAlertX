@@ -2305,7 +2305,7 @@ except Exception as e:
 # is_authorized()'s allow_query_token parameter and mcp_endpoint.check_auth())
 # and the app's own request log must never contain a real credential value
 # regardless of which route it came in on.
-_QUERY_TOKEN_RE = re.compile(r'(token=)[^&\s"]+')
+_QUERY_TOKEN_RE = re.compile(r'(token=)[^&\s]+')
 
 
 class RedactQueryTokenFilter(logging.Filter):

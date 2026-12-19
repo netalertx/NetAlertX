@@ -177,6 +177,20 @@ class TestRedactQueryTokenFilter:
         api_mod.RedactQueryTokenFilter().filter(record)
         assert record.args[0] == 'GET /mcp/sse?client=abc&token=<redacted>&foo=bar HTTP/1.1'
 
+    def test_redacts_token_containing_quote_character(self):
+        """A literal quote inside the token value must not truncate the match
+        early and leave the remainder of the credential in the log."""
+        record = _record_with_args('GET /mcp/sse?token=sec"ret HTTP/1.1', '200', '-')
+        api_mod.RedactQueryTokenFilter().filter(record)
+        assert record.args[0] == 'GET /mcp/sse?token=<redacted> HTTP/1.1'
+        assert 'sec' not in record.getMessage() and 'ret' not in record.getMessage()
+
+    def test_redacts_token_starting_with_quote(self):
+        record = _record_with_args('GET /mcp/sse?token="supersecret HTTP/1.1', '200', '-')
+        api_mod.RedactQueryTokenFilter().filter(record)
+        assert record.args[0] == 'GET /mcp/sse?token=<redacted> HTTP/1.1'
+        assert 'supersecret' not in record.getMessage()
+
     def test_no_token_leaves_request_line_unchanged(self):
         record = _record_with_args('GET /mcp/sse HTTP/1.1', '200', '-')
         api_mod.RedactQueryTokenFilter().filter(record)
