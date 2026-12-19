@@ -283,14 +283,24 @@ def decode_textarea_escapes(value):
     decode for any consumer that wants the real, multi-line value back.
     Falls back to the raw value if it isn't valid escaped-JSON content (e.g.
     legacy data saved before this existed, or a real multi-line value set
-    directly via an environment variable override).
+    directly via an environment variable override), or if it decodes to a
+    lone UTF-16 surrogate (e.g. a "\\ud800" escape with no matching low
+    surrogate) - valid JSON syntax, but not a valid Unicode scalar value, so
+    a later strict UTF-8 write (e.g. the notification report writer) would
+    crash on it. Decoding is only ever a display/consumption nicety here;
+    it's never worth crashing the caller over.
     """
     if not isinstance(value, str) or value == "":
         return value
     try:
-        return json.loads(f'"{value}"')
+        decoded = json.loads(f'"{value}"')
     except (json.JSONDecodeError, ValueError):
         return value
+    try:
+        decoded.encode("utf-8")
+    except UnicodeEncodeError:
+        return value
+    return decoded
 
 
 # -------------------------------------------------------------------------------

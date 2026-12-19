@@ -56,6 +56,28 @@ class TestDecodeTextareaEscapes:
         assert decode_textarea_escapes(None) is None
         assert decode_textarea_escapes(5) == 5
 
+    def test_lone_surrogate_falls_back_to_raw_value(self):
+        """A "\\ud800" escape with no matching low surrogate is valid JSON
+        syntax but not a valid Unicode scalar value - json.loads() happily
+        returns it, but encoding it to UTF-8 later (e.g. the notification
+        report writer's strict text-file write) would raise
+        UnicodeEncodeError. Must fall back to the raw value instead of
+        handing the caller a string that will crash on write."""
+        value_with_lone_surrogate = "good text\\ud800more text"
+        result = decode_textarea_escapes(value_with_lone_surrogate)
+        assert result == value_with_lone_surrogate
+        result.encode("utf-8")  # must not raise
+
+    def test_valid_surrogate_pair_still_decodes(self):
+        """A properly paired surrogate (a real non-BMP character, e.g.
+        an emoji) is valid UTF-8-encodable text and must still decode -
+        the fix must reject only an unpaired surrogate, not all \\uXXXX
+        escapes in that range."""
+        value_with_emoji = json.dumps("before\U0001F600after")[1:-1]
+        result = decode_textarea_escapes(value_with_emoji)
+        assert result == "before\U0001F600after"
+        result.encode("utf-8")  # must not raise
+
 
 class TestSettingValueToPythonTypeTextareaDecoding:
     def test_textarea_string_setting_decodes_escaped_newlines(self):
@@ -67,6 +89,18 @@ class TestSettingValueToPythonTypeTextareaDecoding:
     def test_textarea_with_no_escapes_is_unaffected(self):
         value = setting_value_to_python_type(TEXTAREA_STRING_SET_TYPE, "{devName} - {eveIp}")
         assert value == "{devName} - {eveIp}"
+
+    def test_textarea_with_lone_surrogate_is_usable_by_the_report_writer(self):
+        """End-to-end guard for the path get_setting_value() takes for
+        NTFPRCS_TEXT_TEMPLATE_* - the value this returns is later written to
+        a strict-UTF-8 text file by send_api()/write_file()
+        (notification_instance.py). A lone surrogate must never reach that
+        write, or it crashes the whole main loop (helper.py's
+        decode_textarea_escapes() falls back to raw to prevent this)."""
+        value = setting_value_to_python_type(
+            TEXTAREA_STRING_SET_TYPE, "{devName}\\ud800\\n{eveIp}"
+        )
+        value.encode("utf-8")  # must not raise
 
     def test_plain_input_string_setting_is_not_decoded(self):
         """Only the textarea elementType is ever JSON-escaped on save by
