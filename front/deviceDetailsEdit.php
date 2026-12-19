@@ -342,7 +342,12 @@ function getDeviceData() {
                   // Keep raw values for option matching; generateFormHtml escapes
                   // values where they are inserted into HTML.
 
-                  // Generate the input field HTML
+                  // For an existing device, fieldData is the device's own stored
+                  // value (e.g. a real devComments string), never passed through
+                  // settings_utils.js's save-time JSON escaping - decoding it as
+                  // if it were a Settings-page value would corrupt a literal
+                  // backslash in it. Only decode when mac == "new", where this
+                  // falls back to the NEWDEV_* setting's own (escaped) default.
                   const inputFormHtml = `<div class="form-group col-xs-12">
                         <label id="${setting.setKey}_label" class="${obj.labelClasses}" > ${setting.setName}
                           <i my-set-key="${setting.setKey}"
@@ -352,7 +357,7 @@ function getDeviceData() {
                           </i>
                         </label>
                         <div class="${obj.inputClasses}">
-                          ${generateFormHtml(settingsData, setting, fieldData.toString(), fieldOptionsOverride, null, mac == "new")}
+                          ${generateFormHtml(settingsData, setting, fieldData.toString(), fieldOptionsOverride, null, mac == "new", mac == "new")}
                           ${inlineControl}
                         </div>
                       </div>`;

@@ -274,6 +274,26 @@ def get_setting_value(key, default="", use_cache=True):
 
 
 # -------------------------------------------------------------------------------
+def decode_textarea_escapes(value):
+    """Decode the JSON-string-body escaping front/js/settings_utils.js applies
+    to a textarea setting on save (`JSON.stringify(value).slice(1, -1)`), e.g.
+    turning a stored literal "\\n" back into a real newline. Needed because
+    app.conf stores one setting per line, so a multi-line textarea value must
+    be escaped onto a single line before it's written - this is the matching
+    decode for any consumer that wants the real, multi-line value back.
+    Falls back to the raw value if it isn't valid escaped-JSON content (e.g.
+    legacy data saved before this existed, or a real multi-line value set
+    directly via an environment variable override).
+    """
+    if not isinstance(value, str) or value == "":
+        return value
+    try:
+        return json.loads(f'"{value}"')
+    except (json.JSONDecodeError, ValueError):
+        return value
+
+
+# -------------------------------------------------------------------------------
 #  Convert the setting value to the corresponding python type
 def setting_value_to_python_type(set_type, set_value):
     value = "----not processed----"
@@ -312,6 +332,8 @@ def setting_value_to_python_type(set_type, set_value):
         "datatable",
     ]:
         value = reverseTransformers(str(set_value), transformers)
+        if elementType == "textarea":
+            value = decode_textarea_escapes(value)
 
     elif dataType == "integer" and (elementType == "input" or elementType == "select"):
         # handle storing/retrieving boolean values as 1/0
