@@ -108,3 +108,56 @@ class TestSettingValueToPythonTypeTextareaDecoding:
         be left alone, not treated as an escape sequence."""
         value = setting_value_to_python_type(INPUT_STRING_SET_TYPE, "C:\\new_folder")
         assert value == "C:\\new_folder"
+
+    def test_skip_textarea_decode_preserves_env_override_value(self):
+        """An environment-variable-overridden textarea setting was never
+        passed through settings_utils.js's save-time JSON escaping - a
+        literal "C:\\new_folder" value set this way must not be
+        reinterpreted as an escape sequence."""
+        value = setting_value_to_python_type(
+            TEXTAREA_STRING_SET_TYPE, "C:\\new_folder", skip_textarea_decode=True
+        )
+        assert value == "C:\\new_folder"
+
+    def test_skip_textarea_decode_defaults_to_false(self):
+        """Existing callers (e.g. plugin_utils.py) that don't pass the new
+        parameter must keep decoding, unchanged."""
+        value = setting_value_to_python_type(TEXTAREA_STRING_SET_TYPE, "a\\nb")
+        assert value == "a\nb"
+
+
+class TestGetSettingValueSkipsDecodeForEnvOverride:
+    """get_setting_value() must thread conf.mySettings's own
+    overriddenByEnv flag (tuple index 8) through to
+    setting_value_to_python_type() so an env-set textarea value is never
+    run through decode_textarea_escapes()."""
+
+    def test_env_overridden_textarea_value_is_not_decoded(self, monkeypatch):
+        import helper as helper_module
+        import conf
+
+        helper_module.SETTINGS_SECONDARYCACHE.clear()
+        monkeypatch.setattr(
+            conf,
+            "mySettings",
+            [("NEWDEV_devComments", "name", "desc", TEXTAREA_STRING_SET_TYPE,
+              "options", "C:\\new_folder", "group", "[]", 1)],
+            raising=False,
+        )
+        value = helper_module.get_setting_value("NEWDEV_devComments")
+        assert value == "C:\\new_folder"
+
+    def test_non_overridden_textarea_value_still_decodes(self, monkeypatch):
+        import helper as helper_module
+        import conf
+
+        helper_module.SETTINGS_SECONDARYCACHE.clear()
+        monkeypatch.setattr(
+            conf,
+            "mySettings",
+            [("NEWDEV_devComments", "name", "desc", TEXTAREA_STRING_SET_TYPE,
+              "options", "a\\nb", "group", "[]", 0)],
+            raising=False,
+        )
+        value = helper_module.get_setting_value("NEWDEV_devComments")
+        assert value == "a\nb"
