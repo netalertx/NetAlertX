@@ -10,6 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 NEWDEV_CONFIG = ROOT / "server/plugins/newdev_template/config.json"
+COMMON_JS = ROOT / "front/js/common.js"
 SETTINGS_UTILS = ROOT / "front/js/settings_utils.js"
 
 sys.path.insert(0, str(ROOT / "test"))
@@ -52,30 +53,63 @@ def _generate_options_html(options, selected_values):
     script = r"""
         const fs = require('node:fs');
         const vm = require('node:vm');
-        const sourcePath = process.argv[1];
+        const commonSourcePath = process.argv[1];
+        const sourcePath = process.argv[2];
         const payload = JSON.parse(fs.readFileSync(0, 'utf8'));
         const options = payload.options;
         let captured = '';
+        const jq = {
+          on: () => jq,
+          ready: () => jq,
+          click: () => jq,
+          change: () => jq,
+          each: () => jq,
+          attr: () => '',
+          val: () => '',
+          text: () => '',
+          html: () => '',
+          append: () => jq,
+          addClass: () => jq,
+          removeClass: () => jq,
+          hide: () => jq,
+          show: () => jq,
+          prop: () => jq,
+          find: () => jq,
+          closest: () => jq,
+          replaceWith: html => { captured = html; },
+          length: 0,
+        };
         function $(target) {
-          return { replaceWith: html => { captured = html; } };
+          return jq;
         }
         const context = {
           console,
           setTimeout: () => 0,
+          setInterval: () => 0,
+          window: { addEventListener: () => 0 },
+          document: {
+            addEventListener: () => 0,
+            createElement: () => ({}),
+            head: { appendChild: () => 0 },
+          },
+          navigator: {},
+          location: {},
           $,
           encodeSpecialChars: value => value,
           getString: key => key,
           getSetting: () => '',
           CryptoJS: {},
           btoa: value => Buffer.from(value).toString('base64'),
+          atob: value => Buffer.from(value, 'base64').toString(),
         };
         vm.createContext(context);
+        vm.runInContext(fs.readFileSync(commonSourcePath, 'utf8'), context, { filename: commonSourcePath });
         vm.runInContext(fs.readFileSync(sourcePath, 'utf8'), context, { filename: sourcePath });
         context.generateOptions(options, payload.selectedValues, null, [], 'placeholder');
         process.stdout.write(captured);
     """
     result = subprocess.run(
-        [node, "-e", script, str(SETTINGS_UTILS)],
+        [node, "-e", script, str(COMMON_JS), str(SETTINGS_UTILS)],
         cwd=ROOT,
         input=json.dumps({"options": options, "selectedValues": selected_values}),
         capture_output=True,
@@ -107,3 +141,13 @@ def test_legacy_mixed_case_internet_setting_is_preselected():
         "Parent Node dropdown must pre-select the lowercase internet option for a legacy "
         f"mixed-case stored setting; generated HTML was: {html}"
     )
+
+
+def test_non_mac_option_values_remain_case_sensitive():
+    """Case-insensitive matching does not apply to arbitrary non-MAC option values."""
+    html = _generate_options_html(
+        [{"name": "Example", "id": "CaseSensitive"}],
+        ["casesensitive"],
+    )
+
+    assert "selected" not in html

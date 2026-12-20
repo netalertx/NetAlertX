@@ -1002,6 +1002,12 @@ function generateOptions(options, valuesArray, targetField, transformers, placeh
     return indexA - indexB;
   });
 
+  const canonicalMacValues = new Set(
+    valuesArray
+      .filter(value => typeof value === 'string' && isValidMac(value))
+      .map(value => value.toLowerCase())
+  );
+
   resultArray.forEach(function(item) {
     let labelName = item.name;
 
@@ -1009,8 +1015,14 @@ function generateOptions(options, valuesArray, targetField, transformers, placeh
       labelName = reverseTransformers(labelName, transformers);
     }
 
+    const exactMatch = valuesArray.includes(item.id);
+    const caseInsensitiveMacMatch =
+      typeof item.id === 'string' &&
+      isValidMac(item.id) &&
+      canonicalMacValues.has(item.id.toLowerCase());
+
     // Always include selected if options are used as a source
-    let selected = options.length !== 0 && valuesArray.includes(item.id) ? 'selected' : '';
+    let selected = options.length !== 0 && (exactMatch || caseInsensitiveMacMatch) ? 'selected' : '';
 
     optionsHtml += `<option class="${cssClass}" value="${encodeSpecialChars(item.id)}" ${selected}>${encodeSpecialChars(labelName)}</option>`;
   });
