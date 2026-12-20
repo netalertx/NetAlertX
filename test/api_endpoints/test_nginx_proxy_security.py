@@ -140,22 +140,29 @@ def test_nginx_proxy_security_block_server_docs():
 
 def test_nginx_does_not_log_mcp_token_in_query_string():
     """
-    GET /app/mcp/sse?token=<marker> must 404 (nginx has no /app/ location of
-    its own - see docs/API_MCP.md, the real MCP SSE endpoint is reached
-    directly on BACKEND_PORT) without the marker token appearing in nginx's
-    own access/error logs. Regression guard for the `location ^~ /app/mcp/`
-    block in netalertx.conf.template - without it, this exact request shape
-    reaches the default static-file handler, which logs the full request
-    line (including the query string) before returning 404.
+    Both Streamable HTTP (/mcp, /app/mcp, /server/mcp) and legacy subpaths
+    (/mcp/sse, /app/mcp/sse, /server/mcp/sse) carrying ?token=<marker> must
+    never record the marker token in nginx's own access/error logs.
     """
     marker = "nginx-mcp-log-leak-test-marker"
-    url = f"http://localhost:{PORT}/app/mcp/sse?token={marker}"
-    try:
-        response = http_get(url)
-    except requests.exceptions.ConnectionError:
-        pytest.fail("Could not connect to Nginx. Is it running?")
-
-    assert response.status_code == 404, f"Expected 404 for unrouted /app/mcp/sse, got {response.status_code}"
+    cases = [
+        (f"http://localhost:{PORT}/mcp?token={marker}", None, 404),
+        (f"http://localhost:{PORT}/mcp/sse?token={marker}", None, 404),
+        (f"http://localhost:{PORT}/app/mcp?token={marker}", None, 404),
+        (f"http://localhost:{PORT}/app/mcp/sse?token={marker}", None, 404),
+        (f"http://localhost:{PORT}/server/mcp?token={marker}", None, 403),
+        (f"http://localhost:{PORT}/server/mcp/sse?token={marker}", None, 403),
+        (f"http://localhost:{PORT}/server/mcp?token={marker}", {"Sec-Fetch-Site": "same-origin"}, None),
+    ]
+    for url, headers, expected_status in cases:
+        try:
+            response = http_get(url, headers=headers)
+        except requests.exceptions.ConnectionError:
+            pytest.fail("Could not connect to Nginx. Is it running?")
+        if expected_status is not None:
+            assert response.status_code == expected_status, (
+                f"Expected {expected_status} for {url}, got {response.status_code}"
+            )
 
     checked_any = False
     for log_path in ("/tmp/log/nginx-access.log", "/tmp/log/nginx-error.log"):
@@ -165,8 +172,8 @@ def test_nginx_does_not_log_mcp_token_in_query_string():
         with open(log_path, "r", errors="replace") as f:
             content = f.read()
         assert marker not in content, (
-            f"Found the token marker in {log_path} - the /app/mcp/ location "
-            "is not suppressing access/error logging for this path"
+            f"Found the token marker in {log_path} - the MCP nginx locations "
+            "are not suppressing access/error logging for all MCP paths"
         )
 
     if not checked_any:
