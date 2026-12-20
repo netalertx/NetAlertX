@@ -143,9 +143,18 @@ def ensure_mac_lowercase_triggers(sql):
         sql.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND name='trg_lowercase_mac_insert'")
         if not sql.fetchone():
             mylog("verbose", ["[db_upgrade] Creating trigger 'trg_lowercase_mac_insert'"])
+            # WHEN guard: an unconditional UPDATE here would fire on every
+            # single device creation, even when the inserted values are
+            # already lowercase. AppEvents' own insert/update triggers treat
+            # that nested UPDATE as a genuine Devices "update" app-event,
+            # which the workflow engine (server/workflows/triggers.py) matches
+            # purely by object type + event type - so a plain create could
+            # spuriously activate an enabled Devices/update workflow. Only
+            # fire when something actually needs lowercasing.
             sql.execute("""
                 CREATE TRIGGER trg_lowercase_mac_insert
                 AFTER INSERT ON Devices
+                WHEN (NEW.devMac GLOB '*[A-Z]*') OR (NEW.devParentMAC GLOB '*[A-Z]*')
                 BEGIN
                     UPDATE Devices
                     SET devMac = LOWER(NEW.devMac),
@@ -274,13 +283,12 @@ def cleanup_existing_default_devParentRelType(sql) -> bool:
 
 def cleanup_existing_mixed_case_macs(sql) -> bool:
     """
-    One-time/idempotent repair for devMac/devParentMAC values stored with
-    uppercase characters - from before trg_lowercase_mac_insert/update
-    existed, or while they were non-functional (ensure_mac_lowercase_triggers()
-    is called again after AppEvent_obj, which drops every trigger in the
-    database, to keep these two alive). Safe against devMac's PRIMARY KEY
-    COLLATE NOCASE constraint: two rows differing only by case can never
-    have coexisted, so lowercasing one cannot collide with another.
+    One-time/idempotent repair that lowercases any devMac or devParentMAC
+    value currently containing uppercase characters. Safe against devMac's
+    PRIMARY KEY COLLATE NOCASE constraint: two rows differing only by case
+    can never coexist, so lowercasing one cannot collide with another.
+    Returns True on success (including a no-op when nothing matches),
+    False if a statement raised.
     """
     try:
         sql.execute("UPDATE Devices SET devMac = LOWER(devMac) WHERE devMac GLOB '*[A-Z]*'")

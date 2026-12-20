@@ -347,7 +347,12 @@ function getDeviceData() {
                   // settings_utils.js's save-time JSON escaping - decoding it as
                   // if it were a Settings-page value would corrupt a literal
                   // backslash in it. Only decode when mac == "new", where this
-                  // falls back to the NEWDEV_* setting's own (escaped) default.
+                  // falls back to the NEWDEV_* setting's own (escaped) default -
+                  // unless that default is environment-overridden, in which case
+                  // it's a raw env-var string that never went through the same
+                  // escaping pipeline either, so decoding it would be just as
+                  // wrong as decoding an existing device's own value.
+                  const decodeEscapedText = mac == "new" && !setting.setOverriddenByEnv;
                   const inputFormHtml = `<div class="form-group col-xs-12">
                         <label id="${setting.setKey}_label" class="${obj.labelClasses}" > ${setting.setName}
                           <i my-set-key="${setting.setKey}"
@@ -357,7 +362,7 @@ function getDeviceData() {
                           </i>
                         </label>
                         <div class="${obj.inputClasses}">
-                          ${generateFormHtml(settingsData, setting, fieldData.toString(), fieldOptionsOverride, null, mac == "new", mac == "new")}
+                          ${generateFormHtml(settingsData, setting, fieldData.toString(), fieldOptionsOverride, null, mac == "new", decodeEscapedText)}
                           ${inlineControl}
                         </div>
                       </div>`;

@@ -1,6 +1,6 @@
 ---
 name: phased-migration
-description: Read before running any multi-step, multi-unit migration in this repo (a frontend rewrite, a multi-stage dependency upgrade, a schema migration touching several call sites) that spans more than one PR or more than a few days. Covers the tracking apparatus that catches "looks done" silently meaning "mostly done": a status tracker, one doc per migration unit, a cross-unit parity matrix, and a three-stage Plan/Review/Acceptance gate where the reviewer is never the implementer.
+description: 'Read before running any multi-step, multi-unit migration in this repo (a frontend rewrite, a multi-stage dependency upgrade, a schema migration touching several call sites) that spans more than one PR or more than a few days. Covers the tracking apparatus that catches "looks done" silently meaning "mostly done": a status tracker, one doc per migration unit, a cross-unit parity matrix, and a three-stage Plan/Review/Acceptance gate where the reviewer is never the implementer.'
 ---
 
 # Phased Migration Methodology

@@ -104,17 +104,22 @@ class PluginObjectInstance:
 
     def getStats(self, foreign_key=None):
         """Per-plugin row counts across Objects, Events, and History tables.
-        Optionally scoped to a specific foreignKey (e.g. MAC address)."""
+        Optionally scoped to a specific foreignKey (e.g. MAC address).
+        Matches case-insensitively: foreignKey isn't normalized to the same
+        case Devices.devMac is (and isn't always a device MAC at all), so a
+        caller passing a device's current (lowercase) devMac must still find
+        historical rows recorded under its original, possibly mixed-case,
+        value."""
         if foreign_key:
             sql = """
                 SELECT 'objects' AS tableName, plugin, COUNT(*) AS cnt
-                  FROM Plugins_Objects WHERE foreignKey = ? GROUP BY plugin
+                  FROM Plugins_Objects WHERE LOWER(foreignKey) = LOWER(?) GROUP BY plugin
                 UNION ALL
                 SELECT 'events', plugin, COUNT(*)
-                  FROM Plugins_Events WHERE foreignKey = ? GROUP BY plugin
+                  FROM Plugins_Events WHERE LOWER(foreignKey) = LOWER(?) GROUP BY plugin
                 UNION ALL
                 SELECT 'history', plugin, COUNT(*)
-                  FROM Plugins_History WHERE foreignKey = ? GROUP BY plugin
+                  FROM Plugins_History WHERE LOWER(foreignKey) = LOWER(?) GROUP BY plugin
             """
             return self._fetchall(sql, (foreign_key, foreign_key, foreign_key))
         else:

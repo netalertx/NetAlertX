@@ -4,10 +4,8 @@ Regression tests for mixed-case devMac/devParentMAC normalization (issue #1935).
 Tests verify that:
 - A one-time cleanup lowercases existing mixed-case devMac/devParentMAC
   values, is idempotent, and leaves already-lowercase values untouched.
-- trg_lowercase_mac_insert/trg_lowercase_mac_update actually survive
-  AppEvent_obj's unconditional trigger wipe (database.py's initDB() call
-  order) - the root cause of the reporter's own "triggers logged as
-  created, then absent from sqlite_master" observation.
+- trg_lowercase_mac_insert/trg_lowercase_mac_update survive AppEvent_obj's
+  unconditional trigger wipe (database.py's initDB() call order).
 - Once surviving, the triggers still lowercase a future mixed-case write.
 """
 
@@ -25,11 +23,13 @@ sys.path.extend([f"{INSTALL_PATH}/server/plugins", f"{INSTALL_PATH}/server"])
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "server"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+from database import DB  # noqa: E402
 from db.db_upgrade import (  # noqa: E402
     ensure_mac_lowercase_triggers,
     cleanup_existing_mixed_case_macs,
 )
-from db_test_helpers import make_db, DummyDB  # noqa: E402
+from db_test_helpers import make_db, make_device_dict, insert_device_from_dict, DummyDB  # noqa: E402
+from workflows.app_events import AppEvent_obj  # noqa: E402
 
 _APP_SQL_PATH = os.path.join(
     os.path.dirname(__file__), "..", "..", "server", "db", "schema", "app.sql"
@@ -38,95 +38,71 @@ _APP_SQL_PATH = os.path.join(
 
 @pytest.fixture
 def temp_db():
-    """Create a temporary database for testing"""
-    fd, db_path = tempfile.mkstemp(suffix='.db')
-    os.close(fd)
-
-    conn = sqlite3.connect(db_path)
-    cursor = conn.cursor()
-
-    cursor.execute("""
-        CREATE TABLE Devices (
-            devMac TEXT PRIMARY KEY COLLATE NOCASE,
-            devParentMAC TEXT,
-            devParentMACSource TEXT
-        )
-    """)
-
-    conn.commit()
-
-    yield cursor, conn
-
+    """In-memory Devices database (via the shared make_db() factory), as a
+    (cursor, connection) pair for tests that run raw SQL directly."""
+    conn = make_db()
+    yield conn.cursor(), conn
     conn.close()
-    os.unlink(db_path)
+
+
+def _row_by_rowid(cursor, *columns):
+    """Fetch the given columns for the row at rowid 1, as a plain tuple -
+    avoids a devMac lookup, which would match case-insensitively (COLLATE
+    NOCASE) and mask a failure to actually lowercase it. make_db()'s
+    connection sets row_factory to sqlite3.Row, which isn't tuple-equal by
+    default, so the result is converted explicitly."""
+    cursor.execute(f"SELECT {', '.join(columns)} FROM Devices WHERE rowid = 1")
+    return tuple(cursor.fetchone())
 
 
 class TestCleanupExistingMixedCaseMacs:
     """Test suite for the one-time/idempotent devMac/devParentMAC repair migration"""
 
     def test_cleanup_lowercases_mixed_case_devmac(self, temp_db):
+        """A mixed-case devMac is rewritten to lowercase."""
         cursor, conn = temp_db
+        mixed_case_mac = "aa:bb:cc:dd:ee:01".upper()
 
-        cursor.execute(
-            "INSERT INTO Devices (devMac, devParentMAC) VALUES (?, ?)",
-            ("AA:BB:CC:DD:EE:01", ""),
-        )
-        conn.commit()
+        insert_device_from_dict(conn, make_device_dict(mac=mixed_case_mac))
 
         assert cleanup_existing_mixed_case_macs(cursor) is True
-
-        # Re-select by rowid, not by devMac - a COLLATE NOCASE lookup would
-        # "find" the row either way and mask a failure to actually lowercase it.
-        cursor.execute("SELECT devMac FROM Devices WHERE rowid = 1")
-        assert cursor.fetchone() == ("aa:bb:cc:dd:ee:01",)
+        assert _row_by_rowid(cursor, "devMac") == ("aa:bb:cc:dd:ee:01",)
 
     def test_cleanup_lowercases_mixed_case_devparentmac(self, temp_db):
+        """A mixed-case devParentMAC is rewritten to lowercase."""
         cursor, conn = temp_db
+        mixed_case_parent = "internet".upper()
 
-        cursor.execute(
-            "INSERT INTO Devices (devMac, devParentMAC) VALUES (?, ?)",
-            ("aa:bb:cc:dd:ee:01", "Internet"),
-        )
-        conn.commit()
+        insert_device_from_dict(conn, make_device_dict(mac="aa:bb:cc:dd:ee:01", devParentMAC=mixed_case_parent))
 
         assert cleanup_existing_mixed_case_macs(cursor) is True
-
-        cursor.execute("SELECT devParentMAC FROM Devices WHERE rowid = 1")
-        assert cursor.fetchone() == ("internet",)
+        assert _row_by_rowid(cursor, "devParentMAC") == ("internet",)
 
     def test_cleanup_is_idempotent(self, temp_db):
+        """Running the cleanup twice leaves the same, fully-lowercased result."""
         cursor, conn = temp_db
+        mixed_case_mac = "aa:bb:cc:dd:ee:01".upper()
+        mixed_case_parent = "internet".upper()
 
-        cursor.execute(
-            "INSERT INTO Devices (devMac, devParentMAC) VALUES (?, ?)",
-            ("AA:BB:CC:DD:EE:01", "Internet"),
-        )
-        conn.commit()
+        insert_device_from_dict(conn, make_device_dict(mac=mixed_case_mac, devParentMAC=mixed_case_parent))
 
         assert cleanup_existing_mixed_case_macs(cursor) is True
         assert cleanup_existing_mixed_case_macs(cursor) is True
-
-        cursor.execute("SELECT devMac, devParentMAC FROM Devices WHERE rowid = 1")
-        assert cursor.fetchone() == ("aa:bb:cc:dd:ee:01", "internet")
+        assert _row_by_rowid(cursor, "devMac", "devParentMAC") == ("aa:bb:cc:dd:ee:01", "internet")
 
     def test_cleanup_leaves_already_lowercase_values_untouched(self, temp_db):
+        """Already-lowercase values are not modified by the cleanup."""
         cursor, conn = temp_db
 
-        cursor.execute(
-            "INSERT INTO Devices (devMac, devParentMAC) VALUES (?, ?)",
-            ("aa:bb:cc:dd:ee:01", "internet"),
-        )
-        conn.commit()
+        insert_device_from_dict(conn, make_device_dict(mac="aa:bb:cc:dd:ee:01", devParentMAC="internet"))
 
         cleanup_existing_mixed_case_macs(cursor)
-
-        cursor.execute("SELECT devMac, devParentMAC FROM Devices WHERE rowid = 1")
-        assert cursor.fetchone() == ("aa:bb:cc:dd:ee:01", "internet")
+        assert _row_by_rowid(cursor, "devMac", "devParentMAC") == ("aa:bb:cc:dd:ee:01", "internet")
 
 
 class TestTriggerSurvivesAppEventObjWipe:
     """
-    Regression test for the actually-reported "triggers disappear" bug:
+    Regression tests for the actually-reported "triggers disappear" bug:
     AppEvent_obj.drop_all_triggers() (server/workflows/app_events.py) drops
     every trigger in the database with no name filter, and database.py's
     initDB() only explicitly recreates two of the triggers wiped this way -
@@ -134,15 +110,15 @@ class TestTriggerSurvivesAppEventObjWipe:
     """
 
     def _trigger_names(self, conn):
+        """Return the set of trigger names currently defined on the database."""
         rows = conn.execute(
             "SELECT name FROM sqlite_master WHERE type='trigger'"
         ).fetchall()
         return {row[0] for row in rows}
 
     def test_appevent_obj_wipes_mac_lowercase_triggers(self):
-        """Proves the bug: the triggers do not survive AppEvent_obj as called today."""
-        from workflows.app_events import AppEvent_obj
-
+        """AppEvent_obj's trigger wipe removes trg_lowercase_mac_insert/update
+        and does not recreate them."""
         conn = make_db()
         db = DummyDB(conn)
 
@@ -160,10 +136,9 @@ class TestTriggerSurvivesAppEventObjWipe:
         conn.close()
 
     def test_recreating_after_appevent_obj_restores_triggers(self):
-        """Proves the fix: calling ensure_mac_lowercase_triggers() again after
-        AppEvent_obj, matching the new database.py:293-294 line, restores them."""
-        from workflows.app_events import AppEvent_obj
-
+        """Calling ensure_mac_lowercase_triggers() again after AppEvent_obj
+        (matching database.py's post-wipe recreation block) restores both
+        triggers."""
         conn = make_db()
         db = DummyDB(conn)
 
@@ -186,15 +161,17 @@ class TestInitDBLeavesMacLowercaseTriggersInPlace:
     """
 
     def setup_method(self):
+        """Create a temporary directory to hold this test's SQLite file."""
         self._tmpdir = tempfile.mkdtemp()
         self._db_path = os.path.join(self._tmpdir, "test_app.db")
 
     def teardown_method(self):
+        """Remove the temporary directory created in setup_method()."""
         shutil.rmtree(self._tmpdir, ignore_errors=True)
 
     def test_initdb_leaves_mac_lowercase_triggers_in_place(self):
-        from database import DB
-
+        """A real initDB() run against an app.sql-bootstrapped database
+        leaves both MAC-lowercasing triggers installed."""
         bootstrap = sqlite3.connect(self._db_path)
         with open(_APP_SQL_PATH) as f:
             bootstrap.executescript(f.read())
@@ -220,44 +197,33 @@ class TestInitDBLeavesMacLowercaseTriggersInPlace:
 
 
 class TestLowercaseTriggersFireOnFutureWrite:
-    """Once surviving, the triggers must still do their actual job - no existing
+    """Once surviving, the triggers must still do their actual job - no other
     test exercises the trigger bodies themselves, only their creation."""
 
     def test_update_trigger_lowercases_mixed_case_devmac(self, temp_db):
+        """An UPDATE that writes a mixed-case devMac is lowercased by the
+        trigger, simulating a future write that bypasses normalize_mac()."""
         cursor, conn = temp_db
+        mixed_case_mac = "aa:bb:cc:dd:ee:01".upper()
 
         assert ensure_mac_lowercase_triggers(cursor) is True
+        insert_device_from_dict(conn, make_device_dict(mac="aa:bb:cc:dd:ee:01"))
 
-        cursor.execute(
-            "INSERT INTO Devices (devMac, devParentMAC) VALUES (?, ?)",
-            ("aa:bb:cc:dd:ee:01", ""),
-        )
+        cursor.execute("UPDATE Devices SET devMac = ? WHERE rowid = 1", (mixed_case_mac,))
         conn.commit()
 
-        # Simulate a future write that bypasses normalize_mac().
-        cursor.execute(
-            "UPDATE Devices SET devMac = 'AA:BB:CC:DD:EE:01' WHERE rowid = 1"
-        )
-        conn.commit()
-
-        cursor.execute("SELECT devMac FROM Devices WHERE rowid = 1")
-        assert cursor.fetchone() == ("aa:bb:cc:dd:ee:01",)
+        assert _row_by_rowid(cursor, "devMac") == ("aa:bb:cc:dd:ee:01",)
 
     def test_update_trigger_lowercases_mixed_case_devparentmac(self, temp_db):
+        """An UPDATE that writes a mixed-case devParentMAC is lowercased by
+        the trigger, simulating a future write that bypasses normalize_mac()."""
         cursor, conn = temp_db
+        mixed_case_parent = "internet".upper()
 
         assert ensure_mac_lowercase_triggers(cursor) is True
+        insert_device_from_dict(conn, make_device_dict(mac="aa:bb:cc:dd:ee:01", devParentMAC="internet"))
 
-        cursor.execute(
-            "INSERT INTO Devices (devMac, devParentMAC) VALUES (?, ?)",
-            ("aa:bb:cc:dd:ee:01", "internet"),
-        )
+        cursor.execute("UPDATE Devices SET devParentMAC = ? WHERE rowid = 1", (mixed_case_parent,))
         conn.commit()
 
-        cursor.execute(
-            "UPDATE Devices SET devParentMAC = 'Internet' WHERE rowid = 1"
-        )
-        conn.commit()
-
-        cursor.execute("SELECT devParentMAC FROM Devices WHERE rowid = 1")
-        assert cursor.fetchone() == ("internet",)
+        assert _row_by_rowid(cursor, "devParentMAC") == ("internet",)
