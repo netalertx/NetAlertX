@@ -39,6 +39,7 @@ def form_browser():
     scripts = [(ROOT / "front/lib/jquery/jquery.min.js").read_text()]
     scripts += [_function("front/js/common.js", name) for name in (
         "encodeSpecialChars", "processQuotes", "createArray", "isSQLQuery",
+        "checkMacOrInternet", "isValidMac",
     )]
     scripts += [
         (ROOT / "front/js/settings_utils.js").read_text(),
