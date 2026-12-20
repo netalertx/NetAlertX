@@ -44,7 +44,7 @@ def _legacy_internet_root_options():
     return rows
 
 
-def _generate_options_html(options):
+def _generate_options_html(options, selected_values):
     """Render rows with the production generateOptions() JavaScript function."""
     node = shutil.which("node")
     assert node is not None, "Node.js is required for the dropdown source regression"
@@ -53,7 +53,8 @@ def _generate_options_html(options):
         const fs = require('node:fs');
         const vm = require('node:vm');
         const sourcePath = process.argv[1];
-        const options = JSON.parse(fs.readFileSync(0, 'utf8'));
+        const payload = JSON.parse(fs.readFileSync(0, 'utf8'));
+        const options = payload.options;
         let captured = '';
         function $(target) {
           return { replaceWith: html => { captured = html; } };
@@ -70,13 +71,13 @@ def _generate_options_html(options):
         };
         vm.createContext(context);
         vm.runInContext(fs.readFileSync(sourcePath, 'utf8'), context, { filename: sourcePath });
-        context.generateOptions(options, ['internet'], null, [], 'placeholder');
+        context.generateOptions(options, payload.selectedValues, null, [], 'placeholder');
         process.stdout.write(captured);
     """
     result = subprocess.run(
         [node, "-e", script, str(SETTINGS_UTILS)],
         cwd=ROOT,
-        input=json.dumps(options),
+        input=json.dumps({"options": options, "selectedValues": selected_values}),
         capture_output=True,
         text=True,
         timeout=30,
@@ -89,9 +90,20 @@ def _generate_options_html(options):
 def test_legacy_mixed_case_internet_root_is_preselected():
     """A lowercase API parent value matches the canonical lowercase Internet dropdown value."""
     options = _legacy_internet_root_options()
-    html = _generate_options_html(options)
+    html = _generate_options_html(options, ["internet"])
 
     assert re.search(r'<option\b[^>]*value="internet"[^>]*\bselected\b', html), (
         "Parent Node dropdown must contain a selected lowercase internet option; "
         f"generated HTML was: {html}"
+    )
+
+
+def test_legacy_mixed_case_internet_setting_is_preselected():
+    """A legacy mixed-case stored parent setting matches the lowercase Internet option."""
+    options = _legacy_internet_root_options()
+    html = _generate_options_html(options, ["Internet"])
+
+    assert re.search(r'<option\b[^>]*value="internet"[^>]*\bselected\b', html), (
+        "Parent Node dropdown must pre-select the lowercase internet option for a legacy "
+        f"mixed-case stored setting; generated HTML was: {html}"
     )
