@@ -834,8 +834,15 @@ function reverseTransformers(val, transformers) {
 }
 
 
-// ------------------------------------------------------------
-// Function to initialize relevant variables based on HTML element
+/**
+ * Initialize derived input settings from declarative element options.
+ *
+ * @param {string} setKey - The setting key being rendered.
+ * @param {Array<Object>} elementOptions - Declarative options for the element.
+ * @param {Array<string>} transformers - Transformers applied to the element value.
+ * @param {*} val - The current value of the element.
+ * @returns {Object} Derived rendering options for the element.
+ */
 const handleElementOptions = (setKey, elementOptions, transformers, val) => {
   let inputType = "text";
   let readOnly = "";
@@ -856,6 +863,7 @@ const handleElementOptions = (setKey, elementOptions, transformers, val) => {
   let customId = "";
   let columns = [];
   let base64Regex = "";
+  let caseInsensitiveMacMatch = false;
   let elementOptionsBase64 = btoa(JSON.stringify(elementOptions));
 
   elementOptions.forEach((option) => {
@@ -918,6 +926,9 @@ const handleElementOptions = (setKey, elementOptions, transformers, val) => {
     if (option.base64Regex) {
       base64Regex = option.base64Regex;
     }
+    if (option.caseInsensitiveMacMatch === "true") {
+      caseInsensitiveMacMatch = true;
+    }
   });
 
   if (transformers.includes("sha256")) {
@@ -943,6 +954,7 @@ const handleElementOptions = (setKey, elementOptions, transformers, val) => {
     customId,
     columns,
     base64Regex,
+    caseInsensitiveMacMatch,
     elementOptionsBase64,
     focusout
   };
@@ -963,11 +975,17 @@ function arrayToObject(array) {
   return obj;
 }
 
-// -----------------------------------------------------------------------------
-// Processor to generate options
-//          options     - available options
-//          valuesArray - values = selected options
-function generateOptions(options, valuesArray, targetField, transformers, placeholder) {
+/**
+ * Generate HTML option elements for a select or editable list.
+ *
+ * @param {Array<Object>} options - Available options with id and name properties.
+ * @param {Array<string>} valuesArray - Values to pre-select.
+ * @param {*} targetField - Target field used by list renderers.
+ * @param {Array<string>} transformers - Transformers used to reverse display labels.
+ * @param {string} placeholder - ID of the placeholder element to replace.
+ * @param {boolean} [caseInsensitiveMacMatch=false] - Whether valid MAC and internet identifiers match case-insensitively.
+ */
+function generateOptions(options, valuesArray, targetField, transformers, placeholder, caseInsensitiveMacMatch = false) {
   var optionsHtml = "";
 
   resultArray    = []
@@ -1003,9 +1021,11 @@ function generateOptions(options, valuesArray, targetField, transformers, placeh
   });
 
   const canonicalMacValues = new Set(
-    valuesArray
-      .filter(value => typeof value === 'string' && isValidMac(value))
-      .map(value => value.toLowerCase())
+    caseInsensitiveMacMatch
+      ? valuesArray
+        .filter(value => typeof value === 'string' && isValidMac(value))
+        .map(value => value.toLowerCase())
+      : []
   );
 
   resultArray.forEach(function(item) {
@@ -1016,13 +1036,14 @@ function generateOptions(options, valuesArray, targetField, transformers, placeh
     }
 
     const exactMatch = valuesArray.includes(item.id);
-    const caseInsensitiveMacMatch =
+    const caseInsensitiveMatch =
+      caseInsensitiveMacMatch &&
       typeof item.id === 'string' &&
       isValidMac(item.id) &&
       canonicalMacValues.has(item.id.toLowerCase());
 
     // Always include selected if options are used as a source
-    let selected = options.length !== 0 && (exactMatch || caseInsensitiveMacMatch) ? 'selected' : '';
+    let selected = options.length !== 0 && (exactMatch || caseInsensitiveMatch) ? 'selected' : '';
 
     optionsHtml += `<option class="${cssClass}" value="${encodeSpecialChars(item.id)}" ${selected}>${encodeSpecialChars(labelName)}</option>`;
   });
@@ -1301,6 +1322,7 @@ function generateFormHtml(settingsData, set, overrideValue, overrideOptions, ori
       customId,
       columns,
       base64Regex,
+      caseInsensitiveMacMatch,
       elementOptionsBase64,
       focusout
     } = handleElementOptions(setKey, elementOptions, transformers, inVal);
@@ -1341,7 +1363,12 @@ function generateFormHtml(settingsData, set, overrideValue, overrideOptions, ori
                           <option value="" id="${setKey + "_temp_"}"></option>
                         </select>`;
 
-        generateOptionsOrSetOptions(setKey, createArray(val), `${setKey}_temp_`, generateOptions, null, transformers, overrideOptions);
+        const processOptions = caseInsensitiveMacMatch
+          ? (options, valuesArray, targetField, optionTransformers, optionPlaceholder) =>
+            generateOptions(options, valuesArray, targetField, optionTransformers, optionPlaceholder, true)
+          : generateOptions;
+
+        generateOptionsOrSetOptions(setKey, createArray(val), `${setKey}_temp_`, processOptions, null, transformers, overrideOptions);
         break;
 
       case 'input':

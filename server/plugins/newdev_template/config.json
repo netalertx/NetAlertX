@@ -1418,7 +1418,7 @@
         "elements": [
           {
             "elementType": "select",
-            "elementOptions": [],
+            "elementOptions": [{ "caseInsensitiveMacMatch": "true" }],
             "transformers": []
           }
         ]
