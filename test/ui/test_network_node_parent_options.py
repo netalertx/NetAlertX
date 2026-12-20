@@ -3,14 +3,18 @@
 import json
 import re
 import shutil
-import sqlite3
 import subprocess
+import sys
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
 NEWDEV_CONFIG = ROOT / "server/plugins/newdev_template/config.json"
 SETTINGS_UTILS = ROOT / "front/js/settings_utils.js"
+
+sys.path.insert(0, str(ROOT / "test"))
+
+from db_test_helpers import insert_device_from_dict, make_db, make_device_dict  # noqa: E402
 
 
 def _parent_options_sql():
@@ -22,33 +26,18 @@ def _parent_options_sql():
 
 def _legacy_internet_root_options():
     """Return dropdown rows produced for a legacy mixed-case Internet root."""
-    conn = sqlite3.connect(":memory:")
-    conn.row_factory = sqlite3.Row
-    conn.execute("""
-        CREATE TABLE Devices (
-            devName TEXT,
-            devMac TEXT,
-            devIsArchived INTEGER,
-            devType TEXT
-        )
-    """)
-    conn.execute("""
-        CREATE TABLE Settings (
-            setKey TEXT,
-            setValue TEXT
-        )
-    """)
+    conn = make_db()
     conn.execute(
         "INSERT INTO Settings (setKey, setValue) VALUES (?, ?)",
         ("NETWORK_DEVICE_TYPES", "internet router"),
     )
-    conn.execute(
-        "INSERT INTO Devices (devName, devMac, devIsArchived, devType) VALUES (?, ?, ?, ?)",
-        ("Internet", "Internet", 0, "Internet"),
+    insert_device_from_dict(
+        conn,
+        make_device_dict("Internet", devName="Internet", devType="Internet"),
     )
-    conn.execute(
-        "INSERT INTO Devices (devName, devMac, devIsArchived, devType) VALUES (?, ?, ?, ?)",
-        ("Router", "aa:bb:cc:dd:ee:01", 0, "Router"),
+    insert_device_from_dict(
+        conn,
+        make_device_dict("aa:bb:cc:dd:ee:01", devName="Router", devType="Router"),
     )
     rows = [dict(row) for row in conn.execute(_parent_options_sql())]
     conn.close()
