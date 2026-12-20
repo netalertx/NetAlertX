@@ -9,8 +9,8 @@ To get started, you’ll need to define at least one root node and mark certain 
 
 ---
 
-Start by creating a root device with the MAC address `Internet`, if the application didn’t create one already.
-This special MAC address (`Internet`) is required for the root network node — no other value is currently supported.
+Start by creating a root device with the MAC address `internet`, if the application didn’t create one already.
+This special MAC address (`internet`) is required for the root network node — no other value is currently supported.
 Set its **Type** to a valid network type — such as `Router` or `Gateway`.
 
 > [!TIP]
@@ -30,7 +30,7 @@ Set its **Type** to a valid network type — such as `Router` or `Gateway`.
 6. The connection icon is chosen automatically: devices with a recorded **SSID** get a Wi-Fi icon; otherwise a numeric **Port** (including `0`) gets an Ethernet icon; with neither, a question-mark icon is shown. See [Connection Icons & Line Styles](#connection-icons--line-styles) below for the full rules, including when lines are dashed or dotted.
 
 > [!NOTE]
-> Use [bulk editing](./DEVICES_BULK_EDITING.md) with _CSV Export_ to fix `Internet` root assignments or update many devices at once.
+> Use [bulk editing](./DEVICES_BULK_EDITING.md) with _CSV Export_ to fix `internet` root assignments or update many devices at once.
 
 ---
 
@@ -151,7 +151,7 @@ If the Network page doesn't load re-set your parent nodes. This can be done with
 
 5. Find now your root Internet Node by searching for "Internet" in the My Devices view
 6. If not found, make sure the `INTRNT` plugin runs and creates the internet device
-7. If above fails, [create a manual device](./DEVICE_MANAGEMENT.md) with the MAC set to `Internet`
+7. If above fails, [create a manual device](./DEVICE_MANAGEMENT.md) with the MAC set to `internet`
 
 ![Hover detail](./img/NETWORK_TREE/Network_tree_MANUAL_INTERNET_NODE.png)
 
@@ -163,7 +163,7 @@ If the Network page doesn't load re-set your parent nodes. This can be done with
 
 To configure devices on the **Network** page:
 
-- Ensure a device with MAC `Internet` is set up as the root
+- Ensure a device with MAC `internet` is set up as the root
 - Assign valid **Type** values to switches, routers, and other supported nodes that represent network devices
 - Use the **Assign** button to connect devices logically to their parent node
 

@@ -272,6 +272,32 @@ def cleanup_existing_default_devParentRelType(sql) -> bool:
         return False
 
 
+def cleanup_existing_mixed_case_macs(sql) -> bool:
+    """
+    One-time/idempotent repair for devMac/devParentMAC values stored with
+    uppercase characters - from before trg_lowercase_mac_insert/update
+    existed, or while they were non-functional (ensure_mac_lowercase_triggers()
+    is called again after AppEvent_obj, which drops every trigger in the
+    database, to keep these two alive). Safe against devMac's PRIMARY KEY
+    COLLATE NOCASE constraint: two rows differing only by case can never
+    have coexisted, so lowercasing one cannot collide with another.
+    """
+    try:
+        sql.execute("UPDATE Devices SET devMac = LOWER(devMac) WHERE devMac GLOB '*[A-Z]*'")
+        if sql.rowcount > 0:
+            mylog("verbose", [f"[db_upgrade] Lowercased {sql.rowcount} devMac value(s)"])
+
+        sql.execute("UPDATE Devices SET devParentMAC = LOWER(devParentMAC) WHERE devParentMAC GLOB '*[A-Z]*'")
+        if sql.rowcount > 0:
+            mylog("verbose", [f"[db_upgrade] Lowercased {sql.rowcount} devParentMAC value(s)"])
+
+        return True
+
+    except Exception as e:
+        mylog("none", [f"[db_upgrade] ERROR while cleaning up mixed-case MAC values: {e}"])
+        return False
+
+
 def ensure_views(sql) -> bool:
     """
     Ensures required views exist.

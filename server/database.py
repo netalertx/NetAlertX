@@ -21,6 +21,7 @@ from db.db_upgrade import (
     ensure_dangling_parentmac_cleanup_trigger,
     cleanup_existing_dangling_parentmac,
     cleanup_existing_default_devParentRelType,
+    cleanup_existing_mixed_case_macs,
     migrate_to_camelcase,
     migrate_timestamps_to_utc,
 )
@@ -267,6 +268,11 @@ class DB:
             # Normalization triggers
             ensure_mac_lowercase_triggers(self.sql)
 
+            # One-time repair for devMac/devParentMAC values stored mixed-case
+            # before the triggers above existed (or while AppEvent_obj's wipe
+            # below made them non-functional)
+            cleanup_existing_mixed_case_macs(self.sql)
+
             # Prevent/repair dangling devParentMAC references left by deleted devices
             cleanup_existing_dangling_parentmac(self.sql)
 
@@ -288,10 +294,12 @@ class DB:
         AppEvent_obj(self)
 
         # AppEvent_obj.drop_all_triggers() wipes every trigger in the DB
-        # (including trg_devhist_* and trg_clear_dangling_parentmac_on_delete)
-        # as part of its clean-start routine. Re-create them here so they survive.
+        # (including trg_devhist_*, trg_clear_dangling_parentmac_on_delete, and
+        # trg_lowercase_mac_insert/update) as part of its clean-start routine.
+        # Re-create them here so they survive.
         ensure_deviceshistory_triggers(self.sql)
         ensure_dangling_parentmac_cleanup_trigger(self.sql)
+        ensure_mac_lowercase_triggers(self.sql)
         self.commitDB()
 
     def get_table_as_json(self, sqlQuery, parameters=None):

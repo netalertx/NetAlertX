@@ -55,7 +55,7 @@
     {
       "name": "prev_ip",
       "type": "sql",
-      "value": "SELECT devLastIP FROM Devices WHERE devMac = 'Internet' "
+      "value": "SELECT devLastIP FROM Devices WHERE devMac = 'internet' "
     },
     {
       "name": "INTRNT_DIG_GET_IP_ARG",

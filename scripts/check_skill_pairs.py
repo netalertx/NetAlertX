@@ -53,6 +53,7 @@ GROUPS = [
     [".gemini/skills/devcontainer-management/SKILL.md", ".github/skills/devcontainer-services/SKILL.md"],
     [".gemini/skills/devcontainer-management/SKILL.md", ".github/skills/devcontainer-setup/SKILL.md"],
     [".gemini/skills/devcontainer-management/SKILL.md", ".github/skills/devcontainer-configs/SKILL.md"],
+    [".gemini/skills/phased-migration/SKILL.md", ".github/skills/phased-migration/SKILL.md", ".claude/skills/phased-migration/SKILL.md"],
 ]
 
 # Subset of GROUPS (by first-member path) the skills index documents as
@@ -75,6 +76,7 @@ CONTENT_MATCH_GROUP_KEYS = {
     ".gemini/skills/plugin-review/SKILL.md",
     ".gemini/skills/install-scripts/SKILL.md",
     ".gemini/skills/logging-standards/SKILL.md",
+    ".gemini/skills/phased-migration/SKILL.md",
 }
 
 
