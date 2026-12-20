@@ -98,7 +98,7 @@ def _generate_options_html(options):
 
 
 def test_legacy_mixed_case_internet_root_is_preselected():
-    """A lowercase stored parent matches the canonical lowercase Internet dropdown value."""
+    """A lowercase API parent value matches the canonical lowercase Internet dropdown value."""
     options = _legacy_internet_root_options()
     html = _generate_options_html(options)
 
