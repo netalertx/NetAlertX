@@ -150,6 +150,47 @@ def test_description_is_concise(plugin_name):
         )
 
 
+def _strings_with_apostrophe(obj, path):
+    """Yield (path, string) for every str value under obj containing an
+    apostrophe. obj is expected to be a setting's own "type" object."""
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            yield from _strings_with_apostrophe(v, f'{path}.{k}')
+    elif isinstance(obj, list):
+        for i, v in enumerate(obj):
+            yield from _strings_with_apostrophe(v, f'{path}[{i}]')
+    elif isinstance(obj, str) and "'" in obj:
+        yield path, obj
+
+
+@pytest.mark.parametrize('plugin_name', _PLUGIN_NAMES)
+def test_no_apostrophe_inside_setting_type(plugin_name):
+    """
+    settings_utils.js's generateFormHtml() JSON.stringify()s a setting's own
+    "type" object and runs it through front/js/common.js's processQuotes()
+    before JSON.parse() - processQuotes() exists to support Python-style
+    'list' literals elsewhere, so it blindly pairs up and converts *every*
+    single quote in the string to a double quote. For an array setting with
+    a nested popupForm (the multi-instance settings pattern - see
+    docs/PLUGINS_DEV.md#conventions-checklist), that "type" object recursively
+    includes every nested field's own name/description text, so even a plain
+    English contraction like "site's" corrupts the JSON and breaks that
+    setting's entire render on the Settings page - not just an intentionally
+    quoted phrase. A real case: UNIFIAPI_sites stopped loading entirely
+    because its popupForm's UNIFIAPI_client_presence field's description
+    contained "site's", "plugin's" and a quoted 'Down Reconnected'.
+    """
+    config = _load_config(plugin_name)
+    for setting in config.get('settings', []):
+        hits = list(_strings_with_apostrophe(setting.get('type', {}), 'type'))
+        assert not hits, (
+            f"{plugin_name}: setting \"{setting.get('function')}\" has an apostrophe "
+            f"inside its type object, which will corrupt the Settings page's "
+            f"JSON.parse() for this setting (see processQuotes() in "
+            f"front/js/common.js): {hits}"
+        )
+
+
 # ---------------------------------------------------------------------------
 # Hardcoded fallback vs. config.json default_value drift
 #

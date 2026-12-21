@@ -458,7 +458,7 @@
                     "description": [
                       {
                         "language_code": "en_us",
-                        "string": "Whether a client appearing in this site's client list counts as this plugin's own presence signal. Disable for a site if you see false 'Down Reconnected' notifications and already rely on a faster, more reliable presence source (e.g. ARP scan, ping) for its devices. Infrastructure devices (APs, switches) are unaffected either way."
+                        "string": "Whether a client appearing in the client list for this site counts as a presence signal from this plugin. Disable for a site if you see false Down Reconnected notifications and already rely on a faster, more reliable presence source (e.g. ARP scan, ping) for its devices. Infrastructure devices (APs, switches) are unaffected either way."
                       }
                     ]
                   }
