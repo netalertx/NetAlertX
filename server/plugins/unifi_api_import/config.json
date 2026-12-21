@@ -499,6 +499,41 @@
       ]
     },
     {
+      "function": "CLIENT_PRESENCE",
+      "type": {
+        "dataType": "boolean",
+        "elements": [
+          {
+            "elementType": "input",
+            "elementOptions": [
+              {
+                "type": "checkbox"
+              }
+            ],
+            "transformers": []
+          }
+        ]
+      },
+      "default_value": true,
+      "options": [],
+      "localized": [
+        "name",
+        "description"
+      ],
+      "name": [
+        {
+          "language_code": "en_us",
+          "string": "Client presence"
+        }
+      ],
+      "description": [
+        {
+          "language_code": "en_us",
+          "string": "Whether a client appearing in the controller's client list counts as this plugin's own presence signal. Disable if you see false 'Down Reconnected' notifications and already rely on a faster, more reliable presence source (e.g. ARP scan, ping) for the same devices. Infrastructure devices (APs, switches) are unaffected either way."
+        }
+      ]
+    },
+    {
       "function": "SET_ALWAYS",
       "type": {
         "dataType": "array",

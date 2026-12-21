@@ -65,6 +65,7 @@ _stub("const", logPath=_tmp_log)
 _stub(
     "plugin_helper",
     Plugin_Objects=lambda *a, **k: MagicMock(),
+    ScanFields=MagicMock,
     decode_settings_base64=lambda raw: dict(_SITE_CONFIG),
 )
 _stub("logger", mylog=_fake_mylog, Logger=MagicMock)
@@ -86,6 +87,13 @@ finally:
             sys.modules.pop(_name, None)
         else:
             sys.modules[_name] = _original
+    # unifi_api_import.py's own `from helper import get_setting_value` etc.
+    # bind to whichever stub was active at import time - if left cached in
+    # sys.modules, a sibling test file's later `import unifi_api_import`
+    # gets this same object (Python doesn't re-execute an already-imported
+    # module), silently running against this file's stubs instead of its
+    # own. Popping it forces a fresh, correctly-bound import next time.
+    sys.modules.pop("unifi_api_import", None)
 
 
 def test_verbose_log_never_contains_the_raw_api_key():

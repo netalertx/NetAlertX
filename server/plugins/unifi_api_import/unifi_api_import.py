@@ -12,7 +12,7 @@ sys.path.extend([
     f"{INSTALL_PATH}/server"
 ])
 
-from plugin_helper import Plugin_Objects, decode_settings_base64  # noqa: E402
+from plugin_helper import Plugin_Objects, ScanFields, decode_settings_base64  # noqa: E402
 from logger import mylog, Logger  # noqa: E402
 from const import logPath  # noqa: E402
 from helper import get_setting_value, hide_string  # noqa: E402
@@ -35,6 +35,8 @@ plugin_objects = Plugin_Objects(RESULT_FILE)
 
 def main():
     mylog('verbose', [f'[{pluginName}] In script'])
+
+    client_presence_enabled = get_setting_value('UNIFIAPI_CLIENT_PRESENCE')
 
     site_configs = get_setting_value('UNIFIAPI_sites')
 
@@ -87,6 +89,18 @@ def main():
             )
 
             for device in device_data:
+                # Only a client row's presence is ever conditional - the
+                # controller's own /clients response is the data source
+                # observed going stale (a disconnected device lingering in
+                # the active-clients list). Infrastructure rows (APs,
+                # switches) come from a separate, unaffected endpoint and
+                # always keep scan_fields=None (the table's own default, 1).
+                scan_fields = (
+                    ScanFields(presence=client_presence_enabled)
+                    if device.get("is_client")
+                    else None
+                )
+
                 plugin_objects.add_object(
                     primaryId=device["dev_mac"],
                     secondaryId=device["dev_ip"],
@@ -99,7 +113,8 @@ def main():
                     helpVal1=site_name,
                     helpVal2=device["dev_vlan_id"],
                     helpVal3=device["dev_vlan_name"],
-                    helpVal4=device["dev_wan_name"]
+                    helpVal4=device["dev_wan_name"],
+                    scan_fields=scan_fields
                 )
 
             mylog(
@@ -235,7 +250,8 @@ def get_device_data(site, api):
             ),
             "dev_vlan_id": "null",
             "dev_vlan_name": "null",
-            "dev_wan_name": "null"
+            "dev_wan_name": "null",
+            "is_client": False
         })
 
     # -------------------------------------------------------------------------
@@ -257,7 +273,8 @@ def get_device_data(site, api):
             ),
             "dev_vlan_id": "null",
             "dev_vlan_name": "null",
-            "dev_wan_name": "null"
+            "dev_wan_name": "null",
+            "is_client": True
         }
 
         # The Integration API client response currently does not expose
