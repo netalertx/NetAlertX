@@ -20,6 +20,7 @@
 FROM alpine:3.24 AS builder
 
 ARG INSTALL_DIR=/app
+ARG TARGETVARIANT
 
 ENV PYTHONUNBUFFERED=1
 ENV PATH="/opt/venv/bin:$PATH"
@@ -34,6 +35,7 @@ RUN apk add --no-cache \
         python3-dev \
         py3-psutil \
         gcc \
+        g++ \
         musl-dev \
         libffi-dev \
         openssl-dev \
@@ -43,9 +45,21 @@ RUN apk add --no-cache \
     && python -m venv /opt/venv
 
 # Upgrade pip/wheel/setuptools and install Python packages
+# On arm/v6, the build runs under QEMU, which misreports the CPU as armv7l -
+# pip then picks ARMv7 wheels for these packages. ARMv7 Thumb-2 code doesn't
+# reliably trap as "illegal instruction" on real ARMv6 silicon (e.g. the Pi
+# Zero/Zero W's ARM1176); it runs on with corrupted results and segfaults
+# deep inside the app instead of failing cleanly at install time. Forcing a
+# from-source build for just these packages on arm/v6 avoids that - rust/cargo
+# (installed above) already cover pydantic-core's build requirement.
 # hadolint ignore=DL3013, DL3042
 RUN python -m pip install --upgrade pip setuptools wheel && \
-    pip install --prefer-binary --no-cache-dir -r /tmp/requirements.txt && \
+    if [ "$TARGETVARIANT" = "v6" ]; then \
+        PIP_NO_BINARY="aiohttp,charset-normalizer,frozenlist,markupsafe,multidict,propcache,pydantic-core,yarl,zeroconf" \
+        pip install --prefer-binary --no-cache-dir -r /tmp/requirements.txt; \
+    else \
+        pip install --prefer-binary --no-cache-dir -r /tmp/requirements.txt; \
+    fi && \
     chmod -R u-rwx,g-rwx /opt
 
 # second stage is the main runtime stage with just the minimum required to run the application
