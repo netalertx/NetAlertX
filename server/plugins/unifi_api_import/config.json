@@ -259,7 +259,7 @@
                         }
                       ]
                     },
-                    "default_value": "default",
+                    "default_value": "",
                     "options": [],
                     "localized": [
                       "name",
@@ -297,7 +297,7 @@
                         }
                       ]
                     },
-                    "default_value": "default",
+                    "default_value": "",
                     "options": [],
                     "localized": [
                       "name",
@@ -335,7 +335,7 @@
                         }
                       ]
                     },
-                    "default_value": "default",
+                    "default_value": "",
                     "options": [],
                     "localized": [
                       "name",
@@ -373,7 +373,7 @@
                         }
                       ]
                     },
-                    "default_value": "default",
+                    "default_value": "",
                     "options": [],
                     "localized": [
                       "name",

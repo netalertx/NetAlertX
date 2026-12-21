@@ -198,21 +198,19 @@ function showModalPopupForm(
         const setName = getString(`${parentSettingKey}_popupform_${setKey}_name`);
         const labelClasses = "col-sm-2"; // example, or from your obj.labelClasses
         const inputClasses = "col-sm-10"; // example, or from your obj.inputClasses
-        let initialValue = '';
+        // Default first, then let an explicitly saved value override it -
+        // covers a brand new entry (curValue is null, so there's no saved
+        // data at all yet) and an older saved entry that predates this
+        // field (no match found) the same way, without ever clobbering an
+        // explicitly saved value (even a falsy one - finding a match always
+        // wins over the default, regardless of what it holds).
+        let initialValue = field.default_value;
         if (curValue && Array.isArray(initialValues)) {
           const match = initialValues.find(
             v => v[1] == setKey
           );
           if (match) {
             initialValue = match[3];
-          } else if (field.default_value !== undefined) {
-            // This saved entry predates this field (e.g. a field added to
-            // popupForm after entries already existed) - fall back to the
-            // field's own default instead of an empty string, so editing
-            // an older entry for an unrelated reason doesn't silently save
-            // an explicit "off"/falsy value for a setting the user never
-            // touched.
-            initialValue = field.default_value;
           }
         }
 
