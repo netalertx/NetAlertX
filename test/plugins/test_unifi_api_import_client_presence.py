@@ -1,11 +1,14 @@
 """
-Regression tests for unifi_api_import.py's client-presence opt-out
-(UNIFIAPI_CLIENT_PRESENCE). The UniFi Site Manager API's /clients
-endpoint can intermittently list a client that is genuinely absent (observed
-on a real instance: ARPSCAN correctly tracked a device as absent for hours
-while UNIFIAPI flip-flopped, producing false "Down Reconnected" notifications).
-This setting lets a client row stop asserting presence at all, while leaving
-infrastructure (AP/switch) rows unaffected.
+Regression tests for unifi_api_import.py's per-site client-presence opt-out
+(UNIFIAPI_client_presence, nested in each UNIFIAPI_sites entry alongside
+UNIFIAPI_verify_ssl). The UniFi Site Manager API's /clients endpoint can
+intermittently list a client that is genuinely absent (observed on a real
+instance: ARPSCAN correctly tracked a device as absent for hours while
+UNIFIAPI flip-flopped, producing false "Down Reconnected" notifications).
+This setting lets one site's client rows stop asserting presence, while
+leaving other sites and all infrastructure (AP/switch) rows unaffected -
+per-site because the flakiness is a property of that site's own controller,
+not a property of the plugin as a whole.
 
 Run from inside the NetAlertX container, or locally - NetAlertX-specific
 modules are stubbed out automatically before the script is imported, same
@@ -79,30 +82,58 @@ class _FakePluginObjects:
         pass
 
 
-_SITE_CONFIG = {
-    "UNIFIAPI_site_name": "Example",
-    "UNIFIAPI_base_url": "https://unifi.example.com/",
-    "UNIFIAPI_api_version": "v1",
-    "UNIFIAPI_api_key": "sk-live-not-a-real-key",
-    "UNIFIAPI_verify_ssl": True,
-}
+def _site_config(name="Example", api_key="sk-live-not-a-real-key", **overrides):
+    """A decoded UNIFIAPI_sites entry. UNIFIAPI_client_presence is omitted
+    unless passed explicitly in overrides, so tests can exercise both the
+    "key present" and "key absent, falls back to default" cases."""
+    config = {
+        "UNIFIAPI_site_name": name,
+        "UNIFIAPI_base_url": "https://unifi.example.com/",
+        "UNIFIAPI_api_version": "v1",
+        "UNIFIAPI_api_key": api_key,
+        "UNIFIAPI_verify_ssl": True,
+    }
+    config.update(overrides)
+    return config
+
+
+# Maps a site_config's own UNIFIAPI_api_key (unique per site in these tests)
+# to the raw "encoded" value main() iterates over, and to the decoded dict
+# decode_settings_base64() should return for it - lets decode_settings_base64
+# behave differently per site, matching the real one-dict-per-site contract.
+_RAW_TO_DECODED = {}
+
+# Maps a site's api_key to the client MAC/data get_clients() should return
+# for that site - lets one fake SiteManagerAPI instance return different
+# data depending on which site_config constructed it.
+_API_KEY_TO_CLIENT = {}
 
 _get_setting_value_calls = []
-_client_presence_enabled = True  # mutated per test
 
 
 def _fake_get_setting_value(key):
     _get_setting_value_calls.append(key)
     if key == "UNIFIAPI_sites":
-        return [object()]
+        return list(_RAW_TO_DECODED.keys())
     if key == "TIMEZONE":
         return "UTC"
-    if key == "UNIFIAPI_CLIENT_PRESENCE":
-        return _client_presence_enabled
     return ""
 
 
-def _fake_api(**_kwargs):
+def _fake_decode_settings_base64(raw):
+    return dict(_RAW_TO_DECODED[raw])
+
+
+def _fake_api(**kwargs):
+    api_key = kwargs.get("api_key")
+    client = _API_KEY_TO_CLIENT.get(api_key, {
+        "macAddress": "08:3f:21:3d:eb:bd",
+        "ipAddress": "192.168.1.106",
+        "name": "motorola-edge-50-neo",
+        "connectedAt": "2026-12-20T15:15:38+11:00",
+        "uplinkDeviceId": "ap1",
+    })
+
     api = MagicMock()
     api.get_sites.return_value = {"data": [{"id": "site1", "name": "Example"}]}
     api.get_networks.return_value = {"data": []}
@@ -118,15 +149,7 @@ def _fake_api(**_kwargs):
             "uplinkDeviceId": None,
         }]
     }
-    api.get_clients.return_value = {
-        "data": [{
-            "macAddress": "08:3f:21:3d:eb:bd",
-            "ipAddress": "192.168.1.106",
-            "name": "motorola-edge-50-neo",
-            "connectedAt": "2026-12-20T15:15:38+11:00",
-            "uplinkDeviceId": "ap1",
-        }]
-    }
+    api.get_clients.return_value = {"data": [client]}
     return api
 
 
@@ -137,7 +160,7 @@ _stub(
     "plugin_helper",
     Plugin_Objects=lambda *a, **k: _FakePluginObjects(),
     ScanFields=_FakeScanFields,
-    decode_settings_base64=lambda raw: dict(_SITE_CONFIG),
+    decode_settings_base64=_fake_decode_settings_base64,
 )
 _stub("logger", mylog=lambda *a, **k: None, Logger=MagicMock)
 _stub(
@@ -167,9 +190,13 @@ finally:
     sys.modules.pop("unifi_api_import", None)
 
 
-def _run(client_presence_enabled):
-    global _client_presence_enabled
-    _client_presence_enabled = client_presence_enabled
+def _run(raw_to_decoded, api_key_to_client=None):
+    """Run main() against the given {raw_site_entry: decoded_config} map,
+    returning every add_object() call made."""
+    _RAW_TO_DECODED.clear()
+    _RAW_TO_DECODED.update(raw_to_decoded)
+    _API_KEY_TO_CLIENT.clear()
+    _API_KEY_TO_CLIENT.update(api_key_to_client or {})
     _FakePluginObjects.calls.clear()
     _get_setting_value_calls.clear()
     unifi_api_import.main()
@@ -182,32 +209,66 @@ def _call_for_mac(calls, mac):
     return matches[0]
 
 
-def test_client_row_gets_presence_true_by_default():
-    """A client row's scan_fields.presence is True when the setting is on
-    (the default), matching today's unconditional-presence behavior."""
-    calls = _run(client_presence_enabled=True)
+def test_client_row_gets_presence_true_when_site_enables_it():
+    """A client row's scan_fields.presence is True when that site's
+    UNIFIAPI_client_presence is on."""
+    calls = _run({"site_a": _site_config(UNIFIAPI_client_presence=True)})
     call = _call_for_mac(calls, "08:3f:21:3d:eb:bd")
     assert call["scan_fields"].presence is True
 
 
-def test_client_row_gets_presence_false_when_setting_disabled():
-    """A client row's scan_fields.presence is False when the setting is
-    turned off, so it no longer asserts presence on its own."""
-    calls = _run(client_presence_enabled=False)
+def test_client_row_gets_presence_false_when_site_disables_it():
+    """A client row's scan_fields.presence is False when that site's
+    UNIFIAPI_client_presence is off."""
+    calls = _run({"site_a": _site_config(UNIFIAPI_client_presence=False)})
     call = _call_for_mac(calls, "08:3f:21:3d:eb:bd")
     assert call["scan_fields"].presence is False
 
 
-@pytest.mark.parametrize("client_presence_enabled", [True, False])
-def test_infrastructure_row_scan_fields_is_always_none(client_presence_enabled):
-    """An AP/switch row's scan_fields stays None regardless of the setting -
-    infrastructure devices are never affected by this toggle."""
-    calls = _run(client_presence_enabled=client_presence_enabled)
+def test_client_presence_defaults_to_true_when_key_is_absent():
+    """A site saved before this field existed (no UNIFIAPI_client_presence
+    key in its decoded config at all) keeps today's unconditional-presence
+    behavior."""
+    calls = _run({"site_a": _site_config()})  # no UNIFIAPI_client_presence key
+    call = _call_for_mac(calls, "08:3f:21:3d:eb:bd")
+    assert call["scan_fields"].presence is True
+
+
+@pytest.mark.parametrize("client_presence", [True, False])
+def test_infrastructure_row_scan_fields_is_always_none(client_presence):
+    """An AP/switch row's scan_fields stays None regardless of the site's
+    setting - infrastructure devices are never affected by this toggle."""
+    calls = _run({"site_a": _site_config(UNIFIAPI_client_presence=client_presence)})
     call = _call_for_mac(calls, "aa:bb:cc:dd:ee:01")
     assert call["scan_fields"] is None
 
 
-def test_setting_read_exactly_once_per_run():
-    """The setting is read once per main() call, not once per device."""
-    _run(client_presence_enabled=True)
-    assert _get_setting_value_calls.count("UNIFIAPI_CLIENT_PRESENCE") == 1
+def test_two_sites_use_their_own_independent_setting():
+    """The actual point of making this per-site: one site with the setting
+    on and another with it off, in the same run, each only affect their own
+    devices - neither leaks into the other."""
+    calls = _run(
+        raw_to_decoded={
+            "site_enabled": _site_config(
+                name="Covered site", api_key="key-enabled", UNIFIAPI_client_presence=True,
+            ),
+            "site_disabled": _site_config(
+                name="Uncovered site", api_key="key-disabled", UNIFIAPI_client_presence=False,
+            ),
+        },
+        api_key_to_client={
+            "key-enabled": {
+                "macAddress": "aa:11:11:11:11:01", "ipAddress": "192.168.1.101",
+                "name": "phone-a", "connectedAt": "", "uplinkDeviceId": "ap1",
+            },
+            "key-disabled": {
+                "macAddress": "bb:22:22:22:22:02", "ipAddress": "192.168.2.102",
+                "name": "phone-b", "connectedAt": "", "uplinkDeviceId": "ap1",
+            },
+        },
+    )
+
+    enabled_call = _call_for_mac(calls, "aa:11:11:11:11:01")
+    disabled_call = _call_for_mac(calls, "bb:22:22:22:22:02")
+    assert enabled_call["scan_fields"].presence is True
+    assert disabled_call["scan_fields"].presence is False

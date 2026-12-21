@@ -36,8 +36,6 @@ plugin_objects = Plugin_Objects(RESULT_FILE)
 def main():
     mylog('verbose', [f'[{pluginName}] In script'])
 
-    client_presence_enabled = get_setting_value('UNIFIAPI_CLIENT_PRESENCE')
-
     site_configs = get_setting_value('UNIFIAPI_sites')
 
     mylog(
@@ -48,6 +46,13 @@ def main():
 
     for site_config in site_configs:
         site_config = decode_settings_base64(site_config)
+
+        # Per-site: whether this specific controller's client list is
+        # trusted as a presence signal. A controller-specific setting,
+        # not global - see UNIFIAPI_verify_ssl just below for the same
+        # per-site-config pattern. Falls back to the current (on) default
+        # for a site saved before this field existed.
+        client_presence_enabled = site_config.get("UNIFIAPI_client_presence", True)
 
         # UNIFIAPI_api_key is a live credential - never log it in plaintext,
         # even at verbose level (verbose logs are routinely shared in

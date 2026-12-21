@@ -426,6 +426,41 @@
                         "string": "Disable if you do not have an SSL certificate set up."
                       }
                     ]
+                  },
+                  {
+                    "function": "UNIFIAPI_client_presence",
+                    "type": {
+                      "dataType": "boolean",
+                      "elements": [
+                        {
+                          "elementType": "input",
+                          "elementOptions": [
+                            {
+                              "type": "checkbox"
+                            }
+                          ],
+                          "transformers": []
+                        }
+                      ]
+                    },
+                    "default_value": 1,
+                    "options": [],
+                    "localized": [
+                      "name",
+                      "description"
+                    ],
+                    "name": [
+                      {
+                        "language_code": "en_us",
+                        "string": "Client presence"
+                      }
+                    ],
+                    "description": [
+                      {
+                        "language_code": "en_us",
+                        "string": "Whether a client appearing in this site's client list counts as this plugin's own presence signal. Disable for a site if you see false 'Down Reconnected' notifications and already rely on a faster, more reliable presence source (e.g. ARP scan, ping) for its devices. Infrastructure devices (APs, switches) are unaffected either way."
+                      }
+                    ]
                   }
                 ],
                 "transformers": []
@@ -495,41 +530,6 @@
         {
           "language_code": "en_us",
           "string": "UniFi site configurations. Use a unique name for each site. You can find necessary details to configure this in your controller under <i>Settings -> Control Plane -> Integrations</i>."
-        }
-      ]
-    },
-    {
-      "function": "CLIENT_PRESENCE",
-      "type": {
-        "dataType": "boolean",
-        "elements": [
-          {
-            "elementType": "input",
-            "elementOptions": [
-              {
-                "type": "checkbox"
-              }
-            ],
-            "transformers": []
-          }
-        ]
-      },
-      "default_value": true,
-      "options": [],
-      "localized": [
-        "name",
-        "description"
-      ],
-      "name": [
-        {
-          "language_code": "en_us",
-          "string": "Client presence"
-        }
-      ],
-      "description": [
-        {
-          "language_code": "en_us",
-          "string": "Whether a client appearing in the controller's client list counts as this plugin's own presence signal. Disable if you see false 'Down Reconnected' notifications and already rely on a faster, more reliable presence source (e.g. ARP scan, ping) for the same devices. Infrastructure devices (APs, switches) are unaffected either way."
         }
       ]
     },
