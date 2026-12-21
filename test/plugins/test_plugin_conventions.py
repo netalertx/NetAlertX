@@ -151,16 +151,32 @@ def test_description_is_concise(plugin_name):
 
 
 def _strings_with_apostrophe(obj, path):
-    """Yield (path, string) for every str value under obj containing an
-    apostrophe. obj is expected to be a setting's own "type" object."""
+    """Yield (path, string) for every dict key and str value under obj
+    containing an apostrophe. obj is expected to be a setting's own "type"
+    object."""
     if isinstance(obj, dict):
         for k, v in obj.items():
+            if "'" in k:
+                yield f'{path}.{k} (key)', k
             yield from _strings_with_apostrophe(v, f'{path}.{k}')
     elif isinstance(obj, list):
         for i, v in enumerate(obj):
             yield from _strings_with_apostrophe(v, f'{path}[{i}]')
     elif isinstance(obj, str) and "'" in obj:
         yield path, obj
+
+
+def test_apostrophe_scan_flags_dictionary_keys():
+    """An apostrophe in a dict key (not just a value) must be reported, since
+    processQuotes() rewrites every single quote in the serialized JSON."""
+    hits = list(_strings_with_apostrophe({"site's": {"ok": "fine"}}, 'type'))
+    assert hits == [("type.site's (key)", "site's")]
+
+
+def test_apostrophe_scan_still_flags_values():
+    """Existing value check is preserved alongside the key check."""
+    hits = list(_strings_with_apostrophe({"a": ["it's"]}, 'type'))
+    assert hits == [("type.a[0]", "it's")]
 
 
 @pytest.mark.parametrize('plugin_name', _PLUGIN_NAMES)
