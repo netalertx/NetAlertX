@@ -204,7 +204,7 @@ function showModalPopupForm(
         // field (no match found) the same way, without ever clobbering an
         // explicitly saved value (even a falsy one - finding a match always
         // wins over the default, regardless of what it holds).
-        let initialValue = field.default_value;
+        let initialValue = field.default_value ?? '';
         if (curValue && Array.isArray(initialValues)) {
           const match = initialValues.find(
             v => v[1] == setKey
