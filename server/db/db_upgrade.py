@@ -639,6 +639,21 @@ def ensure_Indexes(sql) -> bool:
             "idx_plugins_history_plugin_dt",
             "CREATE INDEX idx_plugins_history_plugin_dt ON Plugins_History(plugin, dateTimeChanged DESC)",
         ),
+        # LOWER(foreignKey) expression indexes - getStats() (plugin_object_instance.py)
+        # matches foreignKey case-insensitively against a device's current (possibly
+        # just-lowercased) devMac, same pattern as idx_dev_lower_mac/idx_eve_lower_mac_date_type.
+        (
+            "idx_plobj_lower_foreignkey",
+            "CREATE INDEX idx_plobj_lower_foreignkey ON Plugins_Objects(LOWER(foreignKey))",
+        ),
+        (
+            "idx_plev_lower_foreignkey",
+            "CREATE INDEX idx_plev_lower_foreignkey ON Plugins_Events(LOWER(foreignKey))",
+        ),
+        (
+            "idx_plhist_lower_foreignkey",
+            "CREATE INDEX idx_plhist_lower_foreignkey ON Plugins_History(LOWER(foreignKey))",
+        ),
     ]
 
     for name, create_sql in indexes:

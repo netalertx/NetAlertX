@@ -24,7 +24,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from db_test_helpers import (
     make_db, make_device_dict, insert_device_from_dict,
-    CREATE_PLUGINS_OBJECTS, CREATE_PLUGINS_HISTORY,
+    CREATE_PLUGINS_OBJECTS, CREATE_PLUGINS_EVENTS, CREATE_PLUGINS_HISTORY,
 )
 
 
@@ -517,10 +517,12 @@ class TestTriggerDeviceGuidLookup(unittest.TestCase):
     def test_devguid_lookup_uses_index(self):
         from db.db_upgrade import ensure_Indexes
 
-        # ensure_Indexes() also indexes Plugins_Objects.objectGuid and
-        # Plugins_History(plugin, dateTimeChanged), neither of which
-        # make_db()'s minimal fixture creates.
+        # ensure_Indexes() also indexes Plugins_Objects.objectGuid,
+        # Plugins_History(plugin, dateTimeChanged), and LOWER(foreignKey)
+        # on all three Plugins_* tables - none of which make_db()'s minimal
+        # fixture creates.
         self.conn.execute(CREATE_PLUGINS_OBJECTS)
+        self.conn.execute(CREATE_PLUGINS_EVENTS)
         self.conn.execute(CREATE_PLUGINS_HISTORY)
         ensure_Indexes(self.conn)
 
