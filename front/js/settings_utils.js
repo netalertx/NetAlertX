@@ -1075,6 +1075,29 @@ function genListWithInputSet(options, valuesArray, targetField, transformers, pl
 }
 
 // -----------------------------------------------------------------
+/**
+ * Inverse of the textarea handler's `JSON.stringify(value).slice(1, -1)`
+ * save-time encoding below - turns a stored literal "\n" back into a real
+ * line break (and "\\"/"\"" back into "\"/'"') before the value is shown
+ * for editing. Without this, the textarea displays the escaped form
+ * verbatim, and re-saving without touching the field re-escapes it on top
+ * of what's already stored, compounding on every save.
+ * @param {string} value - Raw stored setting value.
+ * @returns {string} Decoded value, or the original string unchanged if it
+ * isn't valid escaped content (e.g. legacy data saved before this existed).
+ */
+function decodeTextareaEscapes(value) {
+  if (typeof value !== "string" || value === "") {
+    return value;
+  }
+  try {
+    return JSON.parse(`"${value}"`);
+  } catch (e) {
+    return value;
+  }
+}
+
+// -----------------------------------------------------------------
 // Collects a setting based on code name
 function collectSetting(prefix, setCodeName, setType, settingsArray) {
   // Parse setType if it's a JSON string
@@ -1112,12 +1135,14 @@ function collectSetting(prefix, setCodeName, setType, settingsArray) {
   const handlers = {
       textarea: () => {
           let value = $(`#${setCodeName}`).val();
-      
-          // Only escape multiline plain text values
+
+          // Only escape multiline plain text values - paired with
+          // decodeTextareaEscapes() above, which undoes this when the
+          // field is re-rendered for editing.
           if (dataType === "string") {
               value = JSON.stringify(value).slice(1, -1);
           }
-      
+
           return applyTransformers(value, transformers);
       },
       datatableString: () => {
@@ -1228,12 +1253,19 @@ function collectSetting(prefix, setCodeName, setType, settingsArray) {
  * @param {any} overrideOptions - Custom options to override the default setting options (used primarily for dropdowns).
  * @param {string} originalSetKey - The base key name (used to maintain reference when keys are modified for uniqueness in tables).
  * @param {boolean} populateFromOverrides - Flag to determine if the value should be pulled from `set['setValue']` (true) or `overrideValue` (false).
+ * @param {boolean} [decodeEscapedText=true] - For a string-typed textarea, whether `val` is a
+ * Settings-save-pipeline value (JSON-escaped by collectSetting() - see decodeTextareaEscapes())
+ * and should be decoded before display. Must be `false` when `val` is a raw value that never
+ * went through that save path - e.g. deviceDetailsEdit.php rendering an *existing* device's own
+ * stored field value (as opposed to a setting's template/default value) - otherwise a literal
+ * backslash in that raw value (e.g. a Windows path in a device comment) gets misread as an
+ * escape sequence and corrupted on display/resave.
  * * @returns {string} A string of HTML containing the form elements and any associated event action icons.
  * * @example
  * const html = generateFormHtml(allSettings, currentSet, "DefaultVal", null, "my_key", false);
  * $('#container').html(html);
  */
-function generateFormHtml(settingsData, set, overrideValue, overrideOptions, originalSetKey, populateFromOverrides) {
+function generateFormHtml(settingsData, set, overrideValue, overrideOptions, originalSetKey, populateFromOverrides, decodeEscapedText = true) {
   let inputHtml = '';
 
 
@@ -1369,6 +1401,15 @@ function generateFormHtml(settingsData, set, overrideValue, overrideOptions, ori
         break;
 
       case 'textarea':
+        const textareaVal = (dataType === "string" && decodeEscapedText)
+          ? decodeTextareaEscapes(val)
+          : val;
+        // A leading "\n" immediately after <textarea> is silently dropped by
+        // HTML parsing - browsers eat exactly one leading newline there. The
+        // extra one here is sacrificed to that rule instead of the real
+        // content's own first line (which would otherwise lose its leading
+        // blank line every time this renders, e.g. a template starting with
+        // a newline on purpose).
         inputHtml += `<textarea
                         class="form-control input"
                         onChange="settingsChanged();${onChange}"
@@ -1378,7 +1419,8 @@ function generateFormHtml(settingsData, set, overrideValue, overrideOptions, ori
                         my-originalSetKey="${originalSetKey}"
                         my-data-type="${dataType}"
                         id="${setKey}"
-                        ${readOnly}>${encodeSpecialChars(val)}</textarea>`;
+                        ${readOnly}>
+${encodeSpecialChars(textareaVal)}</textarea>`;
         break;
 
       case 'span':

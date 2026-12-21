@@ -204,7 +204,11 @@ def get_setting_value(key, default="", use_cache=True):
     - First checks if `conf.mySettings` is populated and contains the key.
     - Falls back to `get_setting(key)` if not found.
     - Converts the raw stored value into the correct Python type
-      using `setting_value_to_python_type`.
+      using `setting_value_to_python_type`. A textarea value that is
+      environment-variable-overridden is passed through unescaped - it
+      never went through settings_utils.js's save-time JSON escaping,
+      so decode_textarea_escapes() must not run on it (see
+      setting_value_to_python_type's skip_textarea_decode parameter).
 
     Args:
         key (str): The setting key to look up.
@@ -242,10 +246,11 @@ def get_setting_value(key, default="", use_cache=True):
             if item[0] == key:
                 set_type = item[3]  # type
                 set_value = item[5]  # value
+                overridden_by_env = bool(item[8]) if len(item) > 8 else False
                 if isinstance(set_value, (list, dict)):
-                    value = setting_value_to_python_type(set_type, set_value)
+                    value = setting_value_to_python_type(set_type, set_value, overridden_by_env)
                 else:
-                    value = setting_value_to_python_type(set_type, str(set_value))
+                    value = setting_value_to_python_type(set_type, str(set_value), overridden_by_env)
 
                 SETTINGS_SECONDARYCACHE[key] = value
 
@@ -266,16 +271,61 @@ def get_setting_value(key, default="", use_cache=True):
         set_type = setting[
             "setType"
         ]  # Setting type  # lower case "type" - default json value vs uppper-case "setType" (= from user defined settings)
+        overridden_by_env = bool(setting.get("setOverriddenByEnv", False))
 
-        value = setting_value_to_python_type(set_type, set_value)
+        value = setting_value_to_python_type(set_type, set_value, overridden_by_env)
         SETTINGS_SECONDARYCACHE[key] = value
 
     return value
 
 
 # -------------------------------------------------------------------------------
+def decode_textarea_escapes(value):
+    """Decode the JSON-string-body escaping front/js/settings_utils.js applies
+    to a textarea setting on save (`JSON.stringify(value).slice(1, -1)`), e.g.
+    turning a stored literal "\\n" back into a real newline. Needed because
+    app.conf stores one setting per line, so a multi-line textarea value must
+    be escaped onto a single line before it's written - this is the matching
+    decode for any consumer that wants the real, multi-line value back.
+    An environment-variable-overridden value is never JSON-escaped and must
+    not reach this function at all - see setting_value_to_python_type()'s
+    skip_textarea_decode parameter, which is the caller's responsibility to
+    set correctly; this function has no way to tell on its own. What's left
+    falls back to the raw value if it isn't valid escaped-JSON content
+    (e.g. legacy data saved before this existed, or a hand-edited app.conf
+    value with an incidental backslash - a known, accepted gap, since
+    nothing distinguishes that case from a genuine UI-saved one at this
+    point), or if it decodes to a lone UTF-16 surrogate (e.g. a "\\ud800"
+    escape with no matching low surrogate) - valid JSON syntax, but not a
+    valid Unicode scalar value, so a later strict UTF-8 write (e.g. the
+    notification report writer) would crash on it. Decoding is only ever a
+    display/consumption nicety here; it's never worth crashing the caller
+    over.
+    """
+    if not isinstance(value, str) or value == "":
+        return value
+    try:
+        decoded = json.loads(f'"{value}"')
+    except (json.JSONDecodeError, ValueError):
+        return value
+    try:
+        decoded.encode("utf-8")
+    except UnicodeEncodeError:
+        return value
+    return decoded
+
+
+# -------------------------------------------------------------------------------
 #  Convert the setting value to the corresponding python type
-def setting_value_to_python_type(set_type, set_value):
+def setting_value_to_python_type(set_type, set_value, skip_textarea_decode=False):
+    """skip_textarea_decode must be True when set_value is known to not have
+    come through settings_utils.js's save-time JSON escaping (currently:
+    an environment-variable-overridden setting, per get_setting_value()) -
+    decode_textarea_escapes() would otherwise misread a literal backslash
+    in that raw value (e.g. "C:\\new_folder") as an escape sequence. A
+    hand-edited app.conf value has no such signal to key off and is a
+    known, accepted gap - see decode_textarea_escapes()'s own docstring.
+    """
     value = "----not processed----"
 
     # "type": {"dataType":"array", "elements": [{"elementType" : "select", "elementOptions" : [{"multiple":"true"}] ,"transformers": []}]}
@@ -312,6 +362,8 @@ def setting_value_to_python_type(set_type, set_value):
         "datatable",
     ]:
         value = reverseTransformers(str(set_value), transformers)
+        if elementType == "textarea" and not skip_textarea_decode:
+            value = decode_textarea_escapes(value)
 
     elif dataType == "integer" and (elementType == "input" or elementType == "select"):
         # handle storing/retrieving boolean values as 1/0

@@ -65,3 +65,4 @@ docker-compose.yml.ffsb42
 test_mounts/
 .gemini/settings.json
 .vscode/mcp.json
+node_modules/

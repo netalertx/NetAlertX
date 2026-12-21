@@ -143,9 +143,18 @@ def ensure_mac_lowercase_triggers(sql):
         sql.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND name='trg_lowercase_mac_insert'")
         if not sql.fetchone():
             mylog("verbose", ["[db_upgrade] Creating trigger 'trg_lowercase_mac_insert'"])
+            # WHEN guard: an unconditional UPDATE here would fire on every
+            # single device creation, even when the inserted values are
+            # already lowercase. AppEvents' own insert/update triggers treat
+            # that nested UPDATE as a genuine Devices "update" app-event,
+            # which the workflow engine (server/workflows/triggers.py) matches
+            # purely by object type + event type - so a plain create could
+            # spuriously activate an enabled Devices/update workflow. Only
+            # fire when something actually needs lowercasing.
             sql.execute("""
                 CREATE TRIGGER trg_lowercase_mac_insert
                 AFTER INSERT ON Devices
+                WHEN (NEW.devMac GLOB '*[A-Z]*') OR (NEW.devParentMAC GLOB '*[A-Z]*')
                 BEGIN
                     UPDATE Devices
                     SET devMac = LOWER(NEW.devMac),
@@ -269,6 +278,31 @@ def cleanup_existing_default_devParentRelType(sql) -> bool:
 
     except Exception as e:
         mylog("none", [f"[db_upgrade] ERROR while cleaning up devParentRelType='[]': {e}"])
+        return False
+
+
+def cleanup_existing_mixed_case_macs(sql) -> bool:
+    """
+    One-time/idempotent repair that lowercases any devMac or devParentMAC
+    value currently containing uppercase characters. Safe against devMac's
+    PRIMARY KEY COLLATE NOCASE constraint: two rows differing only by case
+    can never coexist, so lowercasing one cannot collide with another.
+    Returns True on success (including a no-op when nothing matches),
+    False if a statement raised.
+    """
+    try:
+        sql.execute("UPDATE Devices SET devMac = LOWER(devMac) WHERE devMac GLOB '*[A-Z]*'")
+        if sql.rowcount > 0:
+            mylog("verbose", [f"[db_upgrade] Lowercased {sql.rowcount} devMac value(s)"])
+
+        sql.execute("UPDATE Devices SET devParentMAC = LOWER(devParentMAC) WHERE devParentMAC GLOB '*[A-Z]*'")
+        if sql.rowcount > 0:
+            mylog("verbose", [f"[db_upgrade] Lowercased {sql.rowcount} devParentMAC value(s)"])
+
+        return True
+
+    except Exception as e:
+        mylog("none", [f"[db_upgrade] ERROR while cleaning up mixed-case MAC values: {e}"])
         return False
 
 
@@ -604,6 +638,21 @@ def ensure_Indexes(sql) -> bool:
         (
             "idx_plugins_history_plugin_dt",
             "CREATE INDEX idx_plugins_history_plugin_dt ON Plugins_History(plugin, dateTimeChanged DESC)",
+        ),
+        # LOWER(foreignKey) expression indexes - getStats() (plugin_object_instance.py)
+        # matches foreignKey case-insensitively against a device's current (possibly
+        # just-lowercased) devMac, same pattern as idx_dev_lower_mac/idx_eve_lower_mac_date_type.
+        (
+            "idx_plobj_lower_foreignkey",
+            "CREATE INDEX idx_plobj_lower_foreignkey ON Plugins_Objects(LOWER(foreignKey))",
+        ),
+        (
+            "idx_plev_lower_foreignkey",
+            "CREATE INDEX idx_plev_lower_foreignkey ON Plugins_Events(LOWER(foreignKey))",
+        ),
+        (
+            "idx_plhist_lower_foreignkey",
+            "CREATE INDEX idx_plhist_lower_foreignkey ON Plugins_History(LOWER(foreignKey))",
         ),
     ]
 

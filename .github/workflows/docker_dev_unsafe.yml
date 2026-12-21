@@ -11,7 +11,7 @@ on:
 jobs:
   docker_dev_unsafe:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 180
     permissions:
       contents: read
       packages: write
