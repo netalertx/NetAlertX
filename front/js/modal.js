@@ -205,6 +205,14 @@ function showModalPopupForm(
           );
           if (match) {
             initialValue = match[3];
+          } else if (field.default_value !== undefined) {
+            // This saved entry predates this field (e.g. a field added to
+            // popupForm after entries already existed) - fall back to the
+            // field's own default instead of an empty string, so editing
+            // an older entry for an unrelated reason doesn't silently save
+            // an explicit "off"/falsy value for a setting the user never
+            // touched.
+            initialValue = field.default_value;
           }
         }
 
