@@ -203,8 +203,14 @@ function showModalPopupForm(
         // data at all yet) and an older saved entry that predates this
         // field (no match found) the same way, without ever clobbering an
         // explicitly saved value (even a falsy one - finding a match always
-        // wins over the default, regardless of what it holds).
-        let initialValue = field.default_value ?? '';
+        // wins over the default, regardless of what it holds). A boolean
+        // default_value is coerced to its string form here: generateFormHtml's
+        // 'select' branch passes this value straight into createArray(), which
+        // only knows how to coerce numbers/arrays/strings - a raw boolean falls
+        // through to a bare .replace() call and throws.
+        let initialValue = typeof field.default_value === 'boolean'
+          ? String(field.default_value)
+          : (field.default_value ?? '');
         if (curValue && Array.isArray(initialValues)) {
           const match = initialValues.find(
             v => v[1] == setKey
