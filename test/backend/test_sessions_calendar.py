@@ -14,7 +14,7 @@ import pytest
 from flask import Flask
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from db_test_helpers import make_db  # noqa: E402
+from db_test_helpers import insert_session, make_db  # noqa: E402
 
 INSTALL_PATH = os.getenv("NETALERTX_APP", "/app")
 sys.path.extend([f"{INSTALL_PATH}/server"])
@@ -27,26 +27,6 @@ RANGE_START = "2026-03-09"
 RANGE_END = "2026-03-16"
 
 
-def _insert_session(conn, connected, disconnected, mac=MAC, still_connected=0):
-    """Insert one session, with the event types the scan writes for it."""
-    conn.execute(
-        """
-        INSERT INTO Sessions (sesMac, sesIp, sesEventTypeConnection, sesDateTimeConnection,
-                              sesEventTypeDisconnection, sesDateTimeDisconnection, sesStillConnected)
-        VALUES (?, '192.168.1.10', ?, ?, ?, ?, ?)
-        """,
-        (
-            mac,
-            "Connected" if connected else "<missing event>",
-            connected,
-            "Disconnected" if disconnected else "<missing event>",
-            disconnected,
-            still_connected,
-        ),
-    )
-    conn.commit()
-
-
 def _calendar(conn, mac=None):
     """Return the calendar events for the test range."""
     with patch("api_server.sessions_endpoint.get_temp_db_connection", return_value=conn):
@@ -57,7 +37,7 @@ def _calendar(conn, mac=None):
 def test_session_spanning_the_whole_range_is_returned():
     """Online from before the visible week until after it: present all week."""
     conn = make_db()
-    _insert_session(conn, "2026-03-05 10:00:00", "2026-03-20 18:30:00")
+    insert_session(conn, MAC, "2026-03-05 10:00:00", "2026-03-20 18:30:00")
 
     sessions = _calendar(conn)
 
@@ -69,7 +49,7 @@ def test_session_spanning_the_whole_range_is_returned():
 def test_spanning_session_respects_the_mac_filter():
     """The device details tab must not receive another device's session."""
     conn = make_db()
-    _insert_session(conn, "2026-03-05 10:00:00", "2026-03-20 18:30:00", mac=OTHER_MAC)
+    insert_session(conn, OTHER_MAC, "2026-03-05 10:00:00", "2026-03-20 18:30:00")
 
     assert _calendar(conn, mac=MAC) == []
 
@@ -90,6 +70,6 @@ def test_spanning_session_respects_the_mac_filter():
 def test_other_sessions_are_selected_as_before(connected, disconnected, still_connected, expected):
     """Every other position relative to the range keeps its current result."""
     conn = make_db()
-    _insert_session(conn, connected, disconnected, still_connected=still_connected)
+    insert_session(conn, MAC, connected, disconnected, still_connected=still_connected)
 
     assert len(_calendar(conn)) == expected

@@ -307,6 +307,43 @@ def insert_device(
     )
 
 
+def insert_session(
+    conn,
+    mac: str,
+    connected: str | None,
+    disconnected: str | None,
+    *,
+    still_connected: int = 0,
+) -> None:
+    """
+    Insert one Sessions row, with the event types the scan writes for it.
+
+    Parameters
+    ----------
+    connected, disconnected:
+        UTC timestamp strings, or ``None`` when that event was never recorded
+        (stored as ``'<missing event>'`` with a NULL time).
+    still_connected:
+        ``1`` = the session is still open.
+    """
+    conn.execute(
+        """
+        INSERT INTO Sessions (sesMac, sesIp, sesEventTypeConnection, sesDateTimeConnection,
+                              sesEventTypeDisconnection, sesDateTimeDisconnection, sesStillConnected)
+        VALUES (?, '192.168.1.10', ?, ?, ?, ?, ?)
+        """,
+        (
+            mac,
+            "Connected" if connected else "<missing event>",
+            connected,
+            "Disconnected" if disconnected else "<missing event>",
+            disconnected,
+            still_connected,
+        ),
+    )
+    conn.commit()
+
+
 def make_device_dict(mac: str = "aa:bb:cc:dd:ee:ff", **overrides) -> dict:
     """
     Return a fully-populated Devices row dict with safe defaults.
