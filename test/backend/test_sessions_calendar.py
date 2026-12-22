@@ -78,3 +78,11 @@ def test_other_sessions_are_selected_as_before(connected, disconnected, still_co
     insert_session(conn, MAC, connected, disconnected, still_connected=still_connected)
 
     assert len(_calendar(conn)) == expected
+
+
+def test_open_session_is_drawn_as_still_connected():
+    """Green marks a device that is online now; orange marks a missing event."""
+    conn = make_db()
+    insert_session(conn, MAC, "2026-03-05 10:00:00", None, still_connected=1)
+
+    assert [s["color"] for s in _calendar(conn)] == ["#00a659"]
