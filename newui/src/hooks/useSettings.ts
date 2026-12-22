@@ -1,0 +1,91 @@
+import { useQuery } from '@tanstack/react-query';
+import { QUERY_JSON_PHP_URL } from '../shared/api';
+import { AVAILABLE_COLUMN_KEYS } from '../pages/devices/columns';
+
+export interface DeviceSettings {
+  selectedColumns: string[];
+  availableColumns: string[];
+  defaultPageSize: number;
+  uiLang: string;
+  timezone: string;
+  uiLocale: string;
+  /** Raw NETWORK_DEVICE_TYPES setValue string, needed by the Children-count cell (ported substring check, devices-table.js:417). */
+  networkDeviceTypesRaw: string;
+  /** UI_ENABLE_NEWUI - the rollout toggle (story 03). Any value other than the literal 'True' is treated as off. */
+  enableNewUi: boolean;
+}
+
+interface SettingsRow {
+  setKey: string;
+  setValue: string;
+  setOptions: string;
+}
+
+/**
+ * Parses the backend's Python-repr list-of-strings format
+ * (`"['a', 'b']"`) into a string array, the same shape devices-init.js's
+ * `JSON.parse(value.replace(/'/g,'"'))` produces for well-formed input, but
+ * without throwing on malformed input - this is the spike's only parser for
+ * that format and it must stay read-only (PRD Test 15: "falls back to the
+ * default order without throwing, and nothing is written").
+ * @param value - the raw setValue string (e.g. "UI_device_columns"'s value), or absent.
+ * @returns the parsed string array, or null if absent/malformed.
+ */
+function parsePyList(value: string | undefined | null): string[] | null {
+  if (!value) return null;
+  try {
+    const asJson = value.replace(/'/g, '"');
+    const parsed = JSON.parse(asJson);
+    if (!Array.isArray(parsed) || !parsed.every((v) => typeof v === 'string')) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Fetches table_settings.json through query_json.php (same call as
+ * legacy's cache.js:218/cacheSettings) and picks out the Devices-table
+ * relevant settings - see the PRD's "Data path: Settings". This is the only
+ * place in the app that calls query_json.php?file=table_settings.json
+ * (structural test, test/dry.test.ts). Read-only: never writes a setting,
+ * never normalizes a malformed value back to the server - an absent or
+ * invalid value falls back to an in-memory default only (PRD Test 15).
+ * @returns the TanStack Query result for the `DeviceSettings`.
+ */
+export function useSettings() {
+  return useQuery<DeviceSettings>({
+    queryKey: ['settings'],
+    queryFn: async () => {
+      const res = await fetch(
+        `${QUERY_JSON_PHP_URL}?file=table_settings.json&nocache=${Date.now()}`,
+        { credentials: 'same-origin' },
+      );
+      const body = await res.json();
+      const rows: SettingsRow[] = Array.isArray(body?.data) ? body.data : [];
+      const byKey = new Map(rows.map((r) => [r.setKey, r]));
+
+      const columnsRow = byKey.get('UI_device_columns');
+      const availableColumns = parsePyList(columnsRow?.setOptions) ?? AVAILABLE_COLUMN_KEYS;
+      const selectedColumns = parsePyList(columnsRow?.setValue) ?? availableColumns;
+
+      const pageSizeRaw = byKey.get('UI_DEFAULT_PAGE_SIZE')?.setValue;
+      const parsedPageSize = parseInt(pageSizeRaw ?? '', 10);
+      const defaultPageSize = Number.isFinite(parsedPageSize) && parsedPageSize > 0 ? parsedPageSize : 10;
+
+      return {
+        selectedColumns,
+        availableColumns,
+        defaultPageSize,
+        uiLang: byKey.get('UI_LANG')?.setValue || 'English (en_us)',
+        timezone: byKey.get('TIMEZONE')?.setValue || 'Europe/Berlin',
+        uiLocale: byKey.get('UI_LOCALE')?.setValue || 'en-GB',
+        networkDeviceTypesRaw: byKey.get('NETWORK_DEVICE_TYPES')?.setValue || '',
+        enableNewUi: byKey.get('UI_ENABLE_NEWUI')?.setValue === 'True',
+      };
+    },
+    staleTime: Infinity,
+  });
+}

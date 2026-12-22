@@ -489,6 +489,12 @@
           </ul>
         </li>
 
+        <!-- new UI (experimental) menu item - hidden by default, shown by
+             app-init.js once UI_ENABLE_NEWUI is known to be on -->
+        <li id="navNewUi" class="hidden">
+          <a href="/newui/"><i class="fa fa-fw fa-flask"></i> <span><?= lang('Navigation_NewUI');?></span></a>
+        </li>
+
       </ul>
 
       <!-- /.sidebar-menu -->

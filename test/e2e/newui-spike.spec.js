@@ -1,0 +1,427 @@
+// Story 02 (react-devices-table-parity-spike)-specific tests that are not
+// part of story 01's shared devices-table.spec.js (which must stay
+// byte-identical between adapters - the "two-adapter rule"). These are new
+// tests, scoped to this story only, covering the PRD's Tests 5-10, 13-15,
+// 17, 20-21 that exercise React-only behavior (Bearer header ordering, auth
+// failure recovery, placeholder state, <DeviceDataGrid> reuse, etc.) that story
+// 01's spec has no equivalent of.
+const { test, expect } = require('@playwright/test');
+const { createReactDevicesPage } = require('./devices-page');
+const { mockDevicesBackend, DEFAULT_SELECTED_KEYS, buildSettingsFixture } = require('./devices-fixtures');
+
+test.describe('Test 5: auth gating', () => {
+  test('a non-JSON app_config.php response shows "not signed in" and issues no /server/graphql request', async ({ page }) => {
+    const graphqlCalls = [];
+    await page.route('**/php/server/app_config.php*', (route) => {
+      // Mirrors what security.php actually returns when SETPWD is enabled
+      // and the session isn't authenticated: an HTML redirect page, not JSON.
+      route.fulfill({ status: 200, contentType: 'text/html', body: '<html>redirect to login</html>' });
+    });
+    await page.route('**/server/graphql', (route) => {
+      graphqlCalls.push(route.request());
+      route.fulfill({ json: { data: { devices: { devices: [], count: 0, dbCount: 0 } } } });
+    });
+    await page.goto('/newui/');
+    await expect(page.locator('body')).toContainText('Not signed in');
+    expect(graphqlCalls.length).toBe(0);
+  });
+
+  test('the static shell is served without a session cookie', async ({ page, request }) => {
+    const resp = await request.get('/newui/index.html', { headers: {} });
+    expect(resp.status()).toBe(200);
+  });
+});
+
+test.describe('Test 6: ntx_visible_macs / device-details navigation', () => {
+  test('visiting a device link from /newui/ writes the legacy-format key and deviceDetails.php prev/next still works', async ({ page }) => {
+    // Real backend, no mocks: this instance already has >=2 real devices
+    // (confirmed live - see STATUS.md/completion notes), so this is an
+    // end-to-end round trip through the actual GraphQL server, not a
+    // simulation of it.
+    await page.goto('/newui/');
+    await page.waitForSelector('table.dt-table tbody tr', { timeout: 20000 });
+    const rows = await page.locator('table.dt-table tbody tr').evaluateAll(
+      (trs) => trs.map((tr) => Array.from(tr.querySelectorAll('td')).map((td) => td.textContent.trim())),
+    );
+    test.skip(rows.length < 1, 'no real devices present on this instance to navigate to');
+
+    // Same nax_cache_version preset as Test 7 - deviceDetails.php is a
+    // legacy page and would otherwise wipe localStorage (including the
+    // ntx_visible_macs this test is about to check) via app-init.js's
+    // version-mismatch clearCache() path, simulating an upgrade that didn't
+    // actually happen here.
+    const versionResp = await page.request.get('/devices.php');
+    const versionMatch = (await versionResp.text()).match(/NAX_APP_VERSION\s*=\s*"([^"]*)"/);
+    await page.evaluate((v) => window.localStorage.setItem('nax_cache_version', v), versionMatch ? versionMatch[1].trim() : 'dev');
+
+    const firstLink = page.locator('table.dt-table tbody tr a[data-mac]').first();
+    const mac = await firstLink.getAttribute('data-mac');
+    await firstLink.click();
+    await page.waitForURL(/deviceDetails\.php/);
+
+    const stored = await page.evaluate(() => window.localStorage.getItem('ntx_visible_macs'));
+    expect(stored).not.toBeNull();
+    expect(stored).not.toMatch(/[[\]\s]/); // no JSON brackets/spaces - comma-joined only
+    expect(stored.split(',')).toContain(mac);
+
+    // Prev/next controls exist and are wired (deviceDetailsTools.php reads
+    // this exact key - see front/deviceDetails.php's getDetailsDeviceList()).
+    await expect(page.locator('#btnNext')).toHaveCount(1);
+    await expect(page.locator('#btnPrevious')).toHaveCount(1);
+  });
+});
+
+test.describe('Test 7: shared-key round trip', () => {
+  test('a page size/sort set in the new UI is honoured by legacy, and an invalid value falls back without throwing', async ({ page }) => {
+    await mockDevicesBackend(page, { selectedColumns: DEFAULT_SELECTED_KEYS });
+    const reactPage = createReactDevicesPage(page);
+    await reactPage.open();
+    await Promise.all([
+      page.waitForResponse((r) => r.url().includes('/server/graphql')),
+      reactPage.setPageSize(25),
+    ]);
+    await Promise.all([
+      page.waitForResponse((r) => r.url().includes('/server/graphql')),
+      reactPage.clickHeader('Name'),
+    ]);
+
+    // Re-open the legacy page in the SAME context (same localStorage) and
+    // confirm it honours both. Legacy's app-init.js wipes localStorage on a
+    // nax_cache_version mismatch (by design, for a real upgrade) - the new
+    // UI never writes that key, so it has to be preset here to simulate the
+    // realistic "no upgrade happened in between" case, the same way
+    // devices-page.js's legacy adapter already does for its own open().
+    const versionResp = await page.request.get('/devices.php');
+    const versionMatch = (await versionResp.text()).match(/NAX_APP_VERSION\s*=\s*"([^"]*)"/);
+    await page.evaluate((v) => window.localStorage.setItem('nax_cache_version', v), versionMatch ? versionMatch[1].trim() : 'dev');
+    await page.goto('/devices.php');
+    await page.waitForSelector('#tableDevices tbody tr', { timeout: 20000 });
+    expect(await page.locator('.dataTables_length select').inputValue()).toBe('25');
+
+    // Invalid values: the new UI must fall back to defaults without
+    // throwing and without overwriting the bad value.
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.evaluate(() => {
+      window.localStorage.setItem('nax_parTableRows', 'abc');
+      window.localStorage.setItem('nax_parTableOrder', '[[99,"asc"]]');
+    });
+    await reactPage.open();
+    expect(errors).toEqual([]);
+    expect(await reactPage.storage('nax_parTableRows')).toBe('abc'); // not overwritten
+    expect(await reactPage.storage('nax_parTableOrder')).toBe('[[99,"asc"]]'); // not overwritten
+  });
+});
+
+test.describe('Test 8: wipe behaviour', () => {
+  test('localStorage.clear() then reload loads with defaults, no init-flag dependence', async ({ page }) => {
+    await mockDevicesBackend(page);
+    const reactPage = createReactDevicesPage(page);
+    await reactPage.open();
+    await page.evaluate(() => window.localStorage.clear());
+    await page.reload();
+    await page.waitForSelector('table.dt-table tbody tr', { timeout: 20000 });
+    expect(await page.locator('body').innerText()).toContain('Devices');
+  });
+});
+
+test.describe('Test 9: cache headers', () => {
+  test('index.html is no-cache, a hashed asset is immutable', async ({ request }) => {
+    const indexResp = await request.get('/newui/index.html');
+    expect(indexResp.headers()['cache-control']).toContain('no-cache');
+
+    const html = await indexResp.text();
+    const assetPath = html.match(/\/newui\/assets\/[^"]+\.js/)[0];
+    const assetResp = await request.get(assetPath);
+    expect(assetResp.headers()['cache-control']).toContain('immutable');
+    expect(assetResp.headers()['cache-control']).toContain('max-age=31536000');
+  });
+});
+
+test.describe('Test 10: query behavior', () => {
+  test('the token query does not retry on a non-JSON response', async ({ page }) => {
+    let appConfigCalls = 0;
+    await page.route('**/php/server/app_config.php*', (route) => {
+      appConfigCalls += 1;
+      route.fulfill({ status: 200, contentType: 'text/html', body: '<html>not json</html>' });
+    });
+    await page.goto('/newui/');
+    await expect(page.locator('body')).toContainText('Not signed in');
+    await page.waitForTimeout(1500); // library-default retry/backoff would still be mid-flight here if it were retrying
+    expect(appConfigCalls).toBe(1);
+  });
+
+  test('changing page or sort changes the devices query key and keeps previous rows visible until the new ones arrive (see also Test 17)', async ({ page }) => {
+    await mockDevicesBackend(page, { selectedColumns: DEFAULT_SELECTED_KEYS });
+    const reactPage = createReactDevicesPage(page);
+    await reactPage.open();
+    const before = reactPage.lastDevicesRequest();
+    await Promise.all([
+      page.waitForResponse((r) => r.url().includes('/server/graphql')),
+      reactPage.setPageSize(25),
+    ]);
+    const after = reactPage.lastDevicesRequest();
+    expect(after.limit).not.toBe(before.limit); // a genuinely different query key was fetched
+  });
+
+  test('no localStorage write happens for any query result - only the three shared preference keys are ever written', async ({ page }) => {
+    await mockDevicesBackend(page, { selectedColumns: DEFAULT_SELECTED_KEYS });
+    await page.addInitScript(() => {
+      (window).__setItemCalls = [];
+      const orig = Storage.prototype.setItem;
+      Storage.prototype.setItem = function setItemSpy(key, value) {
+        (window).__setItemCalls.push(key);
+        return orig.call(this, key, value);
+      };
+    });
+    const reactPage = createReactDevicesPage(page);
+    await reactPage.open();
+    await Promise.all([
+      page.waitForResponse((r) => r.url().includes('/server/graphql')),
+      reactPage.setPageSize(25),
+    ]);
+    await Promise.all([
+      page.waitForResponse((r) => r.url().includes('/server/graphql')),
+      reactPage.clickHeader('Name'),
+    ]);
+
+    const allowed = new Set(['nax_parTableRows', 'nax_parTableOrder', 'ntx_visible_macs']);
+    const calls = await page.evaluate(() => (window).__setItemCalls);
+    calls.forEach((k) => expect(allowed.has(k)).toBe(true));
+
+    const finalKeys = await page.evaluate(() => Object.keys(window.localStorage));
+    finalKeys.forEach((k) => expect(allowed.has(k)).toBe(true));
+  });
+});
+
+test.describe('Test 13: Bearer header and ordering', () => {
+  test('every /server/graphql request carries the fixture Bearer token, and the first one is sent after the token response', async ({ page }) => {
+    const requestLog = [];
+    let tokenRespondedAt = null;
+
+    await page.route('**/php/server/query_json.php?file=table_settings.json*', (route) => {
+      route.fulfill({ json: { data: buildSettingsFixture({ selectedColumns: DEFAULT_SELECTED_KEYS }) } });
+    });
+    await page.route('**/php/server/app_config.php*', async (route) => {
+      await new Promise((r) => setTimeout(r, 200)); // force token to resolve after a delay
+      tokenRespondedAt = Date.now();
+      route.fulfill({ json: { api_token: 'test-api-token', graphql_port: 20212 } });
+    });
+    await page.route('**/server/graphql', (route) => {
+      requestLog.push({ time: Date.now(), auth: route.request().headers().authorization });
+      route.fulfill({ json: { data: { devices: { devices: [], count: 0, dbCount: 0 } } } });
+    });
+
+    const reactPage = createReactDevicesPage(page);
+    await page.goto('/newui/');
+    await page.waitForSelector('table.dt-table tbody tr', { timeout: 20000 });
+    void reactPage;
+
+    expect(requestLog.length).toBeGreaterThan(0);
+    requestLog.forEach((r) => expect(r.auth).toBe('Bearer test-api-token'));
+    expect(requestLog[0].time).toBeGreaterThanOrEqual(tokenRespondedAt);
+  });
+});
+
+test.describe('Test 14: auth failure recovery', () => {
+  for (const status of [401, 403]) {
+    test(`a ${status} from /server/graphql clears the token, stops further requests, and shows the signed-out message`, async ({ page }) => {
+      let devicesCallCount = 0;
+      await mockDevicesBackend(page, { selectedColumns: DEFAULT_SELECTED_KEYS });
+      // Override the graphql route registered by mockDevicesBackend with one
+      // that fails from the start.
+      await page.route('**/server/graphql', (route) => {
+        devicesCallCount += 1;
+        route.fulfill({ status, body: 'Forbidden' });
+      });
+
+      const reactPage = createReactDevicesPage(page);
+      await page.goto('/newui/');
+      await expect(page.locator('body')).toContainText('Not signed in', { timeout: 10000 });
+      const countAfterFailure = devicesCallCount;
+      expect(countAfterFailure).toBeGreaterThan(0);
+
+      // Pagination/sort clicks must not re-trigger a GraphQL request - the
+      // table itself is gone (signed-out message shown instead), so this
+      // just asserts no further network activity happens on a wait.
+      await page.waitForTimeout(500);
+      expect(devicesCallCount).toBe(countAfterFailure);
+      void reactPage;
+    });
+  }
+});
+
+test.describe('Test 15: settings are read-only', () => {
+  test('no non-GET request is made on the settings path, and a malformed UI_device_columns falls back without throwing', async ({ page }) => {
+    const nonGetRequests = [];
+    await page.route('**/php/server/query_json.php*', (route) => {
+      if (route.request().method() !== 'GET') nonGetRequests.push(route.request());
+      route.fulfill({
+        json: {
+          data: [
+            { setKey: 'UI_device_columns', setValue: 'not-a-valid-list(((', setOptions: 'also-not-valid' },
+            // Without this the story-03 gate renders the disabled message
+            // instead of the table, and this test (about UI_device_columns
+            // falling back, not about the gate) would time out waiting for
+            // table.dt-table for an unrelated reason.
+            { setKey: 'UI_ENABLE_NEWUI', setValue: 'True', setOptions: '[]' },
+          ],
+        },
+      });
+    });
+    await page.route('**/php/server/app_config.php*', (route) => {
+      route.fulfill({ json: { api_token: 'test-api-token', graphql_port: 20212 } });
+    });
+    await page.route('**/server/graphql', (route) => {
+      route.fulfill({ json: { data: { devices: { devices: [], count: 0, dbCount: 0 } } } });
+    });
+
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.goto('/newui/');
+    await page.waitForSelector('table.dt-table', { timeout: 20000 });
+    expect(errors).toEqual([]);
+    expect(nonGetRequests).toEqual([]);
+    // Falls back to the full column list (see useSettings.ts) rather than
+    // crashing - some header must be rendered.
+    expect(await page.locator('table.dt-table thead th').count()).toBeGreaterThan(0);
+  });
+});
+
+test.describe('Test 17: placeholder state', () => {
+  test('changing the page keeps previous rows visible, aria-busy, and disabled controls until the new response arrives', async ({ page }) => {
+    let resolveSecondPage;
+    const secondPageGate = new Promise((resolve) => { resolveSecondPage = resolve; });
+    let callCount = 0;
+
+    const mock = await mockDevicesBackend(page, { selectedColumns: DEFAULT_SELECTED_KEYS });
+    await page.unroute('**/server/graphql');
+    await page.unroute('**/php/server/query_graphql.php');
+    await page.route('**/server/graphql', async (route) => {
+      callCount += 1;
+      const body = JSON.parse(route.request().postData());
+      const options = body.variables.options;
+      if (callCount === 2) {
+        await secondPageGate; // delay the second (page=2) response
+      }
+      const { DEFAULT_DEVICES } = require('./devices-fixtures');
+      const start = (options.page - 1) * options.limit;
+      route.fulfill({
+        json: {
+          data: {
+            devices: {
+              devices: DEFAULT_DEVICES.slice(start, start + options.limit),
+              count: DEFAULT_DEVICES.length,
+              dbCount: DEFAULT_DEVICES.length,
+            },
+          },
+        },
+      });
+    });
+    void mock;
+
+    const reactPage = createReactDevicesPage(page);
+    await reactPage.open();
+    const firstRowTextBefore = (await reactPage.rows())[0][0];
+
+    await page.locator('button[aria-label="next page"]').click();
+    // While the second page's response is pending:
+    await expect(page.locator('table.dt-table')).toHaveAttribute('aria-busy', 'true');
+    await expect(page.locator('select[aria-label="page size"]')).toBeDisabled();
+    await expect(page.locator('button[aria-label="next page"]')).toBeDisabled();
+    const firstRowTextDuring = (await reactPage.rows())[0][0];
+    expect(firstRowTextDuring).toBe(firstRowTextBefore); // old rows still shown
+
+    resolveSecondPage();
+    await page.waitForFunction(() => document.querySelector('table.dt-table')?.getAttribute('aria-busy') === 'false');
+    const firstRowTextAfter = (await reactPage.rows())[0][0];
+    expect(firstRowTextAfter).not.toBe(firstRowTextBefore); // new page's rows now shown
+  });
+});
+
+test.describe('Test 20: <DeviceDataGrid> reuse', () => {
+  test('a minimal non-Devices column set: sort toggling, paging, page-size change, empty state, placeholder state all work', async ({ page }) => {
+    await page.goto('/newui/harness.html');
+    await page.waitForSelector('table.dt-table tbody tr');
+
+    // Initial page: 3 rows (pageSize=3), unsorted.
+    let rows = await page.locator('table.dt-table tbody tr').evaluateAll(
+      (trs) => trs.map((tr) => Array.from(tr.querySelectorAll('td')).map((td) => td.textContent.trim())),
+    );
+    expect(rows.length).toBe(3);
+    expect(rows[0][0]).toBe('1');
+
+    // Sort toggle on the ID column (TanStack's default for a numeric column
+    // is descending-first, confirmed live, then ascending on the second click).
+    await page.locator('table.dt-table thead th', { hasText: 'ID' }).click();
+    rows = await page.locator('table.dt-table tbody tr').evaluateAll(
+      (trs) => trs.map((tr) => Array.from(tr.querySelectorAll('td')).map((td) => td.textContent.trim())),
+    );
+    expect(rows[0][0]).toBe('7'); // highest id first when sorted desc
+    await page.locator('table.dt-table thead th', { hasText: 'ID' }).click();
+    rows = await page.locator('table.dt-table tbody tr').evaluateAll(
+      (trs) => trs.map((tr) => Array.from(tr.querySelectorAll('td')).map((td) => td.textContent.trim())),
+    );
+    expect(rows[0][0]).toBe('1'); // ascending on the second click, never back to "unsorted"
+
+    // Page-size change.
+    await page.locator('select[aria-label="page size"]').selectOption('5');
+    rows = await page.locator('table.dt-table tbody tr').evaluateAll((trs) => trs.map((tr) => tr.textContent));
+    expect(rows.length).toBe(5);
+
+    // Paging.
+    await page.locator('button[aria-label="next page"]').click();
+    rows = await page.locator('table.dt-table tbody tr').evaluateAll((trs) => trs.map((tr) => tr.textContent));
+    expect(rows.length).toBe(2); // 7 rows, page size 5 -> second page has 2
+
+    // Placeholder state, triggered with no fetch/network at all.
+    await page.evaluate(() => (window).__harnessSetLoading(true));
+    await expect(page.locator('table.dt-table')).toHaveAttribute('aria-busy', 'true');
+    await expect(page.locator('select[aria-label="page size"]')).toBeDisabled();
+    await page.evaluate(() => (window).__harnessSetLoading(false));
+    await expect(page.locator('table.dt-table')).toHaveAttribute('aria-busy', 'false');
+  });
+});
+
+test.describe('Test 21: Responsive and FixedHeader', () => {
+  test('at a narrow viewport the table scrolls horizontally without the page overflowing, and the header stays visible on vertical scroll', async ({ page }) => {
+    await page.setViewportSize({ width: 400, height: 600 });
+    await mockDevicesBackend(page, { devices: require('./devices-fixtures').generateDevices(60), selectedColumns: require('./devices-fixtures').DEFAULT_SELECTED_KEYS, settingsOverrides: { UI_DEFAULT_PAGE_SIZE: '50' } });
+    const reactPage = createReactDevicesPage(page);
+    await reactPage.open();
+
+    // Page itself must not overflow horizontally.
+    const bodyScrollWidth = await page.evaluate(() => document.documentElement.scrollWidth);
+    const viewportWidth = await page.evaluate(() => window.innerWidth);
+    expect(bodyScrollWidth).toBeLessThanOrEqual(viewportWidth + 1); // +1 for rounding
+
+    // The table's own scroll wrapper is wider than the viewport (so there is
+    // something to horizontally scroll inside it).
+    const wrapperScrollWidth = await page.locator('.dt-scroll').evaluate((el) => el.scrollWidth);
+    const wrapperClientWidth = await page.locator('.dt-scroll').evaluate((el) => el.clientWidth);
+    expect(wrapperScrollWidth).toBeGreaterThan(wrapperClientWidth);
+
+    // Scroll the wrapper vertically; a header cell's bounding box should
+    // stay at the same position (sticky), proving FixedHeader works without
+    // a JS scroll listener. (The <thead>/<tr> row itself stays in normal
+    // table flow - it's the <th> cells that are individually sticky - so
+    // this checks a <th>, not the <thead>.)
+    const headerCell = page.locator('table.dt-table thead th').first();
+    const headerBefore = await headerCell.boundingBox();
+    await page.locator('.dt-scroll').evaluate((el) => { el.scrollTop = 200; });
+    const headerAfter = await headerCell.boundingBox();
+    expect(Math.abs(headerAfter.y - headerBefore.y)).toBeLessThan(2);
+  });
+});
+
+test.describe('Page-size menu includes a custom UI_DEFAULT_PAGE_SIZE', () => {
+  test('a UI_DEFAULT_PAGE_SIZE off the base 7 menu values (e.g. 30) is a real, selected <option> - matching legacy\'s getLengthMenu(newEntry) dynamic insert, ui_components.js:1191', async ({ page }) => {
+    await mockDevicesBackend(page, { selectedColumns: DEFAULT_SELECTED_KEYS, settingsOverrides: { UI_DEFAULT_PAGE_SIZE: '30' } });
+    const reactPage = createReactDevicesPage(page);
+    await reactPage.open();
+
+    const select = page.locator('select[aria-label="page size"]');
+    await expect(select.locator('option[value="30"]')).toHaveCount(1);
+    await expect(select).toHaveValue('30');
+  });
+});

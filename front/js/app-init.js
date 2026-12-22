@@ -279,6 +279,13 @@ const onAllCallsComplete = () => {
 
   // Call any other initialization functions here if needed
 
+  // Story 03 (rollout toggle): the "New UI" sidebar link exists on every
+  // page (hidden by default via header.php's own .hidden class) - show it
+  // only once settings are known and UI_ENABLE_NEWUI is on.
+  if (getSetting('UI_ENABLE_NEWUI') === 'True') {
+    document.getElementById('navNewUi')?.classList.remove('hidden');
+  }
+
 };
 
 // Function to check if all necessary strings are initialized

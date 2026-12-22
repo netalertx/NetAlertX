@@ -768,6 +768,34 @@
           "string": "When enabled, the UI blocks after saving settings until the backend finishes reloading. When disabled (default), the UI returns immediately for most changes and only waits when plugin configuration changes."
         }
       ]
+    },
+    {
+      "function": "ENABLE_NEWUI",
+      "type": {
+        "dataType": "boolean",
+        "elements": [
+          {
+            "elementType": "input",
+            "elementOptions": [{ "type": "checkbox" }],
+            "transformers": []
+          }
+        ]
+      },
+      "default_value": false,
+      "options": [],
+      "localized": ["name", "description"],
+      "name": [
+        {
+          "language_code": "en_us",
+          "string": "Enable new UI (experimental)"
+        }
+      ],
+      "description": [
+        {
+          "language_code": "en_us",
+          "string": "Shows an experimental, work-in-progress rewrite of the Devices page at /newui/. Not feature-complete - missing tiles, filters, and some cell types. The page itself is reachable without logging in (data still requires it). Off by default."
+        }
+      ]
     }
   ]
 }
