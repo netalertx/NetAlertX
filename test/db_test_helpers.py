@@ -324,8 +324,14 @@ def insert_session(
         UTC timestamp strings, or ``None`` when that event was never recorded
         (stored as ``'<missing event>'`` with a NULL time).
     still_connected:
-        ``1`` = the session is still open.
+        ``1`` = the session is still open: its disconnection is not missing, so
+        both the event type and the time stay NULL.
     """
+    if disconnected:
+        disconnection_type = "Disconnected"
+    else:
+        disconnection_type = None if still_connected else "<missing event>"
+
     conn.execute(
         """
         INSERT INTO Sessions (sesMac, sesIp, sesEventTypeConnection, sesDateTimeConnection,
@@ -336,7 +342,7 @@ def insert_session(
             mac,
             "Connected" if connected else "<missing event>",
             connected,
-            "Disconnected" if disconnected else "<missing event>",
+            disconnection_type,
             disconnected,
             still_connected,
         ),

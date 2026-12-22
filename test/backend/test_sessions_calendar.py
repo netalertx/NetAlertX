@@ -47,11 +47,16 @@ def test_session_spanning_the_whole_range_is_returned():
 
 
 def test_spanning_session_respects_the_mac_filter():
-    """The device details tab must not receive another device's session."""
+    """The device details tab receives its own device's session and no other."""
     conn = make_db()
-    insert_session(conn, OTHER_MAC, "2026-03-05 10:00:00", "2026-03-20 18:30:00")
+    insert_session(conn, MAC, "2026-03-05 10:00:00", "2026-03-20 18:30:00")
+    insert_session(conn, OTHER_MAC, "2026-03-04 10:00:00", "2026-03-21 18:30:00")
 
-    assert _calendar(conn, mac=MAC) == []
+    sessions = _calendar(conn, mac=MAC)
+
+    assert [s["resourceId"] for s in sessions] == [MAC]
+    assert sessions[0]["start"].startswith("2026-03-05T10:00:00")
+    assert sessions[0]["end"].startswith("2026-03-20T18:30:00")
 
 
 @pytest.mark.parametrize(
