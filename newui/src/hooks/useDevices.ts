@@ -1,6 +1,5 @@
 import { useQuery, keepPreviousData } from '@tanstack/react-query';
 import { API_BASE } from '../shared/api';
-import { DEVICE_COLUMN_FIELDS, GRAPHQL_EXTRA_FIELDS } from '../pages/devices/columns';
 
 export interface SortSpec {
   field: string;
@@ -36,19 +35,28 @@ export class AuthError extends Error {
   }
 }
 
-const GQL_FIELDS = Array.from(new Set([...DEVICE_COLUMN_FIELDS, ...GRAPHQL_EXTRA_FIELDS])).join('\n');
-
-const DEVICES_QUERY = `
+/**
+ * Builds the devices GraphQL query string for a given field list. Kept as a
+ * plain function of `fields`, not a module-level constant, so this hook has
+ * no knowledge of which page's column registry supplied them - see
+ * useDevices()'s own docstring for why.
+ * @param fields - the GraphQL field names to request per device.
+ * @returns the full GraphQL query document.
+ */
+function buildDevicesQuery(fields: string[]): string {
+  const gqlFields = Array.from(new Set(fields)).join('\n');
+  return `
   query devices($options: PageQueryOptionsInput) {
     devices(options: $options) {
       devices {
-        ${GQL_FIELDS}
+        ${gqlFields}
       }
       count
       dbCount
     }
   }
 `;
+}
 
 /**
  * Posts the Devices GraphQL query to /server/graphql with the Bearer token -
@@ -60,13 +68,22 @@ const DEVICES_QUERY = `
  * the full options object with `placeholderData: keepPreviousData` so the
  * table shows the previous page's rows while a new key loads instead of
  * blanking (PRD "Caching and freshness").
+ *
+ * `fields` is caller-supplied rather than imported from `pages/devices/
+ * columns` - this hook lives in `hooks/`, implying it's reusable by a
+ * future page (Events, Presence, ...), and importing a Devices-specific
+ * column registry here would quietly defeat that the moment a second page
+ * tried to reuse it with its own field set.
  * @param token - the Bearer token (undefined/null disables the query).
+ * @param fields - the GraphQL field names to request per device (the
+ *   caller's own column registry, e.g. `DEVICE_COLUMN_FIELDS` +
+ *   `GRAPHQL_EXTRA_FIELDS` for the Devices page).
  * @param options - page/limit/sort/search/status/filters.
  * @returns the TanStack Query result for the `DevicesResult` page.
  */
-export function useDevices(token: string | undefined | null, options: DevicesQueryOptions) {
+export function useDevices(token: string | undefined | null, fields: string[], options: DevicesQueryOptions) {
   return useQuery<DevicesResult>({
-    queryKey: ['devices', options],
+    queryKey: ['devices', fields, options],
     queryFn: async () => {
       const res = await fetch(`${API_BASE}/graphql`, {
         method: 'POST',
@@ -77,7 +94,7 @@ export function useDevices(token: string | undefined | null, options: DevicesQue
         },
         body: JSON.stringify({
           operationName: null,
-          query: DEVICES_QUERY,
+          query: buildDevicesQuery(fields),
           variables: { options },
         }),
       });

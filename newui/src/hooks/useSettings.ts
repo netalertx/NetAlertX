@@ -63,6 +63,21 @@ export function useSettings() {
         `${QUERY_JSON_PHP_URL}?file=table_settings.json&nocache=${Date.now()}`,
         { credentials: 'same-origin' },
       );
+      // A password-protected instance's security.php redirects an
+      // unauthenticated request to the login page - fetch follows that
+      // transparently (res.ok stays true), and the HTML body fails
+      // res.json() below with its own SyntaxError, which already
+      // propagates as a query error. This check instead catches the other
+      // failure shape: query_json.php returning a non-2xx status with a
+      // *valid* JSON error body (e.g. 404 "File not found" if
+      // table_settings.json hasn't been written yet) - without it, that
+      // parsed-but-wrong-status body silently becomes an empty `rows`
+      // below and every setting falls back to its in-memory default
+      // (including UI_ENABLE_NEWUI reading as off) instead of surfacing
+      // as a real failure.
+      if (!res.ok) {
+        throw new Error(`Failed to fetch table_settings.json: ${res.status}`);
+      }
       const body = await res.json();
       const rows: SettingsRow[] = Array.isArray(body?.data) ? body.data : [];
       const byKey = new Map(rows.map((r) => [r.setKey, r]));

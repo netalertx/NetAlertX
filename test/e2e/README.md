@@ -69,3 +69,19 @@ devcontainer with `--workers=1`. See
 `01-devices-characterization-harness.md`'s completion notes for the full
 run record, the mutation-check result, and the live request-enumeration
 findings.
+
+## Live-backend prerequisites
+
+Most specs mock every GraphQL/REST call via `page.route()`, so a bare
+`npm run db:init`-style empty instance is enough for them. One spec is a
+deliberate exception and needs more than "the app is running":
+`newui-spike.spec.js`'s Test 6 (`ntx_visible_macs / device-details
+navigation`) makes no mocks at all - it round-trips through the real
+GraphQL server against whatever devices are already in the DB, specifically
+to prove the `ntx_visible_macs` localStorage key and `deviceDetails.php`'s
+prev/next controls work end to end, not against a simulation of them. It
+self-skips (`test.skip`) if the instance currently has zero devices rather
+than failing, so a fresh/empty instance won't fail the suite - but seeing
+it skip is expected there, not a sign something is broken. Run against an
+instance with at least one real (scanned or manually added) device to
+actually exercise it.

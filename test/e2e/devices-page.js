@@ -160,6 +160,16 @@ function createReactDevicesPage(page) {
       const hash = opts.hash ? `#${opts.hash}` : '';
       await page.goto(`/newui/${hash}`);
       await page.waitForSelector('table.dt-table tbody tr', { timeout: 20000 });
+      // The first wait above resolves as soon as ANY <tr> exists - including
+      // DeviceDataGrid's own loading-placeholder row (DeviceDataGrid.tsx's
+      // isInitialLoad branch), which renders the identical `dt-empty` cell
+      // structure as the real empty-db state, just with different text. A
+      // caller of open() that immediately reads rows()/headers() after only
+      // that first wait could read a still-loading page. aria-busy flips to
+      // false only once the devices query has actually settled (not still
+      // isLoading, and not showing stale isPlaceholderData from a prior
+      // page/sort), so wait for that too before handing back control.
+      await page.waitForSelector('table.dt-table[aria-busy="false"]', { timeout: 20000 });
     },
 
     /** @returns {Promise<string[]>} Visible column header labels, in display order. */
@@ -184,7 +194,7 @@ function createReactDevicesPage(page) {
 
     /** @param {number} n */
     async setPageSize(n) {
-      await page.locator('select[aria-label="page size"]').selectOption(String(n));
+      await page.locator('select[data-dt-control="page-size"]').selectOption(String(n));
     },
 
     /** @param {string} label - exact visible header text. */
@@ -194,14 +204,17 @@ function createReactDevicesPage(page) {
 
     /** @param {string} text */
     async search(text) {
-      const input = page.locator('input[aria-label="search devices"]');
+      // aria-label is now localized through useStrings() ('Gen_Search',
+      // "Search" in en_us.json) rather than the literal "search devices" -
+      // select by type instead of the label text, which is now dynamic.
+      const input = page.locator('input[type="search"]');
       await input.click();
       await input.fill('');
       await input.pressSequentially(text);
     },
 
     async goToNextPage() {
-      await page.locator('button[aria-label="next page"]').click();
+      await page.locator('button[data-dt-control="next-page"]').click();
     },
 
     /** @returns {Promise<string>} The empty/zero-match message text currently shown. */

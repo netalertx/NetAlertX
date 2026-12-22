@@ -12,6 +12,14 @@ const { mockDevicesBackend, DEFAULT_SELECTED_KEYS, buildSettingsFixture } = requ
 test.describe('Test 5: auth gating', () => {
   test('a non-JSON app_config.php response shows "not signed in" and issues no /server/graphql request', async ({ page }) => {
     const graphqlCalls = [];
+    // Settings must resolve (and UI_ENABLE_NEWUI must be on) for the page to
+    // get past App.tsx's rollout gate at all and reach DevicesPage's own
+    // "Not signed in" branch - without this mock, table_settings.json is
+    // unmocked and the gate defaults closed, so the assertion below times
+    // out waiting for text a disabled-gate page never shows.
+    await page.route('**/php/server/query_json.php?file=table_settings.json*', (route) => {
+      route.fulfill({ json: { data: buildSettingsFixture({ selectedColumns: DEFAULT_SELECTED_KEYS }) } });
+    });
     await page.route('**/php/server/app_config.php*', (route) => {
       // Mirrors what security.php actually returns when SETPWD is enabled
       // and the session isn't authenticated: an HTML redirect page, not JSON.
@@ -40,10 +48,14 @@ test.describe('Test 6: ntx_visible_macs / device-details navigation', () => {
     // simulation of it.
     await page.goto('/newui/');
     await page.waitForSelector('table.dt-table tbody tr', { timeout: 20000 });
-    const rows = await page.locator('table.dt-table tbody tr').evaluateAll(
-      (trs) => trs.map((tr) => Array.from(tr.querySelectorAll('td')).map((td) => td.textContent.trim())),
-    );
-    test.skip(rows.length < 1, 'no real devices present on this instance to navigate to');
+    // DeviceDataGrid always renders exactly one <tr> even with zero real
+    // devices (DeviceDataGrid.tsx:119-125's empty-state row, marked with a
+    // `dt-empty` cell) - counting tbody tr directly would never be < 1 and
+    // this test.skip would never fire on an empty DB, leaving the next
+    // line's device-link lookup to hang waiting for a link that was never
+    // going to appear. Check for the empty-state marker specifically instead.
+    const isEmptyDb = await page.locator('table.dt-table tbody td.dt-empty').count();
+    test.skip(isEmptyDb > 0, 'no real devices present on this instance to navigate to');
 
     // Same nax_cache_version preset as Test 7 - deviceDetails.php is a
     // legacy page and would otherwise wipe localStorage (including the
@@ -141,6 +153,12 @@ test.describe('Test 9: cache headers', () => {
 test.describe('Test 10: query behavior', () => {
   test('the token query does not retry on a non-JSON response', async ({ page }) => {
     let appConfigCalls = 0;
+    // Same gate requirement as Test 5's "not signed in" case above - without
+    // this, table_settings.json is unmocked, the rollout gate defaults
+    // closed, and the "Not signed in" assertion below times out.
+    await page.route('**/php/server/query_json.php?file=table_settings.json*', (route) => {
+      route.fulfill({ json: { data: buildSettingsFixture({ selectedColumns: DEFAULT_SELECTED_KEYS }) } });
+    });
     await page.route('**/php/server/app_config.php*', (route) => {
       appConfigCalls += 1;
       route.fulfill({ status: 200, contentType: 'text/html', body: '<html>not json</html>' });
@@ -324,11 +342,11 @@ test.describe('Test 17: placeholder state', () => {
     await reactPage.open();
     const firstRowTextBefore = (await reactPage.rows())[0][0];
 
-    await page.locator('button[aria-label="next page"]').click();
+    await page.locator('button[data-dt-control="next-page"]').click();
     // While the second page's response is pending:
     await expect(page.locator('table.dt-table')).toHaveAttribute('aria-busy', 'true');
-    await expect(page.locator('select[aria-label="page size"]')).toBeDisabled();
-    await expect(page.locator('button[aria-label="next page"]')).toBeDisabled();
+    await expect(page.locator('select[data-dt-control="page-size"]')).toBeDisabled();
+    await expect(page.locator('button[data-dt-control="next-page"]')).toBeDisabled();
     const firstRowTextDuring = (await reactPage.rows())[0][0];
     expect(firstRowTextDuring).toBe(firstRowTextBefore); // old rows still shown
 
@@ -365,19 +383,19 @@ test.describe('Test 20: <DeviceDataGrid> reuse', () => {
     expect(rows[0][0]).toBe('1'); // ascending on the second click, never back to "unsorted"
 
     // Page-size change.
-    await page.locator('select[aria-label="page size"]').selectOption('5');
+    await page.locator('select[data-dt-control="page-size"]').selectOption('5');
     rows = await page.locator('table.dt-table tbody tr').evaluateAll((trs) => trs.map((tr) => tr.textContent));
     expect(rows.length).toBe(5);
 
     // Paging.
-    await page.locator('button[aria-label="next page"]').click();
+    await page.locator('button[data-dt-control="next-page"]').click();
     rows = await page.locator('table.dt-table tbody tr').evaluateAll((trs) => trs.map((tr) => tr.textContent));
     expect(rows.length).toBe(2); // 7 rows, page size 5 -> second page has 2
 
     // Placeholder state, triggered with no fetch/network at all.
     await page.evaluate(() => (window).__harnessSetLoading(true));
     await expect(page.locator('table.dt-table')).toHaveAttribute('aria-busy', 'true');
-    await expect(page.locator('select[aria-label="page size"]')).toBeDisabled();
+    await expect(page.locator('select[data-dt-control="page-size"]')).toBeDisabled();
     await page.evaluate(() => (window).__harnessSetLoading(false));
     await expect(page.locator('table.dt-table')).toHaveAttribute('aria-busy', 'false');
   });
@@ -420,7 +438,7 @@ test.describe('Page-size menu includes a custom UI_DEFAULT_PAGE_SIZE', () => {
     const reactPage = createReactDevicesPage(page);
     await reactPage.open();
 
-    const select = page.locator('select[aria-label="page size"]');
+    const select = page.locator('select[data-dt-control="page-size"]');
     await expect(select.locator('option[value="30"]')).toHaveCount(1);
     await expect(select).toHaveValue('30');
   });

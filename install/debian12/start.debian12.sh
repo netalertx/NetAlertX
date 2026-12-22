@@ -46,6 +46,20 @@ echo
 
 "${INSTALLER_DIR}/install_dependencies.debian12.sh" # if modifying this file transfer the changes into the root Dockerfile.debian as well!
 
+echo "---------------------------------------------------------"
+echo "[INSTALL] Building the newui/ static bundle"
+echo "---------------------------------------------------------"
+echo
+
+# Story 02 (react-devices-table-parity-spike): build output only - mirrors
+# the root Dockerfile's newui-build stage, just run on the install target
+# itself instead of in a separate build stage. Node/npm are build-time only;
+# nothing further here keeps them running at runtime. front/newui is where
+# nginx's /newui/ location (see netalertx.conf) actually serves from, since
+# $WEB_UI_DIR is a symlink straight to front/, not to newui/dist itself.
+( cd "${INSTALL_DIR}/newui" && npm ci --no-bin-links && npm run build )
+rm -rf "${INSTALL_DIR}/front/newui"
+cp -r "${INSTALL_DIR}/newui/dist" "${INSTALL_DIR}/front/newui"
 
 echo "---------------------------------------------------------"
 echo "[INSTALL] Installing NGINX and setting up the web server"

@@ -76,6 +76,9 @@ export const GRAPHQL_EXTRA_FIELDS: string[] = [
   'devIsSleeping',
 ];
 
+/** The full, deduplicated field list the Devices page's useDevices() call requests - the Devices-specific input to that otherwise-generic hook. */
+export const DEVICES_GRAPHQL_FIELDS: string[] = Array.from(new Set([...DEVICE_COLUMN_FIELDS, ...GRAPHQL_EXTRA_FIELDS]));
+
 /**
  * Mirrors devices-init.js's main() column-order computation: selected
  * columns first in their chosen order, then every unselected available

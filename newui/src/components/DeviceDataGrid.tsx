@@ -26,7 +26,13 @@ export interface DeviceDataGridProps<T> {
   isPlaceholderData: boolean;
   emptyStateText: ReactNode;
   noMatchText: string;
+  /** Shown instead of emptyStateText/noMatchText during the very first fetch (isLoading, no data yet) - without this, totalCount/filteredCount default to 0 before the first response arrives, making an instance with real devices flash "no devices found" every load. */
+  loadingText: ReactNode;
   infoText: (from: number, to: number, total: number) => string;
+  /** Accessible names for the page-size select and pager buttons - callers localize these through useStrings() rather than this generic, Devices-agnostic component hardcoding English. */
+  pageSizeLabel: string;
+  prevPageLabel: string;
+  nextPageLabel: string;
   getRowId?: (row: T, index: number) => string;
 }
 
@@ -56,7 +62,11 @@ export function DeviceDataGrid<T>({
   isPlaceholderData,
   emptyStateText,
   noMatchText,
+  loadingText,
   infoText,
+  pageSizeLabel,
+  prevPageLabel,
+  nextPageLabel,
   getRowId,
 }: DeviceDataGridProps<T>) {
   const table = useReactTable({
@@ -83,8 +93,13 @@ export function DeviceDataGrid<T>({
   const to = Math.min(filteredCount, (pageIndex + 1) * pageSize);
   const busy = isLoading || isPlaceholderData;
 
-  const isEmptyDb = totalCount === 0;
-  const isNoMatch = !isEmptyDb && filteredCount === 0;
+  // The very first fetch (isLoading, no rows yet) leaves totalCount/
+  // filteredCount at their caller-side defaults of 0 - without this check,
+  // that reads as "database is empty" (or "no results match") every time,
+  // even on an instance with real devices, until the first response lands.
+  const isInitialLoad = isLoading && data.length === 0;
+  const isEmptyDb = !isInitialLoad && totalCount === 0;
+  const isNoMatch = !isInitialLoad && !isEmptyDb && filteredCount === 0;
 
   return (
     <div className="dt-root">
@@ -102,12 +117,24 @@ export function DeviceDataGrid<T>({
                   } else if (sortDir === 'desc') {
                     ariaSort = 'descending';
                   }
+                  const sortHandler = canSort && !busy ? header.column.getToggleSortingHandler() : undefined;
                   return (
                     <th
                       key={header.id}
                       className={canSort ? 'dt-sortable' : undefined}
                       aria-sort={ariaSort}
-                      onClick={canSort && !busy ? header.column.getToggleSortingHandler() : undefined}
+                      role={sortHandler ? 'button' : undefined}
+                      tabIndex={sortHandler ? 0 : undefined}
+                      onClick={sortHandler}
+                      onKeyDown={sortHandler ? (e) => {
+                        // Mirrors a native <button>'s activation keys - a
+                        // sortable header with only onClick is mouse-only,
+                        // unreachable from the keyboard entirely.
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          sortHandler(e);
+                        }
+                      } : undefined}
                     >
                       {header.isPlaceholder ? null : flexRender(header.column.columnDef.header, header.getContext())}
                     </th>
@@ -117,10 +144,10 @@ export function DeviceDataGrid<T>({
             ))}
           </thead>
           <tbody className={isPlaceholderData ? 'dt-dimmed' : undefined}>
-            {isEmptyDb || isNoMatch ? (
+            {isInitialLoad || isEmptyDb || isNoMatch ? (
               <tr>
                 <td className="dt-empty" colSpan={columns.length}>
-                  {isEmptyDb ? emptyStateText : noMatchText}
+                  {isInitialLoad ? loadingText : isEmptyDb ? emptyStateText : noMatchText}
                 </td>
               </tr>
             ) : (
@@ -139,7 +166,8 @@ export function DeviceDataGrid<T>({
           <div className="dt-controls">
             <label className="dt-page-size">
               <select
-                aria-label="page size"
+                aria-label={pageSizeLabel}
+                data-dt-control="page-size"
                 value={pageSize}
                 disabled={busy}
                 onChange={(e) => onPageSizeChange(parseInt(e.target.value, 10))}
@@ -151,7 +179,8 @@ export function DeviceDataGrid<T>({
             </label>
             <button
               type="button"
-              aria-label="previous page"
+              aria-label={prevPageLabel}
+              data-dt-control="prev-page"
               disabled={busy || pageIndex <= 0}
               onClick={() => onPageIndexChange(pageIndex - 1)}
             >
@@ -159,7 +188,8 @@ export function DeviceDataGrid<T>({
             </button>
             <button
               type="button"
-              aria-label="next page"
+              aria-label={nextPageLabel}
+              data-dt-control="next-page"
               disabled={busy || pageIndex >= pageCount - 1}
               onClick={() => onPageIndexChange(pageIndex + 1)}
             >

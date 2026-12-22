@@ -21,7 +21,16 @@
 # bundle. Node exists only in this stage and in the build context's layer
 # cache - it is never copied into runner/hardened (decision 8, "Static
 # assets only. No Node runtime in the final image").
-FROM node:24-alpine AS newui-build
+#
+# --platform=$BUILDPLATFORM pins this stage to the builder host's native
+# architecture instead of the multi-arch target being built (TARGETPLATFORM
+# includes linux/arm/v6 - see TARGETVARIANT below). The newui/ build output
+# is architecture-independent static JS/CSS/HTML, so cross-building it is
+# always safe, and it must be forced here: node:24-alpine publishes no
+# linux/arm/v6 manifest at all (Node/V8 requires ARMv7+), so without this
+# pin, QEMU-emulating this stage for the arm/v6 leg fails outright with "no
+# match for platform in manifest" instead of just being slower.
+FROM --platform=$BUILDPLATFORM node:24-alpine AS newui-build
 
 WORKDIR /newui
 COPY newui/package.json newui/package-lock.json ./

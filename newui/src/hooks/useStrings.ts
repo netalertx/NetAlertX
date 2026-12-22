@@ -48,8 +48,20 @@ export function useStrings(uiLang: string | undefined) {
           const localeRes = await fetch(`${LANGUAGE_DIR_URL}/${langCode}.json?nocache=${Date.now()}`, {
             credentials: 'same-origin',
           });
-          const locale = await localeRes.json();
-          merged = { ...en, ...locale };
+          const locale: Record<string, string> = await localeRes.json();
+          // merge_translations.py propagates every en_us.json key into each
+          // locale file with an empty placeholder value for a key that
+          // hasn't been translated yet (CLAUDE.md's merge_translations.py
+          // convention) - a plain {...en, ...locale} spread would overwrite
+          // the English text with that empty string instead of falling back
+          // to it, unlike legacy's getString() (cache.js:450-452's
+          // isEmpty(result) check). Only let a non-empty locale value win.
+          merged = { ...en };
+          for (const [key, value] of Object.entries(locale)) {
+            if (value !== '') {
+              merged[key] = value;
+            }
+          }
         } catch {
           merged = en;
         }

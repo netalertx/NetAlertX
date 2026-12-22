@@ -1,15 +1,20 @@
 import type { DeviceRow } from '../../hooks/useDevices';
-import { encodeSpecialChars, isEmpty } from '../../shared/common';
+import { isEmpty } from '../../shared/common';
 import { localizeTimestamp } from '../../shared/localizeTimestamp';
 import { getStatusBadgeParts, type StatusBadgeLabels } from '../../shared/statusBadge';
 
 /**
  * Name/FQDN cell (ported from devices-table.js:377-391): links to
- * deviceDetails.php?mac=, empty value renders "N/A", HTML-escaped.
+ * deviceDetails.php?mac=, empty value renders naLabel. Legacy HTML-escapes
+ * this value before inserting it via jQuery .html() - rendering it as a
+ * plain JSX child here needs no such step (and must not take one): React
+ * already escapes text-node children for the DOM on its own, so running it
+ * through an HTML-entity encoder first double-escapes special characters
+ * (e.g. a device named "Tom & Jerry" would literally display as
+ * "Tom &amp; Jerry" instead of "Tom & Jerry").
  */
-export function NameCell({ value, mac }: { value: unknown; mac: string }) {
-  const encoded = encodeSpecialChars(value);
-  const display = encoded === '' ? 'N/A' : encoded;
+export function NameCell({ value, mac, naLabel }: { value: unknown; mac: string; naLabel: string }) {
+  const display = isEmpty(value) ? naLabel : String(value);
   return (
     <a href={`deviceDetails.php?mac=${mac}`} data-mac={mac}>
       {display}
@@ -69,15 +74,15 @@ export function StatusCell({ row, labels }: { row: DeviceRow; labels: StatusBadg
 }
 
 /** Favorite cell: a star marker when set (ported from devices-table.js:489-496). */
-export function FavoriteCell({ value }: { value: unknown }) {
+export function FavoriteCell({ value, label }: { value: unknown; label: string }) {
   // eslint-disable-next-line eqeqeq
-  return value == 1 ? <span aria-label="favorite">★</span> : null;
+  return value == 1 ? <span aria-label={label}>★</span> : null;
 }
 
 /** Random-MAC cell: a marker when set (ported from devices-table.js:515-523). */
-export function RandomMacCell({ value }: { value: unknown }) {
+export function RandomMacCell({ value, label }: { value: unknown; label: string }) {
   // eslint-disable-next-line eqeqeq
-  return value == 1 ? <span title="Random MAC">(random)</span> : null;
+  return value == 1 ? <span title={label}>(random)</span> : null;
 }
 
 /**

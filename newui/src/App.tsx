@@ -23,11 +23,31 @@ import { ExperimentalBanner } from './shared/ExperimentalBanner';
  * requests in that case. Rendering nothing while settings are still
  * loading (rather than defaulting to either branch) also avoids a flash
  * of the disabled message on an enabled instance while settings resolve.
+ *
+ * `settingsQuery.isError` is checked separately from "still loading" -
+ * both leave `settingsQuery.data` undefined, but they are not the same
+ * state. The most common real cause is a password-protected instance:
+ * useSettings()'s fetch hits security.php's session gate and either
+ * follows a redirect to the login page's HTML (failing res.json() with a
+ * SyntaxError) or gets a non-2xx status (useSettings.ts's own res.ok
+ * check). Either way, showing sign-in guidance here - not a silent blank
+ * page, and not mounting <DevicesPage> on defaulted/absent settings - is
+ * what the user actually needs to do next. This message is a plain
+ * literal, not run through str(): useStrings() itself depends on
+ * settingsQuery.data?.uiLang, which is unavailable in this exact branch.
  */
 export function App() {
   const settingsQuery = useSettings();
   const stringsQuery = useStrings(settingsQuery.data?.uiLang);
   const str = stringsQuery.data?.str ?? ((key: string) => key);
+
+  if (settingsQuery.isError) {
+    return (
+      <main>
+        <p>Could not load settings. If this instance requires a password, sign in to the main UI first, then reload this page.</p>
+      </main>
+    );
+  }
 
   if (!settingsQuery.data) {
     return null;
@@ -44,7 +64,7 @@ export function App() {
   return (
     <main>
       <ExperimentalBanner strings={stringsQuery.data} />
-      <h1>Devices</h1>
+      <h1>{str('Device_Shortcut_Devices')}</h1>
       <DevicesPage />
     </main>
   );

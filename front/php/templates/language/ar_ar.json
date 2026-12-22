@@ -213,6 +213,7 @@
     "DevDetail_button_Reset": "إعادة تعيين",
     "DevDetail_button_Save": "حفظ",
     "DeviceEdit_ValidMacIp": "الرجاء إدخال عنوان MAC أو IP صالح",
+    "Device_LoadError": "",
     "Device_MultiEdit": "تعديل متعدد",
     "Device_MultiEdit_Backup": "نسخة احتياطية",
     "Device_MultiEdit_Fields": "الحقول",

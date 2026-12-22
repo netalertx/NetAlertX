@@ -225,6 +225,11 @@ async function executeOnce() {
       _executeOnceRunning = false;
     }
   } else {
+    // Warm cache (e.g. a second page navigation this session): settings
+    // are already cached, but onAllCallsComplete() - the only other call
+    // site for revealNewUiNavIfEnabled() - doesn't run on this branch, and
+    // header.php renders every page's sidebar link hidden by default.
+    revealNewUiNavIfEnabled();
     _executeOnceRunning = false;
   }
 }
@@ -279,14 +284,35 @@ const onAllCallsComplete = () => {
 
   // Call any other initialization functions here if needed
 
-  // Story 03 (rollout toggle): the "New UI" sidebar link exists on every
-  // page (hidden by default via header.php's own .hidden class) - show it
-  // only once settings are known and UI_ENABLE_NEWUI is on.
-  if (getSetting('UI_ENABLE_NEWUI') === 'True') {
-    document.getElementById('navNewUi')?.classList.remove('hidden');
-  }
-
+  revealNewUiNavIfEnabled();
 };
+
+/**
+ * Story 03 (rollout toggle): the "New UI" sidebar link exists on every page
+ * (hidden by default via header.php's own .hidden class, freshly rendered
+ * server-side on every navigation since this isn't an SPA) - show it only
+ * once settings are known and UI_ENABLE_NEWUI is on. Called from
+ * onAllCallsComplete() (the cold-cache path, settings freshly fetched) and
+ * from executeOnce()'s warm-cache branch (settings already cached from an
+ * earlier page load this session) - onAllCallsComplete() only runs on the
+ * former, so without the second call site this link stayed hidden on every
+ * page after the first one in a session, even with the setting on. Waits
+ * for DOMContentLoaded if the document is still parsing, since the
+ * warm-cache call site can run earlier relative to header.php's markup
+ * than the cold-cache path's several awaited round-trips ever could.
+ */
+function revealNewUiNavIfEnabled() {
+  const reveal = () => {
+    if (getSetting('UI_ENABLE_NEWUI') === 'True') {
+      document.getElementById('navNewUi')?.classList.remove('hidden');
+    }
+  };
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', reveal, { once: true });
+  } else {
+    reveal();
+  }
+}
 
 // Function to check if all necessary strings are initialized
 const areAllStringsInitialized = () => {

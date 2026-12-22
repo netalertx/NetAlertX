@@ -153,12 +153,17 @@ elif
   printf "%b\n" "--------------------------------------------------------------------------"
 fi
 
+# nodejs/npm: build-time only, to build the static newui/ bundle below
+# (story 02, react-devices-table-parity-spike) - mirrors the root
+# Dockerfile's node:24-alpine newui-build stage. The distro's own nodejs/npm
+# packages (Node 18+ on both Debian 13 and Ubuntu 24) satisfy Vite 5's
+# minimum, so no NodeSource repo is needed here.
 apt-get install -y --no-install-recommends \
     tini snmp ca-certificates curl libwww-perl arp-scan perl apt-utils cron sudo \
     php8.4 php8.4-cgi php8.4-fpm php8.4-sqlite3 php8.4-curl sqlite3 dnsutils net-tools mtr \
     python3 python3-dev python3-psutil iproute2 nmap fping python3-pip zip usbutils traceroute nbtscan \
     avahi-daemon avahi-utils build-essential git gnupg2 lsb-release \
-    debian-archive-keyring python3-venv
+    debian-archive-keyring python3-venv nodejs npm
 
 if
   [ "${OS_ID}" = "ubuntu" ] && printf '%s' "${OS_VER}" | grep -q '^24'; then  # Set PHP 8.4 as the default alternatives where applicable
@@ -190,6 +195,20 @@ git clone https://github.com/netalertx/NetAlertX.git "$INSTALL_DIR/"
 if [ ! -f "$INSTALL_DIR/front/buildtimestamp.txt" ]; then
   date +%s > "$INSTALL_DIR/front/buildtimestamp.txt"
 fi
+
+printf "%b\n" "--------------------------------------------------------------------------"
+printf "%b\n" "${GREEN}[INSTALLING]                          ${RESET}Building the newui/ static bundle"
+printf "%b\n" "--------------------------------------------------------------------------"
+
+# Story 02 (react-devices-table-parity-spike): build output only - mirrors
+# the root Dockerfile's newui-build stage, just run on the install target
+# itself instead of in a separate build stage. Node/npm are build-time only;
+# nothing further here keeps them running at runtime. front/newui is where
+# nginx's /newui/ location (see netalertx.conf) actually serves from, since
+# $WEB_UI_DIR is a symlink straight to front/, not to newui/dist itself.
+( cd "${INSTALL_DIR}/newui" && npm ci --no-bin-links && npm run build )
+rm -rf "${INSTALL_DIR}/front/newui"
+cp -r "${INSTALL_DIR}/newui/dist" "${INSTALL_DIR}/front/newui"
 
 printf "%b\n" "--------------------------------------------------------------------------"
 printf "%b\n" "${GREEN}[FINISHED]                          ${RESET}NetAlertX Installation complete"

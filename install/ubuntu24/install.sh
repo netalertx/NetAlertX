@@ -54,11 +54,16 @@ echo "---------------------------------------------------------"
 echo
 
 # Install core dependencies
+# nodejs/npm: build-time only, to build the static newui/ bundle below (story
+# 02, react-devices-table-parity-spike) - mirrors the root Dockerfile's
+# node:24-alpine newui-build stage. Ubuntu 24.04's own nodejs/npm packages
+# (Node 18) satisfy Vite 5's minimum, so no NodeSource repo is needed here.
 apt-get install -y --no-install-recommends \
   git \
   tini ca-certificates curl libwww-perl perl apt-utils cron build-essential \
   sqlite3 net-tools \
-  python3 python3-venv python3-dev python3-psutil python3-pip
+  python3 python3-venv python3-dev python3-psutil python3-pip \
+  nodejs npm
 
 # Install plugin dependencies
 apt-get install -y --no-install-recommends \
@@ -165,6 +170,23 @@ pip3 install -r "${REQUIREMENTS_FILE}" || {
   exit 1
 }
 
+echo "---------------------------------------------------------"
+echo "[INSTALL] Building the newui/ static bundle"
+echo "---------------------------------------------------------"
+echo
+
+# Story 02 (react-devices-table-parity-spike): build output only - mirrors
+# the root Dockerfile's newui-build stage, just run on the install target
+# itself instead of in a separate build stage. Node/npm are build-time only;
+# nothing further here keeps them running at runtime. front/newui is where
+# nginx's /newui/ location (see netalertx.conf) actually serves from, since
+# $WEB_UI_DIR is a symlink straight to front/, not to newui/dist itself.
+( cd "${INSTALL_DIR}/newui" && npm ci --no-bin-links && npm run build ) || {
+  echo "[INSTALL] Failed to build the newui/ bundle"
+  exit 1
+}
+rm -rf "${INSTALL_DIR}/front/newui"
+cp -r "${INSTALL_DIR}/newui/dist" "${INSTALL_DIR}/front/newui"
 
 # We now should have all dependencies and files in place
 # We can now configure the web server and start the application

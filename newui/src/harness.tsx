@@ -59,6 +59,10 @@ function Harness() {
       isPlaceholderData={loading}
       emptyStateText="No widgets"
       noMatchText="No matching widgets"
+      loadingText="Loading widgets"
+      pageSizeLabel="page size"
+      prevPageLabel="previous page"
+      nextPageLabel="next page"
       infoText={(from, to, total) => `Showing ${from} to ${to} of ${total}`}
       getRowId={(row) => String(row.id)}
     />

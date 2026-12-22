@@ -9,6 +9,7 @@ import {
   computeTableColumnOrder,
   computeVisibleColumnOrder,
   DEVICE_COLUMN_FIELDS,
+  DEVICES_GRAPHQL_FIELDS,
   fieldAtPosition,
 } from './columns';
 import {
@@ -143,7 +144,7 @@ export function DevicesPage() {
   // fallback page size) - enabling the query before then would fire one
   // throwaway request with the wrong sort, immediately superseded by a
   // second, correctly-sorted one once settings arrive.
-  const devicesQuery = useDevices(settingsQuery.data ? token : undefined, devicesOptions);
+  const devicesQuery = useDevices(settingsQuery.data ? token : undefined, DEVICES_GRAPHQL_FIELDS, devicesOptions);
 
   useEffect(() => {
     if (devicesQuery.error instanceof AuthError) {
@@ -164,8 +165,24 @@ export function DevicesPage() {
   // the currently shown rows, in display order (PRD "Preferences").
   const rowsRef = useRef<DeviceRow[]>([]);
   rowsRef.current = devicesQuery.data?.devices ?? rowsRef.current;
+  // Tracks whether this page ever received a single successful devices
+  // response - a ref (not devicesQuery.data read directly in the handler
+  // below) so the effect's closure doesn't need devicesQuery.data in its
+  // dependency array to stay accurate.
+  const everLoadedRef = useRef(false);
+  if (devicesQuery.data) everLoadedRef.current = true;
   useEffect(() => {
     const handler = () => {
+      // Skip the write entirely if this page never got a single successful
+      // devices response (e.g. auth failed before useDevices() was ever
+      // enabled) - rowsRef.current stays [] for the page's whole lifetime
+      // in that case, and writing that empty list would overwrite the real
+      // navigation context deviceDetails.php's prev/next buttons rely on,
+      // one a prior legacy-page visit (or an earlier /newui/ visit this
+      // session) correctly wrote there. An instance with a genuinely empty
+      // device table writes [] too, but that's the correct answer there -
+      // there's nothing to preserve a wrong value over.
+      if (!everLoadedRef.current) return;
       setVisibleMacs(window.localStorage, rowsRef.current.map((r) => String(r.devMac ?? '')));
     };
     window.addEventListener('beforeunload', handler);
@@ -190,7 +207,7 @@ export function DevicesPage() {
         switch (field) {
           case 'devName':
           case 'devFQDN':
-            return <NameCell value={value} mac={String(row.original.devMac ?? '')} />;
+            return <NameCell value={value} mac={String(row.original.devMac ?? '')} naLabel={str('Gen_NA')} />;
           case 'devMac':
             return <MacCell value={value} />;
           case 'devLastIP':
@@ -220,9 +237,9 @@ export function DevicesPage() {
               />
             );
           case 'devFavorite':
-            return <FavoriteCell value={value} />;
+            return <FavoriteCell value={value} label={str('DevDetail_MainInfo_Favorite')} />;
           case 'devIsRandomMac':
-            return <RandomMacCell value={value} />;
+            return <RandomMacCell value={value} label={str('DevDetail_EveandAl_RandomMAC')} />;
           case 'devParentChildrenCount':
             return (
               <ChildrenCountCell
@@ -260,11 +277,22 @@ export function DevicesPage() {
     return <p>Loading...</p>;
   }
 
+  // A non-auth devices-query failure (GraphQL server error, network blip)
+  // otherwise falls through to the table below with devicesQuery.data
+  // undefined - totalCount/filteredCount default to 0, which DeviceDataGrid
+  // reads as "the database is genuinely empty" (Device_NoData_Title),
+  // indistinguishable from a real empty instance. AuthError is excluded
+  // here since it already redirects to the "Not signed in" branch above on
+  // the next render, once the effect above sets authFailed.
+  if (devicesQuery.isError && !(devicesQuery.error instanceof AuthError)) {
+    return <p>{str('Device_LoadError')}</p>;
+  }
+
   return (
     <div>
       <input
         type="search"
-        aria-label="search devices"
+        aria-label={str('Gen_Search')}
         value={search}
         onChange={(e) => {
           setSearch(e.target.value);
@@ -300,7 +328,14 @@ export function DevicesPage() {
         isPlaceholderData={devicesQuery.isPlaceholderData}
         emptyStateText={str('Device_NoData_Title')}
         noMatchText={str('Device_NoMatch_Title')}
-        infoText={(from, to, total) => `Showing ${from} to ${to} of ${total}`}
+        loadingText={str('Loading')}
+        infoText={(from, to, total) => str('Device_Table_info')
+          .replace('_START_', String(from))
+          .replace('_END_', String(to))
+          .replace('_TOTAL_', String(total))}
+        pageSizeLabel={str('Gen_PageSize')}
+        prevPageLabel={str('Gen_Prev')}
+        nextPageLabel={str('Gen_Next')}
         getRowId={(row) => String(row.devMac ?? '')}
       />
     </div>
