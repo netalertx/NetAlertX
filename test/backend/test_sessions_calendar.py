@@ -8,6 +8,7 @@ including one that connected before the range and disconnected after it.
 
 import os
 import sys
+from datetime import datetime, timezone
 from unittest.mock import patch
 
 import pytest
@@ -34,6 +35,11 @@ def _calendar(conn, mac=None):
             return get_sessions_calendar(RANGE_START, RANGE_END, mac).get_json()["sessions"]
 
 
+def _utc(event_time):
+    """Return an event time in UTC: events use the TIMEZONE the app is set to."""
+    return datetime.fromisoformat(event_time).astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
 def test_session_spanning_the_whole_range_is_returned():
     """Online from before the visible week until after it: present all week."""
     conn = make_db()
@@ -42,8 +48,8 @@ def test_session_spanning_the_whole_range_is_returned():
     sessions = _calendar(conn)
 
     assert [s["resourceId"] for s in sessions] == [MAC]
-    assert sessions[0]["start"].startswith("2026-03-05T10:00:00")
-    assert sessions[0]["end"].startswith("2026-03-20T18:30:00")
+    assert _utc(sessions[0]["start"]) == "2026-03-05 10:00:00"
+    assert _utc(sessions[0]["end"]) == "2026-03-20 18:30:00"
 
 
 def test_spanning_session_respects_the_mac_filter():
@@ -55,8 +61,8 @@ def test_spanning_session_respects_the_mac_filter():
     sessions = _calendar(conn, mac=MAC)
 
     assert [s["resourceId"] for s in sessions] == [MAC]
-    assert sessions[0]["start"].startswith("2026-03-05T10:00:00")
-    assert sessions[0]["end"].startswith("2026-03-20T18:30:00")
+    assert _utc(sessions[0]["start"]) == "2026-03-05 10:00:00"
+    assert _utc(sessions[0]["end"]) == "2026-03-20 18:30:00"
 
 
 @pytest.mark.parametrize(
