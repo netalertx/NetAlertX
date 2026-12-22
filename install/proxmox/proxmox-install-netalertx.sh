@@ -206,7 +206,15 @@ printf "%b\n" "-----------------------------------------------------------------
 # nothing further here keeps them running at runtime. front/newui is where
 # nginx's /newui/ location (see netalertx.conf) actually serves from, since
 # $WEB_UI_DIR is a symlink straight to front/, not to newui/dist itself.
+# `set -e` (top of this script) already halts on a non-zero exit from the
+# build itself, but not on a build that exits 0 with no real output -
+# checked explicitly, and before removing the previous good copy, so a bad
+# build never leaves /newui/ worse than before.
 ( cd "${INSTALL_DIR}/newui" && npm ci --no-bin-links && npm run build )
+if [ ! -f "${INSTALL_DIR}/newui/dist/index.html" ]; then
+  echo "newui/ build produced no dist/index.html - aborting before touching the existing bundle" >&2
+  exit 1
+fi
 rm -rf "${INSTALL_DIR}/front/newui"
 cp -r "${INSTALL_DIR}/newui/dist" "${INSTALL_DIR}/front/newui"
 
@@ -272,6 +280,24 @@ if [ -n "${PORT-}" ]; then
      printf "%b\n" "${RED}[WARNING]                         ${RESET}Port ${PORT} appears in use. NGINX may fail to bind."
      printf "%b\n" "--------------------------------------------------------------------------"
    fi
+fi
+
+# Point the /server/ proxy at the configured GRAPHQL_PORT, not always the
+# shipped default (20212) baked into netalertx.conf's /server/ location -
+# a multi-instance setup or an operator-changed GRAPHQL_PORT would
+# otherwise send the browser's Bearer token to the wrong backend process
+# with no error, just a confusing auth failure. config/app.conf doesn't
+# exist yet at this point in this script (it's created later, under
+# "Setting up DB and CONF files") and this script always wipes INSTALL_DIR
+# first (no surviving prior install to read from either), so the fallback
+# to back/app.conf's shipped default below is the real, only path taken.
+GRAPHQL_PORT_VALUE=$(sed -n 's/^GRAPHQL_PORT[[:space:]]*=[[:space:]]*\([0-9]*\).*/\1/p' "${INSTALL_DIR}/config/${CONF_FILE}" 2>/dev/null | head -1)
+if [ -z "$GRAPHQL_PORT_VALUE" ]; then
+  GRAPHQL_PORT_VALUE=$(sed -n 's/^GRAPHQL_PORT[[:space:]]*=[[:space:]]*\([0-9]*\).*/\1/p' "${INSTALL_DIR}/back/${CONF_FILE}" 2>/dev/null | head -1)
+fi
+if [ -n "$GRAPHQL_PORT_VALUE" ] && [ "$GRAPHQL_PORT_VALUE" != "20212" ]; then
+  printf "%b\n" "Setting nginx's /server/ proxy to the configured GRAPHQL_PORT (${GRAPHQL_PORT_VALUE})"
+  sed -i "s/127\\.0\\.0\\.1:20212/127.0.0.1:${GRAPHQL_PORT_VALUE}/g" "${INSTALL_DIR}/config/${NGINX_CONF_FILE}"
 fi
 
 # Create symbolic link to NGINX configuration coming with NetAlertX

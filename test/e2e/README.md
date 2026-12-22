@@ -77,11 +77,22 @@ Most specs mock every GraphQL/REST call via `page.route()`, so a bare
 deliberate exception and needs more than "the app is running":
 `newui-spike.spec.js`'s Test 6 (`ntx_visible_macs / device-details
 navigation`) makes no mocks at all - it round-trips through the real
-GraphQL server against whatever devices are already in the DB, specifically
-to prove the `ntx_visible_macs` localStorage key and `deviceDetails.php`'s
-prev/next controls work end to end, not against a simulation of them. It
-self-skips (`test.skip`) if the instance currently has zero devices rather
-than failing, so a fresh/empty instance won't fail the suite - but seeing
-it skip is expected there, not a sign something is broken. Run against an
-instance with at least one real (scanned or manually added) device to
-actually exercise it.
+GraphQL server against whatever devices are already in the DB, and against
+the real `UI_ENABLE_NEWUI` setting (unmocked, so the target instance must
+actually have it on, or `/newui/` shows the disabled-gate message instead
+of the table and the test's own `page.waitForSelector('table.dt-table
+tbody tr', ...)` times out). It self-skips (`test.skip`) if the instance
+currently has zero devices rather than failing, so a fresh/empty instance
+won't fail the suite on device count alone - but seeing it skip is expected
+there, not a sign something is broken; an instance with `UI_ENABLE_NEWUI`
+off will fail outright rather than skip, since that's a real
+misconfiguration of the thing being tested, not an absence of test data.
+Run against an instance with the toggle on and at least one real (scanned
+or manually added) device to actually exercise it.
+
+What the test asserts, precisely: it writes the `ntx_visible_macs`
+localStorage key in the legacy comma-joined format and confirms
+`deviceDetails.php`'s prev/next buttons are present (`toHaveCount(1)`) -
+it does not click either button or assert that clicking actually navigates
+between devices. Don't read "controls work end to end" into this test
+beyond what it checks.

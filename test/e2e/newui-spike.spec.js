@@ -48,8 +48,17 @@ test.describe('Test 6: ntx_visible_macs / device-details navigation', () => {
     // simulation of it.
     await page.goto('/newui/');
     await page.waitForSelector('table.dt-table tbody tr', { timeout: 20000 });
+    // DeviceDataGrid's loading-placeholder row (isInitialLoad) renders the
+    // identical `dt-empty` cell the real empty-db state does, just with
+    // different text - checking for `.dt-empty` right after the wait above
+    // would misread "still loading" as "confirmed empty" and skip even when
+    // real devices exist, racily. Wait for the devices query to actually
+    // settle (aria-busy flips to false) before deciding either way - same
+    // fix as devices-page.js's open(), not duplicated there since this test
+    // doesn't go through that adapter.
+    await page.waitForSelector('table.dt-table[aria-busy="false"]', { timeout: 20000 });
     // DeviceDataGrid always renders exactly one <tr> even with zero real
-    // devices (DeviceDataGrid.tsx:119-125's empty-state row, marked with a
+    // devices (DeviceDataGrid.tsx's empty-state row, marked with a
     // `dt-empty` cell) - counting tbody tr directly would never be < 1 and
     // this test.skip would never fire on an empty DB, leaving the next
     // line's device-link lookup to hang waiting for a link that was never

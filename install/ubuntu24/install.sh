@@ -185,6 +185,14 @@ echo
   echo "[INSTALL] Failed to build the newui/ bundle"
   exit 1
 }
+# Verified before removing the previous good copy, not after - a build that
+# exits 0 but produces no real output (dist/index.html missing) would
+# otherwise still have the old, working bundle already deleted by the time
+# that's discovered.
+if [ ! -f "${INSTALL_DIR}/newui/dist/index.html" ]; then
+  echo "[INSTALL] newui/ build produced no dist/index.html - aborting before touching the existing bundle"
+  exit 1
+fi
 rm -rf "${INSTALL_DIR}/front/newui"
 cp -r "${INSTALL_DIR}/newui/dist" "${INSTALL_DIR}/front/newui"
 
@@ -261,6 +269,21 @@ fi
 # Change php version
 echo "[INSTALL] Setting PHP version to ${PHPVERSION}"
 sed -i 's#unix:/run/php/php8.3-fpm.sock#unix:/run/php/php'"${PHPVERSION}"'-fpm.sock#ig' ${NGINX_CONFIG_FILE}
+
+# Point the /server/ proxy at the configured GRAPHQL_PORT, not always the
+# shipped default (20212) baked into netalertx.conf's /server/ location -
+# a multi-instance setup or an operator-changed GRAPHQL_PORT would
+# otherwise send the browser's Bearer token to the wrong backend process
+# with no error, just a confusing auth failure. config/app.conf (if this
+# isn't a fresh install) takes precedence over back/app.conf's shipped
+# default, matching which file the running backend itself actually reads.
+GRAPHQL_PORT_CONF="${INSTALL_DIR}/config/${CONF_FILE}"
+[ -f "$GRAPHQL_PORT_CONF" ] || GRAPHQL_PORT_CONF="${INSTALL_DIR}/back/${CONF_FILE}"
+GRAPHQL_PORT_VALUE=$(sed -n 's/^GRAPHQL_PORT[[:space:]]*=[[:space:]]*\([0-9]*\).*/\1/p' "$GRAPHQL_PORT_CONF" 2>/dev/null | head -1)
+if [ -n "$GRAPHQL_PORT_VALUE" ] && [ "$GRAPHQL_PORT_VALUE" != "20212" ]; then
+  echo "[INSTALL] Setting nginx's /server/ proxy to the configured GRAPHQL_PORT ($GRAPHQL_PORT_VALUE)"
+  sed -i "s/127\\.0\\.0\\.1:20212/127.0.0.1:${GRAPHQL_PORT_VALUE}/g" "${NGINX_CONFIG_FILE}"
+fi
 
 # Run the hardware vendors update at least once
 echo "[INSTALL] Run the hardware vendors update"
