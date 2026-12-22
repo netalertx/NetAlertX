@@ -79,7 +79,17 @@ export function useSettings() {
         throw new Error(`Failed to fetch table_settings.json: ${res.status}`);
       }
       const body = await res.json();
-      const rows: SettingsRow[] = Array.isArray(body?.data) ? body.data : [];
+      // A 200 OK with a missing/malformed `data` array (table_settings.json
+      // itself corrupted on disk, not a status-code failure) must also
+      // surface as an error, not silently become "every setting absent" -
+      // same reasoning as the res.ok check above, a different failure
+      // shape. This is distinct from a missing *field* within an otherwise
+      // valid rows array, which keeps defaulting per-field below (PRD Test
+      // 15: read-only fallback, never written back).
+      if (!Array.isArray(body?.data)) {
+        throw new Error('table_settings.json response missing a valid data array');
+      }
+      const rows: SettingsRow[] = body.data;
       const byKey = new Map(rows.map((r) => [r.setKey, r]));
 
       const columnsRow = byKey.get('UI_device_columns');

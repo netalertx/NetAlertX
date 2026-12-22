@@ -185,7 +185,7 @@ echo
   echo "[INSTALL] Failed to build the newui/ bundle"
   exit 1
 }
-# Verified before removing the previous good copy, not after - a build that
+# Checked before removing the previous good copy, not after - a build that
 # exits 0 but produces no real output (dist/index.html missing) would
 # otherwise still have the old, working bundle already deleted by the time
 # that's discovered.
@@ -193,8 +193,19 @@ if [ ! -f "${INSTALL_DIR}/newui/dist/index.html" ]; then
   echo "[INSTALL] newui/ build produced no dist/index.html - aborting before touching the existing bundle"
   exit 1
 fi
+# Stage the copy in a scratch directory and verify it before touching the
+# live front/newui at all - rm-then-cp would leave the site with no
+# /newui/ bundle if the copy itself failed partway (disk full, permission
+# error) after the old one was already deleted.
+NEWUI_STAGING_DIR="${INSTALL_DIR}/front/.newui.staging"
+rm -rf "${NEWUI_STAGING_DIR}"
+if ! cp -r "${INSTALL_DIR}/newui/dist" "${NEWUI_STAGING_DIR}" || [ ! -f "${NEWUI_STAGING_DIR}/index.html" ]; then
+  echo "[INSTALL] Failed to stage the new newui/ bundle - leaving the existing one in place"
+  rm -rf "${NEWUI_STAGING_DIR}"
+  exit 1
+fi
 rm -rf "${INSTALL_DIR}/front/newui"
-cp -r "${INSTALL_DIR}/newui/dist" "${INSTALL_DIR}/front/newui"
+mv "${NEWUI_STAGING_DIR}" "${INSTALL_DIR}/front/newui"
 
 # We now should have all dependencies and files in place
 # We can now configure the web server and start the application

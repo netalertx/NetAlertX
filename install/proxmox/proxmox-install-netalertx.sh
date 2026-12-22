@@ -215,8 +215,19 @@ if [ ! -f "${INSTALL_DIR}/newui/dist/index.html" ]; then
   echo "newui/ build produced no dist/index.html - aborting before touching the existing bundle" >&2
   exit 1
 fi
+# Stage the copy in a scratch directory and verify it before touching the
+# live front/newui at all - rm-then-cp would leave the site with no
+# /newui/ bundle if the copy itself failed partway (disk full, permission
+# error) after the old one was already deleted.
+NEWUI_STAGING_DIR="${INSTALL_DIR}/front/.newui.staging"
+rm -rf "${NEWUI_STAGING_DIR}"
+if ! cp -r "${INSTALL_DIR}/newui/dist" "${NEWUI_STAGING_DIR}" || [ ! -f "${NEWUI_STAGING_DIR}/index.html" ]; then
+  echo "Failed to stage the new newui/ bundle - leaving the existing one in place" >&2
+  rm -rf "${NEWUI_STAGING_DIR}"
+  exit 1
+fi
 rm -rf "${INSTALL_DIR}/front/newui"
-cp -r "${INSTALL_DIR}/newui/dist" "${INSTALL_DIR}/front/newui"
+mv "${NEWUI_STAGING_DIR}" "${INSTALL_DIR}/front/newui"
 
 printf "%b\n" "--------------------------------------------------------------------------"
 printf "%b\n" "${GREEN}[FINISHED]                          ${RESET}NetAlertX Installation complete"
@@ -291,9 +302,18 @@ fi
 # "Setting up DB and CONF files") and this script always wipes INSTALL_DIR
 # first (no surviving prior install to read from either), so the fallback
 # to back/app.conf's shipped default below is the real, only path taken.
-GRAPHQL_PORT_VALUE=$(sed -n 's/^GRAPHQL_PORT[[:space:]]*=[[:space:]]*\([0-9]*\).*/\1/p' "${INSTALL_DIR}/config/${CONF_FILE}" 2>/dev/null | head -1)
-if [ -z "$GRAPHQL_PORT_VALUE" ]; then
-  GRAPHQL_PORT_VALUE=$(sed -n 's/^GRAPHQL_PORT[[:space:]]*=[[:space:]]*\([0-9]*\).*/\1/p' "${INSTALL_DIR}/back/${CONF_FILE}" 2>/dev/null | head -1)
+# This script runs under `set -e -o pipefail` (top of file) - sed exits
+# non-zero when the target file doesn't exist, and pipefail propagates that
+# through `| head -1` into the assignment, which set -e then treats as a
+# fatal error and aborts the whole install. Guarding with `[ -f ... ]`
+# first (never invoking sed on a missing file) avoids that entirely,
+# confirmed under the same flags before shipping this.
+GRAPHQL_PORT_VALUE=""
+if [ -f "${INSTALL_DIR}/config/${CONF_FILE}" ]; then
+  GRAPHQL_PORT_VALUE=$(sed -n 's/^GRAPHQL_PORT[[:space:]]*=[[:space:]]*\([0-9]*\).*/\1/p' "${INSTALL_DIR}/config/${CONF_FILE}" | head -1)
+fi
+if [ -z "$GRAPHQL_PORT_VALUE" ] && [ -f "${INSTALL_DIR}/back/${CONF_FILE}" ]; then
+  GRAPHQL_PORT_VALUE=$(sed -n 's/^GRAPHQL_PORT[[:space:]]*=[[:space:]]*\([0-9]*\).*/\1/p' "${INSTALL_DIR}/back/${CONF_FILE}" | head -1)
 fi
 if [ -n "$GRAPHQL_PORT_VALUE" ] && [ "$GRAPHQL_PORT_VALUE" != "20212" ]; then
   printf "%b\n" "Setting nginx's /server/ proxy to the configured GRAPHQL_PORT (${GRAPHQL_PORT_VALUE})"

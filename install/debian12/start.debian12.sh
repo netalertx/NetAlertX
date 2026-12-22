@@ -71,8 +71,19 @@ if [ ! -f "${INSTALL_DIR}/newui/dist/index.html" ]; then
   echo "[INSTALL] newui/ build produced no dist/index.html - aborting before touching the existing bundle" >&2
   exit 1
 fi
+# Stage the copy in a scratch directory and verify it before touching the
+# live front/newui at all - rm-then-cp would leave the site with no
+# /newui/ bundle if the copy itself failed partway (disk full, permission
+# error) after the old one was already deleted.
+NEWUI_STAGING_DIR="${INSTALL_DIR}/front/.newui.staging"
+rm -rf "${NEWUI_STAGING_DIR}"
+if ! cp -r "${INSTALL_DIR}/newui/dist" "${NEWUI_STAGING_DIR}" || [ ! -f "${NEWUI_STAGING_DIR}/index.html" ]; then
+  echo "[INSTALL] Failed to stage the new newui/ bundle - leaving the existing one in place" >&2
+  rm -rf "${NEWUI_STAGING_DIR}"
+  exit 1
+fi
 rm -rf "${INSTALL_DIR}/front/newui"
-cp -r "${INSTALL_DIR}/newui/dist" "${INSTALL_DIR}/front/newui"
+mv "${NEWUI_STAGING_DIR}" "${INSTALL_DIR}/front/newui"
 
 echo "---------------------------------------------------------"
 echo "[INSTALL] Installing NGINX and setting up the web server"

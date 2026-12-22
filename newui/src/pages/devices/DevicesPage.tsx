@@ -278,14 +278,30 @@ export function DevicesPage() {
   }
 
   // A non-auth devices-query failure (GraphQL server error, network blip)
-  // otherwise falls through to the table below with devicesQuery.data
-  // undefined - totalCount/filteredCount default to 0, which DeviceDataGrid
-  // reads as "the database is genuinely empty" (Device_NoData_Title),
-  // indistinguishable from a real empty instance. AuthError is excluded
-  // here since it already redirects to the "Not signed in" branch above on
-  // the next render, once the effect above sets authFailed.
-  if (devicesQuery.isError && !(devicesQuery.error instanceof AuthError)) {
-    return <p>{str('Device_LoadError')}</p>;
+  // with no prior successful fetch to fall back on otherwise falls through
+  // to the table below with devicesQuery.data undefined - totalCount/
+  // filteredCount default to 0, which DeviceDataGrid reads as "the database
+  // is genuinely empty" (Device_NoData_Title), indistinguishable from a
+  // real empty instance. AuthError is excluded here since it already
+  // redirects to the "Not signed in" branch above on the next render, once
+  // the effect above sets authFailed.
+  //
+  // `!devicesQuery.data` specifically: if a later page/sort/search request
+  // fails while a prior successful page is still cached (TanStack Query
+  // keeps the last good `data` on a failed refetch, it doesn't clear it),
+  // hard-replacing the table with this message would throw away rows the
+  // user can currently see and was just interacting with. Falling through
+  // to render that stale data instead - dimmed via the same isPlaceholderData
+  // mechanic the loading state already uses, not a new visual treatment -
+  // is strictly better than discarding it.
+  const isNonAuthDevicesError = devicesQuery.isError && !(devicesQuery.error instanceof AuthError);
+  if (isNonAuthDevicesError && !devicesQuery.data) {
+    return (
+      <p>
+        {str('Device_LoadError')}{' '}
+        <button type="button" onClick={() => devicesQuery.refetch()}>{str('Gen_Retry')}</button>
+      </p>
+    );
   }
 
   return (
@@ -325,7 +341,7 @@ export function DevicesPage() {
           setPageIndex(0);
         }}
         isLoading={devicesQuery.isLoading}
-        isPlaceholderData={devicesQuery.isPlaceholderData}
+        isPlaceholderData={devicesQuery.isPlaceholderData || isNonAuthDevicesError}
         emptyStateText={str('Device_NoData_Title')}
         noMatchText={str('Device_NoMatch_Title')}
         loadingText={str('Loading')}

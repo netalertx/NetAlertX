@@ -2,11 +2,13 @@
 
 Playwright specs for the Sources tab (Plugin View + Field View), the
 Session Info tab, and the Devices table (`devices.php`). These are
-characterization tests, not unit tests of internal functions: each one
-mocks the relevant GraphQL/REST calls via `page.route()` with fixed fixture
-data (no real DB, no seeded scan data) and asserts on rendered, observable
-DOM - the same assertions should hold against a future frontend rewrite,
-unchanged.
+characterization tests, not unit tests of internal functions: nearly every
+one mocks the relevant GraphQL/REST calls via `page.route()` with fixed
+fixture data (no real DB, no seeded scan data) and asserts on rendered,
+observable DOM - the same assertions should hold against a future frontend
+rewrite, unchanged. One exception exists today: `newui-spike.spec.js`'s
+Test 6 makes no mocks at all and needs real backend state - see "Live-backend
+prerequisites" below before assuming the whole suite is mock-only.
 
 Run against a live NetAlertX instance (defaults to `http://localhost:20211`,
 override with `NAX_BASE_URL`):
@@ -15,6 +17,16 @@ override with `NAX_BASE_URL`):
 npm install
 npx playwright install chromium
 npm run test:e2e
+```
+
+`npm run test:e2e` (`playwright test`) runs every spec under `test/e2e/`,
+including Test 6 above - there's no `testMatch`/`testIgnore` filtering in
+`playwright.config.js`. To run everything except that one real-backend test
+(e.g. against an instance with `UI_ENABLE_NEWUI` off, or with no devices
+yet seeded):
+
+```
+npx playwright test --grep-invert "ntx_visible_macs"
 ```
 
 On a host where the repo is a CIFS mount (no symlink support), plain
