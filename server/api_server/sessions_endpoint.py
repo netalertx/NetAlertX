@@ -146,6 +146,7 @@ def get_sessions_calendar(start_date, end_date, mac):
         WHERE (
               (SES1.sesDateTimeConnection BETWEEN Date(?) AND Date(?))
            OR (SES1.sesDateTimeDisconnection BETWEEN Date(?) AND Date(?))
+           OR (SES1.sesDateTimeConnection < Date(?) AND SES1.sesDateTimeDisconnection > Date(?))
            OR SES1.sesStillConnected = 1
         )
         AND (? IS NULL OR SES1.sesMac = ?)
@@ -154,6 +155,7 @@ def get_sessions_calendar(start_date, end_date, mac):
     cur.execute(
         sql,
         (
+            start_date, end_date,
             start_date, end_date,
             start_date, end_date,
             start_date, end_date,
