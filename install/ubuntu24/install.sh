@@ -290,7 +290,14 @@ sed -i 's#unix:/run/php/php8.3-fpm.sock#unix:/run/php/php'"${PHPVERSION}"'-fpm.s
 # default, matching which file the running backend itself actually reads.
 GRAPHQL_PORT_CONF="${INSTALL_DIR}/config/${CONF_FILE}"
 [ -f "$GRAPHQL_PORT_CONF" ] || GRAPHQL_PORT_CONF="${INSTALL_DIR}/back/${CONF_FILE}"
-GRAPHQL_PORT_VALUE=$(sed -n 's/^GRAPHQL_PORT[[:space:]]*=[[:space:]]*\([0-9]*\).*/\1/p' "$GRAPHQL_PORT_CONF" 2>/dev/null | head -1)
+# Tolerates an optional surrounding quote (GRAPHQL_PORT='20213' or
+# GRAPHQL_PORT="20213") as well as the unquoted form app.conf's own
+# integer-dataType settings are normally saved as (util.php never quotes
+# an integer value) - app.conf is plain user-editable text, and a
+# hand-edited or imported value quoted like its string-typed neighbors
+# (e.g. TIMEZONE='Europe/Berlin') would otherwise extract as empty and
+# silently fall through to the unquoted 20212 default below.
+GRAPHQL_PORT_VALUE=$(sed -n "s/^GRAPHQL_PORT[[:space:]]*=[[:space:]]*[\"']\\{0,1\\}\\([0-9]*\\).*/\\1/p" "$GRAPHQL_PORT_CONF" 2>/dev/null | head -1)
 if [ -n "$GRAPHQL_PORT_VALUE" ] && [ "$GRAPHQL_PORT_VALUE" != "20212" ]; then
   echo "[INSTALL] Setting nginx's /server/ proxy to the configured GRAPHQL_PORT ($GRAPHQL_PORT_VALUE)"
   sed -i "s/127\\.0\\.0\\.1:20212/127.0.0.1:${GRAPHQL_PORT_VALUE}/g" "${NGINX_CONFIG_FILE}"

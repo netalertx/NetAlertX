@@ -290,10 +290,7 @@ export function DevicesPage() {
   // fails while a prior successful page is still cached (TanStack Query
   // keeps the last good `data` on a failed refetch, it doesn't clear it),
   // hard-replacing the table with this message would throw away rows the
-  // user can currently see and was just interacting with. Falling through
-  // to render that stale data instead - dimmed via the same isPlaceholderData
-  // mechanic the loading state already uses, not a new visual treatment -
-  // is strictly better than discarding it.
+  // user can currently see and was just interacting with.
   const isNonAuthDevicesError = devicesQuery.isError && !(devicesQuery.error instanceof AuthError);
   if (isNonAuthDevicesError && !devicesQuery.data) {
     return (
@@ -315,6 +312,20 @@ export function DevicesPage() {
           setPageIndex(0);
         }}
       />
+      {/* Cached rows exist (checked above) but the latest refetch failed -
+          surfaced next to the table, not instead of it, and deliberately
+          not folded into DeviceDataGrid's isPlaceholderData prop below:
+          that prop also drives `busy`, which disables the sort headers,
+          pager buttons and page-size select - exactly the controls a user
+          would want to use to get off the failing page/sort/search back
+          onto one that still works. Only the real TanStack Query
+          placeholder-data signal should gate those. */}
+      {isNonAuthDevicesError && (
+        <p>
+          {str('Device_LoadError')}{' '}
+          <button type="button" onClick={() => devicesQuery.refetch()}>{str('Gen_Retry')}</button>
+        </p>
+      )}
       <DeviceDataGrid
         columns={columns}
         data={devicesQuery.data?.devices ?? []}
@@ -341,7 +352,7 @@ export function DevicesPage() {
           setPageIndex(0);
         }}
         isLoading={devicesQuery.isLoading}
-        isPlaceholderData={devicesQuery.isPlaceholderData || isNonAuthDevicesError}
+        isPlaceholderData={devicesQuery.isPlaceholderData}
         emptyStateText={str('Device_NoData_Title')}
         noMatchText={str('Device_NoMatch_Title')}
         loadingText={str('Loading')}

@@ -102,8 +102,25 @@ export function useDevices(token: string | undefined | null, fields: string[], o
       if (res.status === 401 || res.status === 403) {
         throw new AuthError(res.status);
       }
+      if (!res.ok) {
+        throw new Error(`/server/graphql request failed: ${res.status}`);
+      }
 
       const body = await res.json();
+      // graphql_endpoint() (api_server_start.py) always returns HTTP 200,
+      // even when the query itself failed - a GraphQL-spec error response
+      // is `{"errors": [...]}`, with `data` present (possibly partial) or
+      // entirely absent depending on which resolver failed. Checking only
+      // `body.data.devices` and ignoring `errors` means a response with
+      // both populated (a field-level resolver error alongside otherwise
+      // valid data - e.g. one device's own malformed field) would read as
+      // a clean success, silently showing wrong/incomplete rows.
+      if (Array.isArray(body?.errors) && body.errors.length > 0) {
+        throw new Error(`GraphQL error: ${body.errors.join('; ')}`);
+      }
+      if (!body?.data?.devices) {
+        throw new Error('GraphQL response missing devices data');
+      }
       return body.data.devices as DevicesResult;
     },
     enabled: Boolean(token),
