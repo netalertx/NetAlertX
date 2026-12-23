@@ -16,3 +16,5 @@ db/.gitignore
 **/__pycache__
 **/*.pyc
 **/*.pyo
+newui/node_modules
+newui/dist

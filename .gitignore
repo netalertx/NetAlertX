@@ -1,4 +1,10 @@
 .coverage
+newui/dist
+newui/node_modules
+newui/tsconfig.tsbuildinfo
+front/newui
+test-results/
+playwright-report/
 .vscode
 .dotnet
 .vscode-server

@@ -251,6 +251,33 @@ http {
             error_log /dev/null crit;
         }
 
+        # Story 02 (react-devices-table-parity-spike): the new-UI static
+        # bundle under /newui/. Vite names built assets by content hash, so
+        # everything under /newui/assets/ can be cached forever; index.html
+        # (and anything else directly under /newui/) must not be, or an
+        # upgrade can leave a browser holding an old index.html that
+        # references asset files that no longer exist. Matched by the
+        # longest literal prefix, so declaration order relative to the
+        # broader /newui/ block below does not matter.
+        location ^~ /newui/assets/ {
+            # Finding, not in the original PRD: this server's `gzip on;`
+            # (above) compresses only text/html by default - nginx's
+            # built-in gzip_types default - so without this override every
+            # JS/CSS asset here would be served byte-for-byte uncompressed,
+            # at roughly 3x the "gzipped size" Vite reports at build time.
+            # Legacy has the exact same pre-existing gap (its own .js/.css
+            # are equally uncompressed today); scoped to this location only
+            # so the fix doesn't silently change legacy's serving behavior
+            # as a side effect of a cache-header-only story.
+            gzip_types application/javascript text/css;
+            add_header Cache-Control "public, max-age=31536000, immutable" always;
+        }
+
+        location ^~ /newui/ {
+            index index.html;
+            add_header Cache-Control "no-cache" always;
+        }
+
         location ~* \.php$ {
             # Set Cache-Control header to prevent caching on the first load
             add_header Cache-Control "no-store";

@@ -1,0 +1,19 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="UTF-8" />
+    <title>DataTable reuse harness (test-only)</title>
+  </head>
+  <body>
+    <!--
+      Test-only harness for PRD Test 20 ("<DataTable> reuse: ... renders
+      <DataTable> with a minimal non-Devices column set and fake rows").
+      Not linked from anywhere, not the Devices page, no router entry - a
+      second static Vite entry point purely so a live Playwright test can
+      exercise <DataTable> with zero Devices-specific knowledge, proving the
+      component takes only props. See newui/src/harness.tsx.
+    -->
+    <div id="root"></div>
+    <script type="module" src="./src/harness.tsx"></script>
+  </body>
+</html>

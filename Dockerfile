@@ -17,6 +17,32 @@
 #
 # This file can be built with `docker-compose -f docker-compose.yml up --build --force-recreate`
 
+# Story 02 (react-devices-table-parity-spike): builds the static newui/
+# bundle. Node exists only in this stage and in the build context's layer
+# cache - it is never copied into runner/hardened (decision 8, "Static
+# assets only. No Node runtime in the final image").
+#
+# --platform=$BUILDPLATFORM pins this stage to the builder host's native
+# architecture instead of the multi-arch target being built (TARGETPLATFORM
+# includes linux/arm/v6 - see TARGETVARIANT below). The newui/ build output
+# is architecture-independent static JS/CSS/HTML, so cross-building it is
+# always safe, and it must be forced here: node:24-alpine publishes no
+# linux/arm/v6 manifest at all (Node/V8 requires ARMv7+), so without this
+# pin, QEMU-emulating this stage for the arm/v6 leg fails outright with "no
+# match for platform in manifest" instead of just being slower.
+FROM --platform=$BUILDPLATFORM node:24-alpine AS newui-build
+
+WORKDIR /newui
+COPY newui/package.json newui/package-lock.json ./
+# --no-bin-links: this repo is developed on a CIFS mount with no symlink
+# support in some environments (see STATUS.md); npm's .bin symlinks would
+# fail there. Harmless on a normal filesystem - the scripts in
+# newui/package.json already invoke each tool via `node node_modules/.../*.js`
+# directly rather than relying on the .bin shims.
+RUN npm ci --no-bin-links
+COPY newui/ ./
+RUN npm run build
+
 FROM alpine:3.24 AS builder
 
 ARG INSTALL_DIR=/app
@@ -168,6 +194,11 @@ COPY --chown=${NETALERTX_USER}:${NETALERTX_GROUP} install/production-filesystem/
 COPY --chown=${NETALERTX_USER}:${NETALERTX_GROUP} --chmod=755 back ${NETALERTX_BACK}
 COPY --chown=${NETALERTX_USER}:${NETALERTX_GROUP} --chmod=755 front ${NETALERTX_FRONT}
 COPY --chown=${NETALERTX_USER}:${NETALERTX_GROUP} --chmod=755 server ${NETALERTX_SERVER}
+
+# Story 02 (react-devices-table-parity-spike): static output only - if the
+# newui-build stage above failed (or produced no dist/), this COPY fails
+# the image build (Test 18's "build isolation").
+COPY --from=newui-build --chown=${NETALERTX_USER}:${NETALERTX_GROUP} --chmod=755 /newui/dist ${NETALERTX_FRONT}/newui
 
 # Create required folders with correct ownership and permissions
 RUN install -d -o ${NETALERTX_USER} -g ${NETALERTX_GROUP} -m 700 ${READ_WRITE_FOLDERS} && \

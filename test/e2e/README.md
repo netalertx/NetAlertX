@@ -1,11 +1,14 @@
 # Frontend characterization tests
 
-Playwright specs for the Sources tab (Plugin View + Field View) and the
-Session Info tab. These are characterization tests, not unit tests of
-internal functions: each one mocks the relevant GraphQL/REST calls via
-`page.route()` with fixed fixture data (no real DB, no seeded scan data)
-and asserts on rendered, observable DOM - the same assertions should hold
-against a future frontend rewrite, unchanged.
+Playwright specs for the Sources tab (Plugin View + Field View), the
+Session Info tab, and the Devices table (`devices.php`). These are
+characterization tests, not unit tests of internal functions: nearly every
+one mocks the relevant GraphQL/REST calls via `page.route()` with fixed
+fixture data (no real DB, no seeded scan data) and asserts on rendered,
+observable DOM - the same assertions should hold against a future frontend
+rewrite, unchanged. One exception exists today: `newui-spike.spec.js`'s
+Test 6 makes no mocks at all and needs real backend state - see "Live-backend
+prerequisites" below before assuming the whole suite is mock-only.
 
 Run against a live NetAlertX instance (defaults to `http://localhost:20211`,
 override with `NAX_BASE_URL`):
@@ -16,18 +19,92 @@ npx playwright install chromium
 npm run test:e2e
 ```
 
-Scope is deliberately narrow - the original four specs cover the Sources /
-Session Info PRD's acceptance criteria. Two device-navigation specs are
-separate, synthetic regressions: inventory-order covers list ordering and
-boundary handling using a synthetic cache; MAC-context covers the asynchronous
-identity race by executing the current page initializer and transformer in
-Chromium/Firefox. Neither tests a live backend; the MAC-context spec also does
-not test persisted Save. Do not add unrelated specs here without a separate,
-deliberate decision to broaden this setup.
+`npm run test:e2e` (`playwright test`) runs every spec under `test/e2e/`,
+including Test 6 above - there's no `testMatch`/`testIgnore` filtering in
+`playwright.config.js`. To run everything except that one real-backend test
+(e.g. against an instance with `UI_ENABLE_NEWUI` off, or with no devices
+yet seeded):
 
-**Status as of this implementation pass:** written and manually reviewed for
-correctness against the actual frontend code (GraphQL shapes, route URLs,
-DOM selectors), but not yet run against a live instance - no running
-NetAlertX server was available in the environment these were written in.
-Run them against a real devcontainer before considering this PRD's Playwright
-work complete.
+```
+npx playwright test --grep-invert "ntx_visible_macs"
+```
+
+On a host where the repo is a CIFS mount (no symlink support), plain
+`npm install` fails on Playwright's `.bin` symlink - use
+`npm install --no-bin-links` instead. That also means the `.bin` symlinks
+`npm run test:e2e` depends on don't exist, so run Playwright's CLI directly:
+
+```
+node node_modules/@playwright/test/cli.js test --config=playwright.config.js
+```
+
+If the devcontainer's Chromium needs to be the OS package (e.g. an Alpine/musl
+base where Playwright's downloaded glibc Chromium won't execute), point a
+config override's `use.launchOptions.executablePath` at it and pass
+`--config=<override>` instead.
+
+Always pass `--workers=1`: a real scheduled scan plugin on a live devcontainer
+instance can contend the DB under parallel workers and produce false
+timeouts that vanish at `--workers=1`.
+
+## Scope
+
+Scope was deliberately narrow through the first four specs (covering the
+Sources / Session Info PRD's acceptance criteria) plus two synthetic
+device-navigation regressions (inventory-order, MAC-context - neither tests
+a live backend). Story 01 of the new-UI epic
+(`.gemini/internal-docs/PRDs/new-ui/01-devices-characterization-harness.md`)
+made the deliberate decision to broaden this setup: it added the Devices
+table specs (`devices-table.spec.js`, `devices-page.js`, `devices-fixtures.js`)
+as the first characterization target for the planned React rewrite, with
+`devices-page.js` kept as a page-object adapter so a second (React) adapter
+can run the same spec file unchanged in a later story. Do not add further
+unrelated specs here without a similar, separate, deliberate decision.
+
+## Status
+
+The original four specs plus the two device-navigation specs: run against a
+live devcontainer with `--workers=1`, 8/11 passed. The 3 failures are
+pre-existing and unrelated to the Devices table work (not investigated
+further, per that story's decision that these specs don't need to pass for
+the harness to count):
+
+1. `deep-links.spec.js` - `?tab=<plugin>` deep link: the plugin tab link
+   doesn't get the `active` class.
+2. `session-info-render.spec.js` - `#sessionInfo_devPrimaryIPv4` renders
+   empty instead of the fixture's value.
+3. `shared-fetch.spec.js` - `#sessionInfo_knownIps` missing an expected
+   `fe80::1` entry.
+
+The 12 Devices table specs (`devices-table.spec.js`) passed against a live
+devcontainer with `--workers=1`. See
+`01-devices-characterization-harness.md`'s completion notes for the full
+run record, the mutation-check result, and the live request-enumeration
+findings.
+
+## Live-backend prerequisites
+
+Most specs mock every GraphQL/REST call via `page.route()`, so a bare
+`npm run db:init`-style empty instance is enough for them. One spec is a
+deliberate exception and needs more than "the app is running":
+`newui-spike.spec.js`'s Test 6 (`ntx_visible_macs / device-details
+navigation`) makes no mocks at all - it round-trips through the real
+GraphQL server against whatever devices are already in the DB, and against
+the real `UI_ENABLE_NEWUI` setting (unmocked, so the target instance must
+actually have it on, or `/newui/` shows the disabled-gate message instead
+of the table and the test's own `page.waitForSelector('table.dt-table
+tbody tr', ...)` times out). It self-skips (`test.skip`) if the instance
+currently has zero devices rather than failing, so a fresh/empty instance
+won't fail the suite on device count alone - but seeing it skip is expected
+there, not a sign something is broken; an instance with `UI_ENABLE_NEWUI`
+off will fail outright rather than skip, since that's a real
+misconfiguration of the thing being tested, not an absence of test data.
+Run against an instance with the toggle on and at least one real (scanned
+or manually added) device to actually exercise it.
+
+What the test asserts, precisely: it writes the `ntx_visible_macs`
+localStorage key in the legacy comma-joined format and confirms
+`deviceDetails.php`'s prev/next buttons are present (`toHaveCount(1)`) -
+it does not click either button or assert that clicking actually navigates
+between devices. Don't read "controls work end to end" into this test
+beyond what it checks.

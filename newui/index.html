@@ -1,0 +1,24 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>NetAlertX - Devices (new UI spike)</title>
+    <!--
+      Cell links (Name/FQDN -> deviceDetails.php, children count ->
+      network.php) are written as plain relative paths, matching legacy and
+      satisfying story 01's spec 9 byte-for-byte href assertion. But this
+      page is served from /newui/, so a relative href would otherwise
+      resolve to /newui/deviceDetails.php (404) instead of the site root.
+      <base href="/"> fixes resolution for every relative link/fetch
+      without changing any href *attribute* text - Vite's own asset tags use
+      absolute /newui/... paths regardless (unaffected by base), and every
+      fetch() call in this app already uses an absolute path too.
+    -->
+    <base href="/" />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="./src/main.tsx"></script>
+  </body>
+</html>

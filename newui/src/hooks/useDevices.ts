@@ -1,0 +1,131 @@
+import { useQuery, keepPreviousData } from '@tanstack/react-query';
+import { API_BASE } from '../shared/api';
+
+export interface SortSpec {
+  field: string;
+  order: 'ASC' | 'DESC';
+}
+
+export interface DevicesQueryOptions {
+  page: number;
+  limit: number;
+  sort: SortSpec[];
+  search: string;
+  status: string;
+  filters: unknown[];
+}
+
+export interface DeviceRow {
+  [field: string]: unknown;
+}
+
+export interface DevicesResult {
+  devices: DeviceRow[];
+  count: number;
+  dbCount: number;
+}
+
+/** Thrown by useDevices' queryFn on a 401/403 response, so the caller can distinguish "signed out mid-session" from any other fetch failure. */
+export class AuthError extends Error {
+  status: number;
+
+  constructor(status: number) {
+    super('auth-failed');
+    this.status = status;
+  }
+}
+
+/**
+ * Builds the devices GraphQL query string for a given field list. Kept as a
+ * plain function of `fields`, not a module-level constant, so this hook has
+ * no knowledge of which page's column registry supplied them - see
+ * useDevices()'s own docstring for why.
+ * @param fields - the GraphQL field names to request per device.
+ * @returns the full GraphQL query document.
+ */
+function buildDevicesQuery(fields: string[]): string {
+  const gqlFields = Array.from(new Set(fields)).join('\n');
+  return `
+  query devices($options: PageQueryOptionsInput) {
+    devices(options: $options) {
+      devices {
+        ${gqlFields}
+      }
+      count
+      dbCount
+    }
+  }
+`;
+}
+
+/**
+ * Posts the Devices GraphQL query to /server/graphql with the Bearer token -
+ * same query shape and same variables.options as legacy's
+ * devices-table.js:255-304, but via the direct path plugin pages already
+ * use instead of the PHP proxy (query_graphql.php) - see the PRD's "Data
+ * path: Devices". Disabled until `token` is set, so no GraphQL request is
+ * ever sent before the token query has succeeded (PRD Test 13). Keyed on
+ * the full options object with `placeholderData: keepPreviousData` so the
+ * table shows the previous page's rows while a new key loads instead of
+ * blanking (PRD "Caching and freshness").
+ *
+ * `fields` is caller-supplied rather than imported from `pages/devices/
+ * columns` - this hook lives in `hooks/`, implying it's reusable by a
+ * future page (Events, Presence, ...), and importing a Devices-specific
+ * column registry here would quietly defeat that the moment a second page
+ * tried to reuse it with its own field set.
+ * @param token - the Bearer token (undefined/null disables the query).
+ * @param fields - the GraphQL field names to request per device (the
+ *   caller's own column registry, e.g. `DEVICE_COLUMN_FIELDS` +
+ *   `GRAPHQL_EXTRA_FIELDS` for the Devices page).
+ * @param options - page/limit/sort/search/status/filters.
+ * @returns the TanStack Query result for the `DevicesResult` page.
+ */
+export function useDevices(token: string | undefined | null, fields: string[], options: DevicesQueryOptions) {
+  return useQuery<DevicesResult>({
+    queryKey: ['devices', fields, options],
+    queryFn: async () => {
+      const res = await fetch(`${API_BASE}/graphql`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          operationName: null,
+          query: buildDevicesQuery(fields),
+          variables: { options },
+        }),
+      });
+
+      if (res.status === 401 || res.status === 403) {
+        throw new AuthError(res.status);
+      }
+      if (!res.ok) {
+        throw new Error(`/server/graphql request failed: ${res.status}`);
+      }
+
+      const body = await res.json();
+      // graphql_endpoint() (api_server_start.py) always returns HTTP 200,
+      // even when the query itself failed - a GraphQL-spec error response
+      // is `{"errors": [...]}`, with `data` present (possibly partial) or
+      // entirely absent depending on which resolver failed. Checking only
+      // `body.data.devices` and ignoring `errors` means a response with
+      // both populated (a field-level resolver error alongside otherwise
+      // valid data - e.g. one device's own malformed field) would read as
+      // a clean success, silently showing wrong/incomplete rows.
+      if (Array.isArray(body?.errors) && body.errors.length > 0) {
+        throw new Error(`GraphQL error: ${body.errors.join('; ')}`);
+      }
+      if (!body?.data?.devices) {
+        throw new Error('GraphQL response missing devices data');
+      }
+      return body.data.devices as DevicesResult;
+    },
+    enabled: Boolean(token),
+    staleTime: 0,
+    placeholderData: keepPreviousData,
+    retry: false,
+  });
+}
