@@ -470,12 +470,32 @@ test.describe('Non-auth devices-query failure keeps recovery controls usable', (
     await reactPage.search('does-not-matter');
     await expect(page.locator('body')).toContainText('Failed to load devices', { timeout: 10000 });
 
-    // The search input and the grid's own controls must stay interactive -
-    // not disabled via DeviceDataGrid's `busy` flag - so the user can
-    // change search/sort/page to get off the failing request.
+    // The search input and the grid's own busy-gated controls must stay
+    // interactive - not disabled via DeviceDataGrid's `busy` flag - so the
+    // user can change search/sort/page to get off the failing request.
     await expect(page.locator('input[type="search"]')).toBeEnabled();
     await expect(page.locator('select[data-dt-control="page-size"]')).toBeEnabled();
-    await expect(page.locator('button[data-dt-control="next-page"]')).toBeEnabled();
+
+    // next-page is a different case: with no cached data for this failing
+    // key, filteredCount defaults to 0, which collapses pageCount to 1
+    // (DeviceDataGrid.tsx's Math.max(1, Math.ceil(filteredCount / pageSize))) -
+    // so it's legitimately disabled by the normal pagination math
+    // (pageIndex >= pageCount - 1), nothing to do with the busy/error-disable
+    // bug fixed above (there's genuinely no known next page to go to).
+    await expect(page.locator('button[data-dt-control="next-page"]')).toBeDisabled();
+
+    // A sortable header must still be clickable - not stuck disabled by the
+    // error - since it's one of the real ways to escape a failing request.
+    // Clicking it and confirming a new request fires is a stronger check
+    // than an attribute alone: `busy` removes onClick/role/tabIndex from
+    // the <th> entirely rather than setting a `disabled` attribute.
+    let requestsAfterSortClick = 0;
+    await page.route('**/server/graphql', (route) => {
+      requestsAfterSortClick += 1;
+      route.fulfill({ status: 500, body: 'Internal Server Error' });
+    });
+    await reactPage.clickHeader('Name');
+    await expect.poll(() => requestsAfterSortClick).toBeGreaterThan(0);
 
     // An error is not the same claim as "confirmed zero rows" - must not
     // show the empty-database message in this state.
