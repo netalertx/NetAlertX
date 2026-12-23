@@ -277,29 +277,23 @@ export function DevicesPage() {
     return <p>Loading...</p>;
   }
 
-  // A non-auth devices-query failure (GraphQL server error, network blip)
-  // with no prior successful fetch to fall back on otherwise falls through
-  // to the table below with devicesQuery.data undefined - totalCount/
-  // filteredCount default to 0, which DeviceDataGrid reads as "the database
-  // is genuinely empty" (Device_NoData_Title), indistinguishable from a
-  // real empty instance. AuthError is excluded here since it already
-  // redirects to the "Not signed in" branch above on the next render, once
-  // the effect above sets authFailed.
+  // A non-auth devices-query failure (GraphQL server error, network blip) -
+  // AuthError is excluded here since it already redirects to the "Not
+  // signed in" branch above on the next render, once the effect above sets
+  // authFailed.
   //
-  // `!devicesQuery.data` specifically: if a later page/sort/search request
-  // fails while a prior successful page is still cached (TanStack Query
-  // keeps the last good `data` on a failed refetch, it doesn't clear it),
-  // hard-replacing the table with this message would throw away rows the
-  // user can currently see and was just interacting with.
+  // Deliberately never hard-replaces the page below, for either data state:
+  // - If a prior successful page is still cached for *this exact query key*
+  //   (e.g. the user is re-fetching in the background), TanStack Query keeps
+  //   showing it - hard-replacing would throw away rows the user can
+  //   currently see and was just interacting with.
+  // - If this is a brand-new key that has never succeeded (a page/sort/
+  //   search change that then fails), `devicesQuery.data` is undefined and
+  //   there's nothing to show - but the search input and grid controls must
+  //   stay mounted and usable regardless, or the user has no way to change
+  //   the search/sort/page to escape a persistently failing request short
+  //   of a full page reload.
   const isNonAuthDevicesError = devicesQuery.isError && !(devicesQuery.error instanceof AuthError);
-  if (isNonAuthDevicesError && !devicesQuery.data) {
-    return (
-      <p>
-        {str('Device_LoadError')}{' '}
-        <button type="button" onClick={() => devicesQuery.refetch()}>{str('Gen_Retry')}</button>
-      </p>
-    );
-  }
 
   return (
     <div>
@@ -353,6 +347,7 @@ export function DevicesPage() {
         }}
         isLoading={devicesQuery.isLoading}
         isPlaceholderData={devicesQuery.isPlaceholderData}
+        hasError={isNonAuthDevicesError}
         emptyStateText={str('Device_NoData_Title')}
         noMatchText={str('Device_NoMatch_Title')}
         loadingText={str('Loading')}

@@ -452,3 +452,43 @@ test.describe('Page-size menu includes a custom UI_DEFAULT_PAGE_SIZE', () => {
     await expect(select).toHaveValue('30');
   });
 });
+
+test.describe('Non-auth devices-query failure keeps recovery controls usable', () => {
+  test('a search change that fails shows the error+retry message, leaves the search input and pager/sort controls enabled, and never shows "no devices found"', async ({ page }) => {
+    await mockDevicesBackend(page, { selectedColumns: DEFAULT_SELECTED_KEYS });
+    const reactPage = createReactDevicesPage(page);
+    await reactPage.open();
+
+    // Fail every graphql request from here on - this makes the *next*
+    // query key (the one the search change below creates) fail with no
+    // cached data of its own, the exact case the early-return used to
+    // hard-replace the whole page for.
+    await page.route('**/server/graphql', (route) => {
+      route.fulfill({ status: 500, body: 'Internal Server Error' });
+    });
+
+    await reactPage.search('does-not-matter');
+    await expect(page.locator('body')).toContainText('Failed to load devices', { timeout: 10000 });
+
+    // The search input and the grid's own controls must stay interactive -
+    // not disabled via DeviceDataGrid's `busy` flag - so the user can
+    // change search/sort/page to get off the failing request.
+    await expect(page.locator('input[type="search"]')).toBeEnabled();
+    await expect(page.locator('select[data-dt-control="page-size"]')).toBeEnabled();
+    await expect(page.locator('button[data-dt-control="next-page"]')).toBeEnabled();
+
+    // An error is not the same claim as "confirmed zero rows" - must not
+    // show the empty-database message in this state.
+    await expect(page.locator('body')).not.toContainText('No devices found yet');
+
+    // Retry actually re-issues the request (now against the failing route,
+    // still erroring, but confirms the button is wired, not just present).
+    let requestsAfterRetryClick = 0;
+    await page.route('**/server/graphql', (route) => {
+      requestsAfterRetryClick += 1;
+      route.fulfill({ status: 500, body: 'Internal Server Error' });
+    });
+    await page.getByRole('button', { name: 'Retry' }).click();
+    await expect.poll(() => requestsAfterRetryClick).toBeGreaterThan(0);
+  });
+});

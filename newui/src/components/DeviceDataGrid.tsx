@@ -28,6 +28,8 @@ export interface DeviceDataGridProps<T> {
   noMatchText: string;
   /** Shown instead of emptyStateText/noMatchText during the very first fetch (isLoading, no data yet) - without this, totalCount/filteredCount default to 0 before the first response arrives, making an instance with real devices flash "no devices found" every load. */
   loadingText: ReactNode;
+  /** True while the caller's query is in a failed state with nothing to show for the current key - suppresses emptyStateText/noMatchText (an error is not the same claim as "the database/search genuinely has zero rows") and renders a blank body instead, leaving the caller's own error message/retry action as the only indicator. */
+  hasError?: boolean;
   infoText: (from: number, to: number, total: number) => string;
   /** Accessible names for the page-size select and pager buttons - callers localize these through useStrings() rather than this generic, Devices-agnostic component hardcoding English. */
   pageSizeLabel: string;
@@ -40,11 +42,10 @@ export interface DeviceDataGridProps<T> {
  * Generic server-driven table on top of @tanstack/react-table: header sort
  * toggling (single-column only, matching legacy's first-pair-only
  * behavior), the pager and page-size select, the "Showing x to y of z" info
- * line, the empty/no-match states, and the placeholder-loading state
+ * line, the empty/no-match/error states, and the placeholder-loading state
  * (dimmed rows, `aria-busy`, disabled controls). Takes only props - no
  * fetching, no localStorage, no Devices-specific knowledge - so later
- * stories (Events, Presence, Plugins, Network lists) can reuse it as-is.
- * See the PRD's "Shared <DeviceDataGrid> component".
+ * pages (Events, Presence, Plugins, Network lists) can reuse it as-is.
  */
 export function DeviceDataGrid<T>({
   columns,
@@ -63,6 +64,7 @@ export function DeviceDataGrid<T>({
   emptyStateText,
   noMatchText,
   loadingText,
+  hasError = false,
   infoText,
   pageSizeLabel,
   prevPageLabel,
@@ -97,9 +99,15 @@ export function DeviceDataGrid<T>({
   // filteredCount at their caller-side defaults of 0 - without this check,
   // that reads as "database is empty" (or "no results match") every time,
   // even on an instance with real devices, until the first response lands.
-  const isInitialLoad = isLoading && data.length === 0;
-  const isEmptyDb = !isInitialLoad && totalCount === 0;
-  const isNoMatch = !isInitialLoad && !isEmptyDb && filteredCount === 0;
+  // `hasError` suppresses both the same way: a failed request saying
+  // nothing about whether the database/search actually has zero rows is a
+  // different claim than genuinely confirming zero rows, and the caller
+  // already surfaces its own error message/retry action elsewhere - this
+  // just leaves the body blank instead of double-reporting "empty" for a
+  // query that never actually answered that question.
+  const isInitialLoad = !hasError && isLoading && data.length === 0;
+  const isEmptyDb = !isInitialLoad && !hasError && totalCount === 0;
+  const isNoMatch = !isInitialLoad && !isEmptyDb && !hasError && filteredCount === 0;
 
   return (
     <div className="dt-root">
