@@ -306,9 +306,10 @@ export function DevicesPage() {
           setPageIndex(0);
         }}
       />
-      {/* Cached rows exist (checked above) but the latest refetch failed -
-          surfaced next to the table, not instead of it, and deliberately
-          not folded into DeviceDataGrid's isPlaceholderData prop below:
+      {/* Surfaced next to the table, not instead of it - whether or not
+          devicesQuery.data exists for this key (see the comment above the
+          isNonAuthDevicesError assignment) - and deliberately not folded
+          into DeviceDataGrid's isPlaceholderData prop below:
           that prop also drives `busy`, which disables the sort headers,
           pager buttons and page-size select - exactly the controls a user
           would want to use to get off the failing page/sort/search back

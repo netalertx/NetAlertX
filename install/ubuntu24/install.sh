@@ -181,31 +181,47 @@ echo
 # nothing further here keeps them running at runtime. front/newui is where
 # nginx's /newui/ location (see netalertx.conf) actually serves from, since
 # $WEB_UI_DIR is a symlink straight to front/, not to newui/dist itself.
-( cd "${INSTALL_DIR}/newui" && npm ci --no-bin-links && npm run build ) || {
-  echo "[INSTALL] Failed to build the newui/ bundle"
-  exit 1
-}
+#
+# Deliberately non-fatal: nginx/netalertx/php-fpm were already stopped
+# above, before the repo clone that can replace files out from under a
+# running service - undoing that ordering to build newui/ before stopping
+# anything would reintroduce that (worse) risk instead. A failed build here
+# used to `exit 1` immediately, leaving every service stopped with no path
+# back up short of re-running the whole installer - the core application
+# (gated by UI_ENABLE_NEWUI, default off) doesn't need newui/ to work at
+# all, so a build failure here should not take down the rest of the
+# install. NEWUI_BUILD_OK gates only whether front/newui gets touched; the
+# script still runs the web-server setup and service starts below
+# regardless, and reports failure at the very end once those have run.
+NEWUI_BUILD_OK=true
+if ! ( cd "${INSTALL_DIR}/newui" && npm ci --no-bin-links && npm run build ); then
+  echo "[INSTALL] Failed to build the newui/ bundle - continuing without updating it so the rest of the install still completes" >&2
+  NEWUI_BUILD_OK=false
+fi
 # Checked before removing the previous good copy, not after - a build that
 # exits 0 but produces no real output (dist/index.html missing) would
 # otherwise still have the old, working bundle already deleted by the time
 # that's discovered.
-if [ ! -f "${INSTALL_DIR}/newui/dist/index.html" ]; then
-  echo "[INSTALL] newui/ build produced no dist/index.html - aborting before touching the existing bundle"
-  exit 1
+if [ "$NEWUI_BUILD_OK" = true ] && [ ! -f "${INSTALL_DIR}/newui/dist/index.html" ]; then
+  echo "[INSTALL] newui/ build produced no dist/index.html - leaving the existing bundle (if any) in place" >&2
+  NEWUI_BUILD_OK=false
 fi
-# Stage the copy in a scratch directory and verify it before touching the
-# live front/newui at all - rm-then-cp would leave the site with no
-# /newui/ bundle if the copy itself failed partway (disk full, permission
-# error) after the old one was already deleted.
-NEWUI_STAGING_DIR="${INSTALL_DIR}/front/.newui.staging"
-rm -rf "${NEWUI_STAGING_DIR}"
-if ! cp -r "${INSTALL_DIR}/newui/dist" "${NEWUI_STAGING_DIR}" || [ ! -f "${NEWUI_STAGING_DIR}/index.html" ]; then
-  echo "[INSTALL] Failed to stage the new newui/ bundle - leaving the existing one in place"
+if [ "$NEWUI_BUILD_OK" = true ]; then
+  # Stage the copy in a scratch directory and verify it before touching the
+  # live front/newui at all - rm-then-cp would leave the site with no
+  # /newui/ bundle if the copy itself failed partway (disk full, permission
+  # error) after the old one was already deleted.
+  NEWUI_STAGING_DIR="${INSTALL_DIR}/front/.newui.staging"
   rm -rf "${NEWUI_STAGING_DIR}"
-  exit 1
+  if ! cp -r "${INSTALL_DIR}/newui/dist" "${NEWUI_STAGING_DIR}" || [ ! -f "${NEWUI_STAGING_DIR}/index.html" ]; then
+    echo "[INSTALL] Failed to stage the new newui/ bundle - leaving the existing one in place" >&2
+    rm -rf "${NEWUI_STAGING_DIR}"
+    NEWUI_BUILD_OK=false
+  else
+    rm -rf "${INSTALL_DIR}/front/newui"
+    mv "${NEWUI_STAGING_DIR}" "${INSTALL_DIR}/front/newui"
+  fi
 fi
-rm -rf "${INSTALL_DIR}/front/newui"
-mv "${NEWUI_STAGING_DIR}" "${INSTALL_DIR}/front/newui"
 
 # We now should have all dependencies and files in place
 # We can now configure the web server and start the application
@@ -281,28 +297,6 @@ fi
 echo "[INSTALL] Setting PHP version to ${PHPVERSION}"
 sed -i 's#unix:/run/php/php8.3-fpm.sock#unix:/run/php/php'"${PHPVERSION}"'-fpm.sock#ig' ${NGINX_CONFIG_FILE}
 
-# Point the /server/ proxy at the configured GRAPHQL_PORT, not always the
-# shipped default (20212) baked into netalertx.conf's /server/ location -
-# a multi-instance setup or an operator-changed GRAPHQL_PORT would
-# otherwise send the browser's Bearer token to the wrong backend process
-# with no error, just a confusing auth failure. config/app.conf (if this
-# isn't a fresh install) takes precedence over back/app.conf's shipped
-# default, matching which file the running backend itself actually reads.
-GRAPHQL_PORT_CONF="${INSTALL_DIR}/config/${CONF_FILE}"
-[ -f "$GRAPHQL_PORT_CONF" ] || GRAPHQL_PORT_CONF="${INSTALL_DIR}/back/${CONF_FILE}"
-# Tolerates an optional surrounding quote (GRAPHQL_PORT='20213' or
-# GRAPHQL_PORT="20213") as well as the unquoted form app.conf's own
-# integer-dataType settings are normally saved as (util.php never quotes
-# an integer value) - app.conf is plain user-editable text, and a
-# hand-edited or imported value quoted like its string-typed neighbors
-# (e.g. TIMEZONE='Europe/Berlin') would otherwise extract as empty and
-# silently fall through to the unquoted 20212 default below.
-GRAPHQL_PORT_VALUE=$(sed -n "s/^GRAPHQL_PORT[[:space:]]*=[[:space:]]*[\"']\\{0,1\\}\\([0-9]*\\).*/\\1/p" "$GRAPHQL_PORT_CONF" 2>/dev/null | head -1)
-if [ -n "$GRAPHQL_PORT_VALUE" ] && [ "$GRAPHQL_PORT_VALUE" != "20212" ]; then
-  echo "[INSTALL] Setting nginx's /server/ proxy to the configured GRAPHQL_PORT ($GRAPHQL_PORT_VALUE)"
-  sed -i "s/127\\.0\\.0\\.1:20212/127.0.0.1:${GRAPHQL_PORT_VALUE}/g" "${NGINX_CONFIG_FILE}"
-fi
-
 # Run the hardware vendors update at least once
 echo "[INSTALL] Run the hardware vendors update"
 
@@ -361,6 +355,31 @@ echo "[INSTALL] Copy starter ${DB_FILE} and ${CONF_FILE} if they don't exist"
 cp -u "${INSTALL_DIR}/back/${CONF_FILE}" "${INSTALL_DIR}/config/${CONF_FILE}"
 cp -u "${INSTALL_DIR}/back/${DB_FILE}" "$FILEDB"
 
+# Point the /server/ proxy at the configured GRAPHQL_PORT, not always the
+# shipped default (20212) baked into netalertx.conf's /server/ location -
+# a multi-instance setup or an operator-changed GRAPHQL_PORT would
+# otherwise send the browser's Bearer token to the wrong backend process
+# with no error, just a confusing auth failure. Deliberately read *after*
+# the ALWAYS_FRESH_INSTALL wipe and the cp -u starter-config restore above,
+# not before: reading it earlier would pick up a pre-wipe custom port and
+# bake that into nginx, while the just-restored config/app.conf - what the
+# backend will actually read on its next start - could hold the shipped
+# default instead, leaving the two permanently disagreeing on this install.
+GRAPHQL_PORT_CONF="${INSTALL_DIR}/config/${CONF_FILE}"
+[ -f "$GRAPHQL_PORT_CONF" ] || GRAPHQL_PORT_CONF="${INSTALL_DIR}/back/${CONF_FILE}"
+# Tolerates an optional surrounding quote (GRAPHQL_PORT='20213' or
+# GRAPHQL_PORT="20213") as well as the unquoted form app.conf's own
+# integer-dataType settings are normally saved as (util.php never quotes
+# an integer value) - app.conf is plain user-editable text, and a
+# hand-edited or imported value quoted like its string-typed neighbors
+# (e.g. TIMEZONE='Europe/Berlin') would otherwise extract as empty and
+# silently fall through to the unquoted 20212 default below.
+GRAPHQL_PORT_VALUE=$(sed -n "s/^GRAPHQL_PORT[[:space:]]*=[[:space:]]*[\"']\\{0,1\\}\\([0-9]*\\).*/\\1/p" "$GRAPHQL_PORT_CONF" 2>/dev/null | head -1)
+if [ -n "$GRAPHQL_PORT_VALUE" ] && [ "$GRAPHQL_PORT_VALUE" != "20212" ]; then
+  echo "[INSTALL] Setting nginx's /server/ proxy to the configured GRAPHQL_PORT ($GRAPHQL_PORT_VALUE)"
+  sed -i "s/127\\.0\\.0\\.1:20212/127.0.0.1:${GRAPHQL_PORT_VALUE}/g" "${NGINX_CONFIG_FILE}"
+fi
+
 echo "[INSTALL] Fixing permissions after copied starter config & DB"
 
 if [ -f "$FILEDB" ]; then
@@ -413,3 +432,12 @@ systemctl daemon-reload || { echo "[INSTALL] Failed to reload systemd daemon"; e
 systemctl enable netalertx || { echo "[INSTALL] Failed to enable NetAlertX service"; exit 1; }
 systemctl start netalertx || { echo "[INSTALL] Failed to start NetAlertX service"; exit 1; }
 echo "[INSTALL] 🚀 Starting app - navigate to your <server IP>:${PORT}"
+
+# Checked last, after every service has already been (re)started above -
+# the application itself is up either way; this only controls the
+# install script's own exit code so CI/an operator still sees the newui/
+# build failure as a real failure, instead of masking it with a 0 exit.
+if [ "$NEWUI_BUILD_OK" != true ]; then
+  echo "[INSTALL] ⚠️  newui/ bundle build/staging failed earlier - the application is running, but /newui/ was not updated. See the [INSTALL] warnings above." >&2
+  exit 1
+fi

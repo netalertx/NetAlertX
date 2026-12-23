@@ -124,28 +124,6 @@ if [ -n "${PORT}" ]; then
   sudo sed -i 's/listen 20211/listen '"$PORT"'/g' /etc/nginx/conf.d/$NGINX_CONF_FILE
 fi
 
-# Point the /server/ proxy at the configured GRAPHQL_PORT, not always the
-# shipped default (20212) baked into netalertx.conf's /server/ location -
-# a multi-instance setup or an operator-changed GRAPHQL_PORT would
-# otherwise send the browser's Bearer token to the wrong backend process
-# with no error, just a confusing auth failure. config/app.conf (if this
-# isn't a fresh install) takes precedence over back/app.conf's shipped
-# default, matching which file the running backend itself actually reads.
-GRAPHQL_PORT_CONF="${INSTALL_PATH}/config/${CONF_FILE}"
-[ -f "$GRAPHQL_PORT_CONF" ] || GRAPHQL_PORT_CONF="${INSTALL_PATH}/back/${CONF_FILE}"
-# Tolerates an optional surrounding quote (GRAPHQL_PORT='20213' or
-# GRAPHQL_PORT="20213") as well as the unquoted form app.conf's own
-# integer-dataType settings are normally saved as (util.php never quotes
-# an integer value) - app.conf is plain user-editable text, and a
-# hand-edited or imported value quoted like its string-typed neighbors
-# (e.g. TIMEZONE='Europe/Berlin') would otherwise extract as empty and
-# silently fall through to the unquoted 20212 default below.
-GRAPHQL_PORT_VALUE=$(sed -n "s/^GRAPHQL_PORT[[:space:]]*=[[:space:]]*[\"']\\{0,1\\}\\([0-9]*\\).*/\\1/p" "$GRAPHQL_PORT_CONF" 2>/dev/null | head -1)
-if [ -n "$GRAPHQL_PORT_VALUE" ] && [ "$GRAPHQL_PORT_VALUE" != "20212" ]; then
-  echo "Setting nginx's /server/ proxy to the configured GRAPHQL_PORT ($GRAPHQL_PORT_VALUE)"
-  sudo sed -i "s/127\\.0\\.0\\.1:20212/127.0.0.1:${GRAPHQL_PORT_VALUE}/g" /etc/nginx/conf.d/$NGINX_CONF_FILE
-fi
-
 # Change web interface address if set
 if [ -n "${LISTEN_ADDR}" ]; then
   echo "Setting webserver to user-supplied address (${LISTEN_ADDR})"
@@ -203,8 +181,33 @@ fi
 
 
 # Copy starter $DB_FILE and $CONF_FILE if they don't exist
-cp -n "${INSTALL_PATH}/back/$CONF_FILE" "${INSTALL_PATH}/config/$CONF_FILE" 
+cp -n "${INSTALL_PATH}/back/$CONF_FILE" "${INSTALL_PATH}/config/$CONF_FILE"
 cp -n "${INSTALL_PATH}/back/$DB_FILE"  "$FILEDB"
+
+# Point the /server/ proxy at the configured GRAPHQL_PORT, not always the
+# shipped default (20212) baked into netalertx.conf's /server/ location -
+# a multi-instance setup or an operator-changed GRAPHQL_PORT would
+# otherwise send the browser's Bearer token to the wrong backend process
+# with no error, just a confusing auth failure. Deliberately read *after*
+# the ALWAYS_FRESH_INSTALL wipe and the cp -n starter-config restore above,
+# not before: reading it earlier would pick up a pre-wipe custom port and
+# bake that into nginx, while the just-restored config/app.conf - what the
+# backend will actually read on its next start - could hold the shipped
+# default instead, leaving the two permanently disagreeing on this install.
+GRAPHQL_PORT_CONF="${INSTALL_PATH}/config/${CONF_FILE}"
+[ -f "$GRAPHQL_PORT_CONF" ] || GRAPHQL_PORT_CONF="${INSTALL_PATH}/back/${CONF_FILE}"
+# Tolerates an optional surrounding quote (GRAPHQL_PORT='20213' or
+# GRAPHQL_PORT="20213") as well as the unquoted form app.conf's own
+# integer-dataType settings are normally saved as (util.php never quotes
+# an integer value) - app.conf is plain user-editable text, and a
+# hand-edited or imported value quoted like its string-typed neighbors
+# (e.g. TIMEZONE='Europe/Berlin') would otherwise extract as empty and
+# silently fall through to the unquoted 20212 default below.
+GRAPHQL_PORT_VALUE=$(sed -n "s/^GRAPHQL_PORT[[:space:]]*=[[:space:]]*[\"']\\{0,1\\}\\([0-9]*\\).*/\\1/p" "$GRAPHQL_PORT_CONF" 2>/dev/null | head -1)
+if [ -n "$GRAPHQL_PORT_VALUE" ] && [ "$GRAPHQL_PORT_VALUE" != "20212" ]; then
+  echo "Setting nginx's /server/ proxy to the configured GRAPHQL_PORT ($GRAPHQL_PORT_VALUE)"
+  sudo sed -i "s/127\\.0\\.0\\.1:20212/127.0.0.1:${GRAPHQL_PORT_VALUE}/g" /etc/nginx/conf.d/$NGINX_CONF_FILE
+fi
 
 echo "[INSTALL] Fixing permissions after copied starter config & DB"
 
