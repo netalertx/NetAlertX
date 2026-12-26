@@ -109,37 +109,24 @@ it does not click either button or assert that clicking actually navigates
 between devices. Don't read "controls work end to end" into this test
 beyond what it checks.
 
-A second spec needs its own non-default deploy: `newui-spike.spec.js`'s
-Test 20 (`<DeviceDataGrid> reuse`) navigates to `/newui/harness.html` (a
-test-only Vite entry, `newui/vite.config.ts`'s second `rollupOptions.input`)
-and waits for its table rows with no self-skip - if that page 404s or never
-renders, the `page.waitForSelector(...)` call times out and the test fails
-outright. The production Docker image deliberately excludes `harness.html`
-from what it serves (`Dockerfile`'s `newui-build` stage removes it after
-`npm run build`, so it never reaches a real deployed instance), so Test 20
-only passes against an instance whose `/newui/` is served directly from
-this checkout - in practice, the devcontainer, where `front/` is the
-bind-mounted workspace itself (`.devcontainer/devcontainer.json`'s
-`workspaceMount`), not a copy baked into an image layer. **This only
-applies to a checkout-backed instance.** A real production container (the
-default `docker-compose.yml`, or any install built from the `Dockerfile`)
-never bind-mounts the checkout - it gets `front/newui` from a `COPY` done
-at image build time, so editing files under this checkout's `front/newui/`
-has no effect on it at all. Test 20 isn't meant to run against that kind of
-instance; if it ever needs to, the fix is rebuilding/redeploying that
-instance's image, not the commands below.
-
-`newui/`'s own dependencies aren't installed as part of devcontainer setup
-(`.devcontainer/scripts/setup.sh` never runs `npm install` there, and
-nothing else does either) - install them once before the first build, same
-`--no-bin-links` reasoning as this file's own CIFS-mount note above:
+**On a fresh checkout, the build+deploy below is a prerequisite for the
+whole New UI suite, not just Test 20.** `front/newui` is gitignored
+(`.gitignore:5`) and nothing in devcontainer setup populates it
+(`.devcontainer/scripts/setup.sh` never touches `newui/` at all) - so on a
+checkout where this has never been run, `front/newui` doesn't exist yet at
+all, not even `index.html`. Test 5 (`newui-spike.spec.js:37-40`, `request.get('/newui/index.html')`
+expecting `200`) fails on a fresh checkout for exactly that reason, and in
+practice so does every other spec that loads anything under `/newui/` -
+this isn't a Test-20-specific gap, it's a precondition for running this
+suite at all against a checkout that's never been built. Install
+dependencies once, same `--no-bin-links` reasoning as this file's own
+CIFS-mount note above:
 
 ```
 cd newui && npm ci --no-bin-links && cd ..
 ```
 
-Then build and deploy, run this before Test 20 against any checkout-backed
-instance whose `/newui/` might currently be image-served or stale:
+Then build and deploy:
 
 ```
 cd newui && node node_modules/typescript/bin/tsc -b && node node_modules/vite/bin/vite.js build && cd ..
@@ -148,11 +135,40 @@ rm -rf front/newui.new && cp -r newui/dist front/newui.new && rm -rf front/newui
 
 Everything through the build is chained with `&&`, so a failing `tsc`/`vite`
 step stops before anything is deployed - the currently-served `front/newui`
-is left exactly as it was. The deploy itself builds into a sibling
-`front/newui.new` first and swaps it in with a single `mv`, rather than
-deleting `front/newui` before the replacement exists, so a mid-copy failure
-can't leave the instance serving an empty or partial directory.
+(if one already exists) is left exactly as it was. The deploy itself builds
+into a sibling `front/newui.new` first and swaps it in with a single `mv`,
+rather than deleting `front/newui` before the replacement exists, so a
+mid-copy failure can't leave the instance serving an empty or partial
+directory.
 
-The failure mode of skipping any of this is limited to this one test-only
-spec - every other spec's `/newui/` usage goes through `index.html`, which
-both this deploy step and the production image always serve.
+A second, narrower spec additionally needs this build to be *current*, not
+just present: `newui-spike.spec.js`'s Test 20 (`<DeviceDataGrid> reuse`)
+navigates to `/newui/harness.html` (a test-only Vite entry,
+`newui/vite.config.ts`'s second `rollupOptions.input`) and waits for its
+table rows with no self-skip - if that page 404s or never renders, the
+`page.waitForSelector(...)` call times out and the test fails outright. So
+there are two distinct states that matter for this one spec, not one:
+
+- **An existing build from before `harness.html` existed, or any `front/newui`
+  whose freshness is in doubt:** re-run the build+deploy above; it produces
+  a current `harness.html` the same way it produces a current `index.html`.
+- **An instance served from the production Docker image, not this checkout:**
+  no amount of rebuilding fixes this. The production image deliberately
+  excludes `harness.html` (`Dockerfile`'s `newui-build` stage runs
+  `rm -f dist/harness.html dist/assets/harness-*` unconditionally after
+  `npm run build`, every time that stage runs) - rebuilding the same,
+  unchanged `Dockerfile` reproduces the same exclusion, it does not restore
+  the harness. Test 20 only ever passes against an instance whose
+  `/newui/` is served directly from this checkout - in practice, the
+  devcontainer, where `front/` is the bind-mounted workspace itself
+  (`.devcontainer/devcontainer.json`'s `workspaceMount`), not a copy baked
+  into an image layer. A real production container (the default
+  `docker-compose.yml`, or any install built from the `Dockerfile`) never
+  bind-mounts the checkout, so Test 20 simply isn't meant to run against
+  that kind of instance at all - not "rebuild it," there is no rebuild that
+  changes the outcome.
+
+The failure mode of skipping the harness specifically (as opposed to the
+whole fresh-checkout build above) is limited to this one test-only spec -
+every other spec's `/newui/` usage goes through `index.html`, which both
+this deploy step and the production image always serve.
