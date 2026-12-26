@@ -131,7 +131,7 @@ function saveSettings()
           } elseif ($dataType == 'integer') {
               // An empty or invalid number makes app.conf invalid Python, and the backend can't start.
               // Leading zeros are invalid too. The digits stay text, so PHP can't round them.
-              if (!preg_match('/^([+-]?)0*(\d+(?:\.\d+)?)$/', trim((string)$settingValue), $number)) {
+              if (!preg_match('/^([+-]?)(?:0+(?=\d))?((?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)$/i', trim((string)$settingValue), $number)) {
                   echo "🔴 Error: " . $setKey . " must be a number. Settings were not saved.";
                   return;
               }

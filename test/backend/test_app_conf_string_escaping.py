@@ -158,7 +158,7 @@ def test_doc_regex_exact_source(app_conf):
     assert parse_app_conf(array)["A_DOC_REGEX"] == ["plain", r"192\.0\.2\..*"]
 
 
-@pytest.mark.parametrize("typed", ["", " ", "abc", "1.", "1e309", "0x1F"])
+@pytest.mark.parametrize("typed", ["", " ", "abc", "1.2.3", "1e", "0x1F"])
 def test_invalid_integer_is_not_saved(tmp_path, typed):
     """A number field that is empty or not a number is refused by name and app.conf stays as it was."""
     result, source = save_settings(tmp_path, [["Test", "PLUGINS_KEEP_HIST", "integer", typed]])
@@ -167,7 +167,7 @@ def test_invalid_integer_is_not_saved(tmp_path, typed):
 
 
 @pytest.mark.parametrize(("typed", "expected"), [
-    ("250", 250), (250, 250), (" 250 ", 250), ("0", 0), ("-1", -1), ("007", 7), ("-007", -7), ("0.5", 0.5),
+    ("250", 250), (250, 250), (" 250 ", 250), ("0", 0), ("-1", -1), ("007", 7), ("-007", -7), ("0.5", 0.5), ("00.5", 0.5), (".5", 0.5), ("-.5", -0.5), ("1.", 1.0), ("1e3", 1000.0),
     ("1.2345678901234567", 1.2345678901234567), ("100000000000000000001", 100000000000000000001),
 ])
 def test_integer_round_trip(tmp_path, typed, expected):
