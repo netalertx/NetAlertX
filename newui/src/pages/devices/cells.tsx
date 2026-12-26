@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import type { DeviceRow } from '../../hooks/useDevices';
 import { API_BASE } from '../../shared/api';
 import { isEmpty } from '../../shared/common';
@@ -38,12 +39,17 @@ export function NameCell({
 }) {
   const display = isEmpty(value) ? naLabel : String(value);
   const hover = useHoverCardTrigger();
+  // Closes the card if this exact row is the one it's currently showing/
+  // pending for and this row unmounts without a real pointer-leave event
+  // (e.g. the device is deleted, or this row is paged/sorted/filtered away
+  // while hovered) - see HoverCard.tsx's onHoverCancelIfTarget.
+  useEffect(() => () => hover.onHoverCancelIfTarget(mac), [hover, mac]);
   return (
     <b className="anonymizeDev">
       <a
         href={`deviceDetails.php?mac=${mac}`}
         data-mac={mac}
-        onMouseEnter={(e) => hover.onHoverEnter(buildHoverData(row, tz, locale, labels, naLabel), e)}
+        onMouseEnter={(e) => hover.onHoverEnter(mac, buildHoverData(row, tz, locale, labels, naLabel), e)}
         onMouseMove={hover.onHoverMove}
         onMouseLeave={hover.onHoverLeave}
       >
@@ -119,6 +125,9 @@ export function ParentMacCell({
 }) {
   const mac = String(value ?? '');
   const hover = useHoverCardTrigger();
+  // See NameCell's identical comment - closes the card if this exact chip
+  // unmounts while it's the one pending/shown.
+  useEffect(() => () => hover.onHoverCancelIfTarget(mac), [hover, mac]);
   if (!isValidMac(mac)) {
     return <span>{mac}</span>;
   }
@@ -143,7 +152,7 @@ export function ParentMacCell({
         href={badge.url}
         target="_blank"
         rel="noreferrer"
-        onMouseEnter={(e) => hover.onHoverEnter(buildHoverData(target, tz, locale, labels, naLabel), e)}
+        onMouseEnter={(e) => hover.onHoverEnter(mac, buildHoverData(target, tz, locale, labels, naLabel), e)}
         onMouseMove={hover.onHoverMove}
         onMouseLeave={hover.onHoverLeave}
       >
@@ -287,7 +296,10 @@ export function CustomPropsCell({
           const body = await res.json().catch(() => ({}));
           showToast(
             body.success
-              ? labels.runTriggered.replace('_NAME_', propAction.name || propAction.args)
+              // A replacer function substitutes its return value literally -
+              // a string replacement arg would instead treat a name/args
+              // value containing $&/$$/$`/$'/$n as a special pattern.
+              ? labels.runTriggered.replace('_NAME_', () => propAction.name || propAction.args)
               : (body.error || labels.unknownError),
             !body.success,
           );
@@ -310,10 +322,16 @@ export function CustomPropsCell({
             onDeviceDeleted();
             // Mirrors legacy's deleteDeviceByMac() success handler
             // (device.js:34) - the delete endpoint itself only removes the
-            // DB row (device_instance.py's deleteDeviceByMAC()); without
-            // this, the static JSON snapshots other consumers read (a SYNC
-            // pull, the legacy inventory export) keep the deleted device
-            // until the next periodic update_api() tick, not immediately.
+            // DB row (device_instance.py's deleteDeviceByMAC()). This nudges
+            // table_devices.json to regenerate sooner than the regular
+            // periodic tick, matching legacy's own effect exactly -
+            // verified against the real consumer (server/__main__.py:346-
+            // 351): any queued "update_api|devices..." action only ever
+            // force-regenerates the devices source specifically (the rest
+            // of the comma-separated list, here and in legacy's own
+            // identical call, is not parsed/honored by anything - other
+            // snapshots like appevents/devices_tiles still only update on
+            // the regular tick, same as before this action existed).
             fetch(`${API_BASE}/logs/add-to-execution-queue`, {
               method: 'POST',
               headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },

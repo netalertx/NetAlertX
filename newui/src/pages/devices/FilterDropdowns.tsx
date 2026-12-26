@@ -53,8 +53,18 @@ function buildFilterSpecs(rows: DeviceFilterRow[], columnsFilters: string[]): Fi
 
     const optionsMap = new Map<string, FilterOption>();
     entries.forEach((entry) => {
-      if (!optionsMap.has(entry.columnValue)) {
-        optionsMap.set(entry.columnValue, { value: entry.columnValue, label: entry.columnLabel || entry.columnValue });
+      // A NUMERIC-affinity column (e.g. devGroup, declared STRING(10) in
+      // schema/app.sql - SQLite assigns NUMERIC affinity to any declared
+      // type that isn't recognizably CHAR/TEXT/INT/BLOB/REAL) stores and
+      // returns a purely-numeric value as a real number, not a string -
+      // row_to_json/json.dumps then serialize it as a bare JSON number.
+      // Normalizing to a string here, and using that same string as the
+      // dedup key, keeps a.label.localeCompare() below from throwing and
+      // keeps dedup consistent regardless of the value's wire type.
+      const value = String(entry.columnValue);
+      const label = String(entry.columnLabel || entry.columnValue);
+      if (!optionsMap.has(value)) {
+        optionsMap.set(value, { value, label });
       }
     });
     const options = Array.from(optionsMap.values()).sort((a, b) => a.label.localeCompare(b.label));

@@ -3,7 +3,6 @@ import { APP_CONFIG_PHP_URL } from '../shared/api';
 
 export interface AuthToken {
   apiToken: string;
-  graphqlPort: number;
 }
 
 /**
@@ -29,13 +28,16 @@ export function useAuthToken() {
       } catch {
         throw new Error('not-signed-in');
       }
-      const parsed = body as { api_token?: unknown; graphql_port?: unknown };
+      // app_config.php's response also carries graphql_port, but nginx's
+      // /server/ proxy already resolves the backend port server-side (see
+      // shared/api.ts) - nothing in newui/ needs the browser to know it, so
+      // it's deliberately not parsed/exposed here.
+      const parsed = body as { api_token?: unknown };
       if (!parsed || typeof parsed.api_token !== 'string' || parsed.api_token === '') {
         throw new Error('not-signed-in');
       }
       return {
         apiToken: parsed.api_token,
-        graphqlPort: typeof parsed.graphql_port === 'number' ? parsed.graphql_port : 20212,
       };
     },
     staleTime: Infinity,

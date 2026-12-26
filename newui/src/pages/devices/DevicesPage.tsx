@@ -376,7 +376,18 @@ export function DevicesPage() {
                     errorPrefix: str('Gen_Error'),
                   }}
                   invalidIconLabel={str('Gen_InvalidIcon')}
-                  onDeviceDeleted={() => devicesQueryRef.current.refetch()}
+                  onDeviceDeleted={() => {
+                    devicesQueryRef.current.refetch();
+                    // Best-effort, not a guarantee: the tiles data source is
+                    // a static snapshot the backend only regenerates on its
+                    // regular periodic tick (confirmed: a delete's
+                    // update_api action doesn't force-regenerate it any
+                    // sooner - see cells.tsx's delete_dev handler) - this
+                    // refetch just gives the counts a chance to already be
+                    // fresh if that tick landed in between, not a promise
+                    // they will be.
+                    tilesQuery.refetch();
+                  }}
                 />
               );
             default:

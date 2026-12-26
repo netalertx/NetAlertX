@@ -22,9 +22,11 @@ export interface HoverData {
 }
 
 interface HoverCardContextValue {
-  onHoverEnter: (data: HoverData, e: { clientX: number; clientY: number }) => void;
+  onHoverEnter: (mac: string, data: HoverData, e: { clientX: number; clientY: number }) => void;
   onHoverMove: (e: { clientX: number; clientY: number }) => void;
   onHoverLeave: () => void;
+  /** Called from a hover-triggering cell's own unmount cleanup - closes the card only if it currently belongs to that exact row. A different row unmounting elsewhere (e.g. during paging, while this one is still hovered) must not close an unrelated, legitimately-open card. */
+  onHoverCancelIfTarget: (mac: string) => void;
 }
 
 /** Translated headings for the hover card's field list, resolved through useStrings() by the caller. */
@@ -142,6 +144,10 @@ export function HoverCard({ children, labels }: { children: ReactNode; labels: H
   const [pos, setPos] = useState({ top: 0, left: 0 });
   const showTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hoverTokenRef = useRef(0);
+  // The row currently pending/shown, so a cell's own unmount cleanup can
+  // tell whether the hover card it triggered is the one actually still
+  // open (not an unrelated row's) - see onHoverCancelIfTarget below.
+  const activeMacRef = useRef<string | null>(null);
 
   const computePosition = useCallback((clientX: number, clientY: number) => {
     const padding = 15;
@@ -172,9 +178,10 @@ export function HoverCard({ children, labels }: { children: ReactNode; labels: H
     return { top, left };
   }, []);
 
-  const onHoverEnter = useCallback((hoverData: HoverData, e: { clientX: number; clientY: number }) => {
+  const onHoverEnter = useCallback((mac: string, hoverData: HoverData, e: { clientX: number; clientY: number }) => {
     if (showTimeoutRef.current) clearTimeout(showTimeoutRef.current);
     const token = ++hoverTokenRef.current;
+    activeMacRef.current = mac;
     setPos(computePosition(e.clientX, e.clientY));
     // 300ms show-delay: if the user leaves before this fires (onHoverLeave
     // bumps hoverTokenRef, invalidating `token`), the card never shows -
@@ -193,10 +200,29 @@ export function HoverCard({ children, labels }: { children: ReactNode; labels: H
   const onHoverLeave = useCallback(() => {
     if (showTimeoutRef.current) clearTimeout(showTimeoutRef.current);
     hoverTokenRef.current += 1;
+    activeMacRef.current = null;
     setVisible(false);
   }, []);
 
-  const ctxValue = useMemo(() => ({ onHoverEnter, onHoverMove, onHoverLeave }), [onHoverEnter, onHoverMove, onHoverLeave]);
+  // React never dispatches onMouseLeave for an element that's removed from
+  // the DOM outright (vs. a real pointer leave) - a row deleted, or simply
+  // paged/sorted/filtered away, while its hover card is pending or already
+  // visible would otherwise leave a stale card showing a now-gone device
+  // with nothing left to ever close it. Each hover-triggering cell calls
+  // this from its own unmount cleanup; the mac check ensures it only acts
+  // if the card currently open/pending actually belongs to that row.
+  const onHoverCancelIfTarget = useCallback((mac: string) => {
+    if (activeMacRef.current !== mac) return;
+    if (showTimeoutRef.current) clearTimeout(showTimeoutRef.current);
+    hoverTokenRef.current += 1;
+    activeMacRef.current = null;
+    setVisible(false);
+  }, []);
+
+  const ctxValue = useMemo(
+    () => ({ onHoverEnter, onHoverMove, onHoverLeave, onHoverCancelIfTarget }),
+    [onHoverEnter, onHoverMove, onHoverLeave, onHoverCancelIfTarget],
+  );
 
   return (
     <HoverCardContext.Provider value={ctxValue}>
