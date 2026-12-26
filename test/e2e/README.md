@@ -108,3 +108,25 @@ localStorage key in the legacy comma-joined format and confirms
 it does not click either button or assert that clicking actually navigates
 between devices. Don't read "controls work end to end" into this test
 beyond what it checks.
+
+A second spec needs its own non-default deploy: `newui-spike.spec.js`'s
+Test 20 (`<DeviceDataGrid> reuse`) navigates to `/newui/harness.html` (a
+test-only Vite entry, `newui/vite.config.ts`'s second `rollupOptions.input`)
+and waits for its table rows with no self-skip - if that page 404s or never
+renders, the `page.waitForSelector(...)` call times out and the test fails
+outright. The production Docker image deliberately excludes `harness.html`
+from what it serves (`Dockerfile`'s `newui-build` stage removes it after
+`npm run build`, so it never reaches a real deployed instance), so Test 20
+only passes against a devcontainer (or any instance) whose `/newui/` comes
+from the manual `newui`-build deploy step instead of the production image:
+
+```
+cd newui && node node_modules/typescript/bin/tsc -b && node node_modules/vite/bin/vite.js build
+cd .. && rm -rf front/newui && mkdir -p front/newui && cp -r newui/dist/* front/newui/
+```
+
+Run this before Test 20 against any instance whose `/newui/` might be
+image-served rather than freshly built this way. The failure mode is
+limited to this one test-only spec - every other spec's `/newui/` usage
+goes through `index.html`, which both the manual deploy and the production
+image always serve.
