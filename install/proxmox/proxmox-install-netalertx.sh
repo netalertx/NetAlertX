@@ -153,12 +153,17 @@ elif
   printf "%b\n" "--------------------------------------------------------------------------"
 fi
 
+# nodejs/npm: build-time only, to build the static newui/ bundle below
+# (story 02, react-devices-table-parity-spike) - mirrors the root
+# Dockerfile's node:24-alpine newui-build stage. The distro's own nodejs/npm
+# packages (Node 18+ on both Debian 13 and Ubuntu 24) satisfy Vite 5's
+# minimum, so no NodeSource repo is needed here.
 apt-get install -y --no-install-recommends \
     tini snmp ca-certificates curl libwww-perl arp-scan perl apt-utils cron sudo \
     php8.4 php8.4-cgi php8.4-fpm php8.4-sqlite3 php8.4-curl sqlite3 dnsutils net-tools mtr \
     python3 python3-dev python3-psutil iproute2 nmap fping python3-pip zip usbutils traceroute nbtscan \
     avahi-daemon avahi-utils build-essential git gnupg2 lsb-release \
-    debian-archive-keyring python3-venv
+    debian-archive-keyring python3-venv nodejs npm
 
 if
   [ "${OS_ID}" = "ubuntu" ] && printf '%s' "${OS_VER}" | grep -q '^24'; then  # Set PHP 8.4 as the default alternatives where applicable
@@ -190,6 +195,39 @@ git clone https://github.com/netalertx/NetAlertX.git "$INSTALL_DIR/"
 if [ ! -f "$INSTALL_DIR/front/buildtimestamp.txt" ]; then
   date +%s > "$INSTALL_DIR/front/buildtimestamp.txt"
 fi
+
+printf "%b\n" "--------------------------------------------------------------------------"
+printf "%b\n" "${GREEN}[INSTALLING]                          ${RESET}Building the newui/ static bundle"
+printf "%b\n" "--------------------------------------------------------------------------"
+
+# Story 02 (react-devices-table-parity-spike): build output only - mirrors
+# the root Dockerfile's newui-build stage, just run on the install target
+# itself instead of in a separate build stage. Node/npm are build-time only;
+# nothing further here keeps them running at runtime. front/newui is where
+# nginx's /newui/ location (see netalertx.conf) actually serves from, since
+# $WEB_UI_DIR is a symlink straight to front/, not to newui/dist itself.
+# `set -e` (top of this script) already halts on a non-zero exit from the
+# build itself, but not on a build that exits 0 with no real output -
+# checked explicitly, and before removing the previous good copy, so a bad
+# build never leaves /newui/ worse than before.
+( cd "${INSTALL_DIR}/newui" && npm ci --no-bin-links && npm run build )
+if [ ! -f "${INSTALL_DIR}/newui/dist/index.html" ]; then
+  echo "newui/ build produced no dist/index.html - aborting before touching the existing bundle" >&2
+  exit 1
+fi
+# Stage the copy in a scratch directory and verify it before touching the
+# live front/newui at all - rm-then-cp would leave the site with no
+# /newui/ bundle if the copy itself failed partway (disk full, permission
+# error) after the old one was already deleted.
+NEWUI_STAGING_DIR="${INSTALL_DIR}/front/.newui.staging"
+rm -rf "${NEWUI_STAGING_DIR}"
+if ! cp -r "${INSTALL_DIR}/newui/dist" "${NEWUI_STAGING_DIR}" || [ ! -f "${NEWUI_STAGING_DIR}/index.html" ]; then
+  echo "Failed to stage the new newui/ bundle - leaving the existing one in place" >&2
+  rm -rf "${NEWUI_STAGING_DIR}"
+  exit 1
+fi
+rm -rf "${INSTALL_DIR}/front/newui"
+mv "${NEWUI_STAGING_DIR}" "${INSTALL_DIR}/front/newui"
 
 printf "%b\n" "--------------------------------------------------------------------------"
 printf "%b\n" "${GREEN}[FINISHED]                          ${RESET}NetAlertX Installation complete"
@@ -253,6 +291,33 @@ if [ -n "${PORT-}" ]; then
      printf "%b\n" "${RED}[WARNING]                         ${RESET}Port ${PORT} appears in use. NGINX may fail to bind."
      printf "%b\n" "--------------------------------------------------------------------------"
    fi
+fi
+
+# Point the /server/ proxy at the configured GRAPHQL_PORT, not always the
+# shipped default (20212) baked into netalertx.conf's /server/ location -
+# a multi-instance setup or an operator-changed GRAPHQL_PORT would
+# otherwise send the browser's Bearer token to the wrong backend process
+# with no error, just a confusing auth failure. config/app.conf doesn't
+# exist yet at this point in this script (it's created later, under
+# "Setting up DB and CONF files") and this script always wipes INSTALL_DIR
+# first (no surviving prior install to read from either), so the fallback
+# to back/app.conf's shipped default below is the real, only path taken.
+# This script runs under `set -e -o pipefail` (top of file) - sed exits
+# non-zero when the target file doesn't exist, and pipefail propagates that
+# through `| head -1` into the assignment, which set -e then treats as a
+# fatal error and aborts the whole install. Guarding with `[ -f ... ]`
+# first (never invoking sed on a missing file) avoids that entirely,
+# confirmed under the same flags before shipping this.
+GRAPHQL_PORT_VALUE=""
+if [ -f "${INSTALL_DIR}/config/${CONF_FILE}" ]; then
+  GRAPHQL_PORT_VALUE=$(sed -n 's/^GRAPHQL_PORT[[:space:]]*=[[:space:]]*\([0-9]*\).*/\1/p' "${INSTALL_DIR}/config/${CONF_FILE}" | head -1)
+fi
+if [ -z "$GRAPHQL_PORT_VALUE" ] && [ -f "${INSTALL_DIR}/back/${CONF_FILE}" ]; then
+  GRAPHQL_PORT_VALUE=$(sed -n 's/^GRAPHQL_PORT[[:space:]]*=[[:space:]]*\([0-9]*\).*/\1/p' "${INSTALL_DIR}/back/${CONF_FILE}" | head -1)
+fi
+if [ -n "$GRAPHQL_PORT_VALUE" ] && [ "$GRAPHQL_PORT_VALUE" != "20212" ]; then
+  printf "%b\n" "Setting nginx's /server/ proxy to the configured GRAPHQL_PORT (${GRAPHQL_PORT_VALUE})"
+  sed -i "s/127\\.0\\.0\\.1:20212/127.0.0.1:${GRAPHQL_PORT_VALUE}/g" "${INSTALL_DIR}/config/${NGINX_CONF_FILE}"
 fi
 
 # Create symbolic link to NGINX configuration coming with NetAlertX

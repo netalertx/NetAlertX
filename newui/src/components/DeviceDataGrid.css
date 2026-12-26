@@ -1,0 +1,106 @@
+/*
+ * <DataTable>'s styling - see the PRD's "Responsive and FixedHeader
+ * behavior". Every rule uses logical properties (margin-inline-start, not
+ * margin-left; inset-block-start, not top) per epic decision 12 (RTL), so
+ * this is correct under dir="rtl" without a second pass.
+ *
+ * FixedHeader decision: position: sticky, no JS scroll listener. Chosen
+ * variant (a) from the PRD's two options - the scroll wrapper itself bounds
+ * its block-size and scrolls vertically (overflow-y) as well as
+ * horizontally (overflow-x), so position: sticky's "nearest scrolling
+ * ancestor" is this wrapper and sticking actually works. The alternative,
+ * (b) "only scroll horizontally", would make the header stick to the
+ * viewport only when the table is shorter than it - not useful for the
+ * DEV UI's largest page sizes (Test 19).
+ *
+ * Responsive decision: plain horizontal scroll inside this wrapper, no
+ * DataTables Responsive-style column collapsing. The sticky inset offset is
+ * 0 (no AdminLTE navbar is rendered by the spike - story 03/04 item once a
+ * shell exists).
+ */
+
+.dt-root {
+  inline-size: 100%;
+  max-inline-size: 100%;
+}
+
+.dt-scroll {
+  overflow: auto;
+  max-block-size: 70vh;
+  border: 1px solid #ddd;
+}
+
+.dt-table {
+  border-collapse: collapse;
+  inline-size: 100%;
+  min-inline-size: max-content;
+}
+
+.dt-table th,
+.dt-table td {
+  padding-block: 6px;
+  padding-inline: 10px;
+  text-align: start;
+  white-space: nowrap;
+  border-block-end: 1px solid #eee;
+}
+
+.dt-thead th {
+  position: sticky;
+  inset-block-start: 0;
+  background: #f7f7f7;
+  z-index: 2;
+}
+
+.dt-sortable {
+  cursor: pointer;
+  user-select: none;
+}
+
+/*
+ * CSS-generated sort arrow, not a text node: generated content is excluded
+ * from textContent/innerText, matching legacy DataTables (whose sort
+ * indicator is also a CSS class/background image, not literal header text)
+ * - a literal arrow character appended to the header's own text would break
+ * an exact-text assertion on the header label (story 01's spec 2).
+ */
+th[aria-sort='ascending']::after {
+  content: ' \25B2';
+}
+
+th[aria-sort='descending']::after {
+  content: ' \25BC';
+}
+
+tbody.dt-dimmed {
+  opacity: 0.5;
+}
+
+.dt-empty {
+  text-align: center;
+  padding-block: 24px;
+}
+
+.dt-footer {
+  position: sticky;
+  inset-inline-start: 0;
+  inset-block-end: 0;
+  background: #fff;
+  border-block-start: 1px solid #ddd;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding-block: 6px;
+  padding-inline: 10px;
+  z-index: 2;
+}
+
+.dt-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.dt-page-size select {
+  margin-inline-end: 8px;
+}

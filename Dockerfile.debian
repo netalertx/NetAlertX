@@ -1,4 +1,18 @@
-# Stage 1: Builder
+# Story 02 (react-devices-table-parity-spike): builds the static newui/
+# bundle, mirroring the root Dockerfile's newui-build stage - kept in sync
+# manually since this file isn't itself templated from the root Dockerfile.
+# --platform=$BUILDPLATFORM: the build output is architecture-independent
+# static JS/CSS/HTML, so always build it on the host's native platform
+# rather than emulating node for whatever TARGETPLATFORM this image is for.
+FROM --platform=$BUILDPLATFORM node:24-alpine AS newui-build
+
+WORKDIR /newui
+COPY newui/package.json newui/package-lock.json ./
+RUN npm ci --no-bin-links
+COPY newui/ ./
+RUN npm run build
+
+# Stage 2: Builder
 # Install build dependencies and create virtual environment
 FROM debian:bookworm-slim AS builder
 
@@ -27,7 +41,7 @@ COPY requirements.txt /tmp/requirements.txt
 RUN pip install --upgrade pip setuptools wheel && \
     pip install --no-cache-dir -r /tmp/requirements.txt
 
-# Stage 2: Runner
+# Stage 3: Runner
 # Main runtime stage with minimum requirements
 FROM debian:bookworm-slim AS runner
 
@@ -167,6 +181,11 @@ COPY --chown=${NETALERTX_USER}:${NETALERTX_GROUP} --chmod=755 back ${NETALERTX_B
 COPY --chown=${NETALERTX_USER}:${NETALERTX_GROUP} --chmod=755 front ${NETALERTX_FRONT}
 COPY --chown=${NETALERTX_USER}:${NETALERTX_GROUP} --chmod=755 server ${NETALERTX_SERVER}
 
+# Story 02 (react-devices-table-parity-spike): static output only - if the
+# newui-build stage above failed (or produced no dist/), this COPY fails
+# the image build, matching the root Dockerfile's same guarantee.
+COPY --from=newui-build --chown=${NETALERTX_USER}:${NETALERTX_GROUP} --chmod=755 /newui/dist ${NETALERTX_FRONT}/newui
+
 # Create required folders
 RUN install -d -o ${NETALERTX_USER} -g ${NETALERTX_GROUP} -m 700 ${READ_WRITE_FOLDERS} && \
     chmod 750 /entrypoint.sh /root-entrypoint.sh
@@ -204,7 +223,7 @@ RUN for vfile in .VERSION .VERSION_PREV; do \
 
 ENTRYPOINT ["/bin/bash", "/entrypoint.sh"]
 
-# Stage 3: Hardened
+# Stage 4: Hardened
 FROM runner AS hardened
 
 ARG NETALERTX_UID=20211
