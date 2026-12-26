@@ -342,6 +342,30 @@ test.describe('Filter dropdowns', () => {
     expect(options).toEqual(['All', 'Computer', 'Phone']); // sorted, deduped
   });
 
+  test('a numeric-affinity column value (e.g. devGroup, SQLite NUMERIC affinity) does not crash the sort', async ({ page }) => {
+    // Simulates the real wire shape for a NUMERIC-affinity column (schema/
+    // app.sql's devGroup STRING(10)) - row_to_json/json.dumps serialize a
+    // purely-numeric value as a bare JSON number, not a string, so the mock
+    // intentionally sends real numbers here rather than numeric-looking
+    // strings.
+    await mockDevicesBackend(page, {
+      devices: [device({})],
+      selectedColumns: DEFAULT_SELECTED_KEYS,
+      filters: [
+        { columnName: 'devGroup', columnValue: 123, columnLabel: 123 },
+        { columnName: 'devGroup', columnValue: 456, columnLabel: 456 },
+      ],
+      settingsOverrides: { UI_columns_filters: "['Device_TableHead_Group']" },
+    });
+    const reactPage = createReactDevicesPage(page);
+    await reactPage.open();
+
+    const select = page.locator('select[data-column="devGroup"]');
+    await expect(select).toHaveCount(1);
+    const options = await select.locator('option').allTextContents();
+    expect(options).toEqual(['All', '123', '456']);
+  });
+
   test('selecting a filter value changes the GraphQL filters variable and resulting rows', async ({ page }) => {
     const computer = device({ devMac: 'aa:bb:cc:dd:ee:01', devName: 'A Computer', devType: 'Computer' });
     const phone = device({ devMac: 'aa:bb:cc:dd:ee:02', devName: 'A Phone', devType: 'Phone' });

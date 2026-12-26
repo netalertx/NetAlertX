@@ -84,7 +84,7 @@ function buildDevicesQuery(fields: string[]): string {
 export function useDevices(token: string | undefined | null, fields: string[], options: DevicesQueryOptions) {
   return useQuery<DevicesResult>({
     queryKey: ['devices', fields, options],
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const res = await fetch(`${API_BASE}/graphql`, {
         method: 'POST',
         credentials: 'same-origin',
@@ -97,6 +97,7 @@ export function useDevices(token: string | undefined | null, fields: string[], o
           query: buildDevicesQuery(fields),
           variables: { options },
         }),
+        signal,
       });
 
       if (res.status === 401 || res.status === 403) {
@@ -116,7 +117,11 @@ export function useDevices(token: string | undefined | null, fields: string[], o
       // valid data - e.g. one device's own malformed field) would read as
       // a clean success, silently showing wrong/incomplete rows.
       if (Array.isArray(body?.errors) && body.errors.length > 0) {
-        throw new Error(`GraphQL error: ${body.errors.join('; ')}`);
+        // GraphQL's own error shape is {message, locations, path}[] - joining
+        // the raw objects directly stringifies each to "[object Object]"
+        // instead of its message.
+        const messages = body.errors.map((e: { message?: string }) => e?.message ?? 'Unknown error').join('; ');
+        throw new Error(`GraphQL error: ${messages}`);
       }
       if (!body?.data?.devices) {
         throw new Error('GraphQL response missing devices data');

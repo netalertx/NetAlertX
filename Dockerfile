@@ -42,6 +42,14 @@ COPY newui/package.json newui/package-lock.json ./
 RUN npm ci --no-bin-links
 COPY newui/ ./
 RUN npm run build
+# harness.html (vite.config.ts's second rollup input) is test-only - a live
+# Playwright spec navigates to it directly against the devcontainer's own
+# manual `cp -r newui/dist/* front/newui/` deploy, which is a separate path
+# from this image build and still gets the full dist/ including it. This
+# stage's own output does end up in the production image below, so the
+# harness is removed here rather than from vite.config.ts's build (which
+# would also remove it from the devcontainer's test deploy).
+RUN rm -f dist/harness.html dist/assets/harness-*
 
 FROM alpine:3.24 AS builder
 
