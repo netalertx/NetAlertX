@@ -270,8 +270,8 @@ class NotificationInstance:
 
     def clearPendingEmailFlag(self):
         """Clear evePendingAlertEmail on reported Events and stamp
-        devLastNotification on their devices; 'Device Down' events are only
-        cleared if older than conf.down_alert_cutoff, the cutoff
+        devLastNotification on their devices; 'Device Down' events only count
+        as reported if older than conf.down_alert_cutoff, the cutoff
         get_notifications() used when selecting them."""
 
         # Clean Pending Alert Events
@@ -280,8 +280,9 @@ class NotificationInstance:
                 WHERE devMac IN (
                     SELECT eveMac FROM Events
                         WHERE evePendingAlertEmail = 1
+                          AND (eveEventType != 'Device Down' OR eveDateTime < ?)
                     )
-                """, (timeNowUTC(),))
+                """, (timeNowUTC(), conf.down_alert_cutoff))
 
         self.db.sql.execute("""
             UPDATE Events SET evePendingAlertEmail = 0

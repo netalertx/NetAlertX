@@ -27,6 +27,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from db_test_helpers import (  # noqa: E402
     make_db,
     insert_device,
+    insert_device_from_dict,
+    make_device_dict,
     minutes_ago,
     DummyDB,
     CREATE_PLUGINS_EVENTS,
@@ -58,7 +60,7 @@ from models.notification_instance import NotificationInstance  # noqa: E402
 if _json2table_was_stubbed:
     sys.modules.pop("json2table", None)
 
-from messaging.reporting import get_notifications  # noqa: E402
+from messaging.reporting import get_notifications, skip_repeated_notifications  # noqa: E402
 from utils.datetime_utils import timeNowUTC, DATETIME_PATTERN  # noqa: E402
 
 
@@ -273,6 +275,77 @@ class TestClearPendingEmailFlagSelectionCutoff(unittest.TestCase):
         cutoff_dt = datetime.strptime(cutoff, DATETIME_PATTERN).replace(tzinfo=timezone.utc)
         self.assertGreaterEqual(cutoff_dt, before - timedelta(minutes=5))
         self.assertLessEqual(cutoff_dt, after - timedelta(minutes=5))
+
+
+class TestClearPendingEmailFlagLastNotification(unittest.TestCase):
+    """devLastNotification starts the devSkipRepeated window, so it must only
+    be stamped on devices whose events were eligible for the report that was
+    just sent. A 'Device Down' event still inside NTFPRCS_alert_down_time was
+    not, and stamping its device makes the next scan drop the alert."""
+
+    DOWN_MAC = "aa:bb:cc:dd:ee:06"
+    OTHER_MAC = "aa:bb:cc:dd:ee:07"
+
+    def setUp(self):
+        """Two devices that skip repeated notifications for an hour and were
+        never notified about."""
+        self.conn = _make_db()
+        for mac in (self.DOWN_MAC, self.OTHER_MAC):
+            insert_device_from_dict(self.conn, make_device_dict(mac, devSkipRepeated=1))
+
+    def _insert_connected_event(self, mac):
+        """Insert a pending 'Connected' Events row for the given MAC."""
+        self.conn.execute(
+            """
+            INSERT INTO Events (eveMac, eveDateTime, eveEventType, evePendingAlertEmail)
+            VALUES (?, ?, 'Connected', 1)
+            """,
+            (mac, minutes_ago(3)),
+        )
+
+    def _last_notification(self, mac):
+        """Return devLastNotification of the given MAC."""
+        return self.conn.execute(
+            "SELECT devLastNotification FROM Devices WHERE devMac = ?", (mac,)
+        ).fetchone()[0]
+
+    def test_down_event_inside_delay_survives_report_about_other_device(self):
+        """A report about another device must not start the skip window of a
+        device whose down alert is still waiting for the delay."""
+        _insert_down_event(self.conn, self.DOWN_MAC, minutes_old=2)
+        self._insert_connected_event(self.OTHER_MAC)
+
+        _clear_with_tz(self.conn, alert_down_minutes=5, tz_name=None)
+
+        self.assertEqual(self._last_notification(self.DOWN_MAC), "")
+        self.assertNotEqual(self._last_notification(self.OTHER_MAC), "")
+
+        skip_repeated_notifications(DummyDB(self.conn))
+
+        self.assertEqual(
+            _get_flag(self.conn, self.DOWN_MAC),
+            1,
+            "Down alert that was never sent must not be dropped as a repeat.",
+        )
+
+    def test_reported_down_event_stamps_device(self):
+        """A down event past the delay was in the report, so its device is
+        stamped."""
+        _insert_down_event(self.conn, self.DOWN_MAC, minutes_old=10)
+
+        _clear_with_tz(self.conn, alert_down_minutes=5, tz_name=None)
+
+        self.assertNotEqual(self._last_notification(self.DOWN_MAC), "")
+
+    def test_other_reported_event_of_same_device_stamps_device(self):
+        """A down event inside the delay does not stop another reported event
+        of the same device from stamping it."""
+        self._insert_connected_event(self.DOWN_MAC)
+        _insert_down_event(self.conn, self.DOWN_MAC, minutes_old=2)
+
+        _clear_with_tz(self.conn, alert_down_minutes=5, tz_name=None)
+
+        self.assertNotEqual(self._last_notification(self.DOWN_MAC), "")
 
 
 class TestAlertDownTimeBounds(unittest.TestCase):
