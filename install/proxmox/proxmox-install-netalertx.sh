@@ -274,8 +274,10 @@ else
    printf "%b\n" "--------------------------------------------------------------------------"
 
   # Run the update_vendors.sh script
-  if [ -f "${INSTALL_DIR}/back/update_vendors.sh" ]; then
-    "${INSTALL_DIR}/back/update_vendors.sh"
+  VENDORS_SCRIPT="${INSTALL_DIR}/install/production-filesystem/services/scripts/update_vendors.sh"
+  if [ -f "${VENDORS_SCRIPT}" ]; then
+    SYSTEM_SERVICES_RUN_TMP="$(dirname "$OUI_FILE")" bash "${VENDORS_SCRIPT}" \
+      || printf "%b\n" "${RED}[WARNING]                         ${RESET}Vendors update failed, continuing with the bundled arp-scan database."
   else
      printf "%b\n" "--------------------------------------------------------------------------"
      printf "%b\n" "             update_vendors.sh script not found in $INSTALL_DIR."
