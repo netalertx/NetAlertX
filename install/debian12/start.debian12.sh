@@ -140,10 +140,12 @@ else
   echo "The file ieee-oui.txt does not exist. Running update_vendors..."
 
   # Run the update_vendors.sh script
-  if [ -f "${SYSTEM_SERVICES}/update_vendors.sh" ]; then
-    "${SYSTEM_SERVICES}/update_vendors.sh"
+  VENDORS_SCRIPT="${INSTALL_DIR}/install/production-filesystem/services/scripts/update_vendors.sh"
+  if [ -f "${VENDORS_SCRIPT}" ]; then
+    SYSTEM_SERVICES_RUN_TMP="$(dirname "$OUI_FILE")" bash "${VENDORS_SCRIPT}" \
+      || echo "Vendors update failed, continuing with the bundled arp-scan database."
   else
-    echo "update_vendors.sh script not found in $SYSTEM_SERVICES."    
+    echo "update_vendors.sh script not found in ${INSTALL_DIR}."
   fi
 fi
 

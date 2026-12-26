@@ -16,26 +16,33 @@ set -euo pipefail
 # ----------------------------------------------------------------------
 
 TEMP_FILE="${SYSTEM_SERVICES_RUN_TMP}/ieee-oui.txt.tmp"
+DOWNLOAD_FILE="${SYSTEM_SERVICES_RUN_TMP}/ieee-oui.txt.download"
 OUTPUT_FILE="${SYSTEM_SERVICES_RUN_TMP}/ieee-oui.txt"
 
-# Download the file using wget to stdout and process it
-if ! wget --timeout=30 --tries=3 "https://standards-oui.ieee.org/oui/oui.txt" -O /dev/stdout 2>/dev/null | \
-	sed -E 's/ *\(base 16\)//' | \
+trap 'rm -f "${TEMP_FILE}" "${DOWNLOAD_FILE}"' EXIT
+
+if ! curl --fail --silent --show-error \
+	--connect-timeout 15 --max-time 120 \
+	--retry 3 --retry-delay 5 --retry-all-errors \
+	-o "${DOWNLOAD_FILE}" "https://standards-oui.ieee.org/oui/oui.txt"; then
+	echo "ERROR: Failed to download OUI data" >&2
+	exit 1
+fi
+
+if ! sed -E 's/ *\(base 16\)//' "${DOWNLOAD_FILE}" | \
 	awk -F' ' '{printf "%s\t%s\n", $1, substr($0, index($0, $2))}' | \
 	sort | \
 	awk '{$1=$1; print}' | \
 	sort -u | \
 	awk -F' ' '{printf "%s\t%s\n", $1, substr($0, index($0, $2))}' \
 	> "${TEMP_FILE}"; then
-	echo "ERROR: Failed to download or process OUI data" >&2
-	rm -f "${TEMP_FILE}"
+	echo "ERROR: Failed to process OUI data" >&2
 	exit 1
 fi
 
 # Validate we got actual content (should have hundreds of thousands of lines)
 if [ ! -s "${TEMP_FILE}" ] || [ "$(wc -l < "${TEMP_FILE}")" -lt 1000 ]; then
 	echo "ERROR: OUI data appears invalid or incomplete" >&2
-	rm -f "${TEMP_FILE}"
 	exit 1
 fi
 
