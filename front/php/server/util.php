@@ -130,11 +130,12 @@ function saveSettings()
               $txt .= $setKey . "='" . $val . "'\n";
           } elseif ($dataType == 'integer') {
               // An empty or invalid number makes app.conf invalid Python, and the backend can't start.
-              if (!is_numeric($settingValue)) {
+              // Leading zeros are invalid too. The digits stay text, so PHP can't round them.
+              if (!preg_match('/^([+-]?)0*(\d+(?:\.\d+)?)$/', trim((string)$settingValue), $number)) {
                   echo "🔴 Error: " . $setKey . " must be a number. Settings were not saved.";
                   return;
               }
-              $txt .= $setKey . "=" . ($settingValue + 0) . "\n"; // + 0 drops leading zeros
+              $txt .= $setKey . "=" . $number[1] . $number[2] . "\n";
           } elseif ($dataType == 'none') {
               $txt .= $setKey . "=''\n";
           } elseif ($dataType == 'json') {
