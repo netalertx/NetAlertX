@@ -1,0 +1,31 @@
+/* Static properties only (CLAUDE.md's inline-style convention) - a minimal
+   centered overlay replacing legacy's Bootstrap modal (modal.js), whose own
+   styling is likewise not theme-aware. */
+.newui-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 10001;
+  background-color: rgba(0, 0, 0, 0.5);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.newui-dialog {
+  background-color: #fff;
+  color: #333;
+  border-radius: 6px;
+  padding: 20px;
+  min-width: 280px;
+  max-width: 400px;
+  max-height: 80vh;
+  overflow-y: auto;
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.3);
+}
+
+.newui-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+}

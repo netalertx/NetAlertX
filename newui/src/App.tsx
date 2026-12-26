@@ -62,7 +62,13 @@ export function App() {
   }
 
   return (
-    <main>
+    // AdminLTE's own `.content` class (app.css chain, loaded in index.html) -
+    // its 15px padding is what Bootstrap's `.row` (Tiles.tsx's #TileCards)
+    // expects to cancel its own -15px margins against; legacy always nests
+    // `.row` inside `<section class="content">` for exactly this reason.
+    // Without it, `.row`'s negative margins have nothing to compensate and
+    // push the whole page 15px wider than the viewport.
+    <main className="content">
       <ExperimentalBanner strings={stringsQuery.data} />
       <h1>{str('Device_Shortcut_Devices')}</h1>
       <DevicesPage />

@@ -16,6 +16,34 @@
       fetch() call in this app already uses an absolute path too.
     -->
     <base href="/" />
+    <!--
+      Same vendored stylesheet chain legacy loads (header.php), in the same
+      cascade order (bootstrap -> font-awesome -> AdminLTE -> app.css, so
+      app.css's own overrides of AdminLTE/bootstrap classes still win) -
+      reused as-is rather than a duplicate copy or an npm dependency for
+      libraries already vendored. bootstrap.min.css/AdminLTE.min.css define
+      the bg-green/bg-red/.../dt-badge/custom-badge/small-box/tile/
+      filter-group classes this page's cells and the tiles/filter-dropdowns
+      below already render - without these, those elements have correct
+      DOM/classes but no color or layout styling at all (the same class of
+      gap the font-awesome link below already fixed once, for icon glyphs
+      specifically). devIcon/custom-prop icons, the status badge icon and
+      the hover card's icon preview are all base64-encoded FontAwesome <i>
+      tags (server/scan/device_heuristics.py's guess_icon(), decoded via
+      decodeIcon.ts).
+    -->
+    <link rel="stylesheet" href="lib/bootstrap/bootstrap.min.css" />
+    <link rel="stylesheet" href="lib/font-awesome/all.min.css" />
+    <link rel="stylesheet" href="lib/AdminLTE/dist/css/AdminLTE.min.css" />
+    <link rel="stylesheet" href="css/app.css" />
+    <!--
+      Vendored Chart.js v2 UMD build (same file legacy's devices.php loads),
+      reused as a plain global script rather than an npm dependency - see
+      OnlineHistoryChart.tsx. Loaded eagerly here (not lazily inside the
+      component) so window.Chart is already defined by the time React
+      mounts, same as every other vendored asset on this page.
+    -->
+    <script src="lib/chart.js/Chart.js"></script>
   </head>
   <body>
     <div id="root"></div>

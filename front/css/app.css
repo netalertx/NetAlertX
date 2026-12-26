@@ -1455,6 +1455,15 @@ textarea[readonly],
 /*                    Devices page                                   */
 /* ----------------------------------------------------------------- */
 
+/* Chart.js v2 (responsive + maintainAspectRatio:false) sizes the canvas to
+   fill its immediate parent, not the canvas's own CSS - the parent needs an
+   explicit height and position:relative, or the canvas has nothing to size
+   against and grows to the height of whatever ancestor does have one. */
+#clients .chart {
+    position: relative;
+    height: 150px;
+    margin-bottom: 15px;
+}
 
 #columnFilters {
     display: grid;

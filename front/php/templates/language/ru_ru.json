@@ -397,6 +397,7 @@
     "Gen_Sleeping": "Спящий",
     "Gen_Subnet": "Подсеть",
     "Gen_Switch": "Переключить",
+    "Gen_UnknownError": "",
     "Gen_Upd": "Успешное обновление",
     "Gen_Upd_Fail": "Не удалось обновить",
     "Gen_Update": "Обновление",

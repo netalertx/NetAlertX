@@ -256,7 +256,15 @@ function isDevicesGraphQLUrl(url) {
  *   entirely; either a fixed {devices, count, dbCount} object or a function
  *   of the posted `options` variables returning the same shape.
  * @param {object} [opts.totals] - table_devices_tiles.json counts object.
- * @returns {Promise<{getRequests: () => object[]}>}
+ * @param {object[]} [opts.filters] - table_devices_filters.json rows ({columnName, columnValue, columnLabel}).
+ * @param {object[]} [opts.onlineHistory] - table_online_history.json rows ({scanDate, onlineDevices, downDevices, offlineDevices, archivedDevices}).
+ * @param {string[]} [opts.sseConnections] - one raw SSE body (event:/data: blocks) per connection
+ *   attempt to /server/sse/state, in order - the Nth connection gets sseConnections[N-1] (or '' once
+ *   exhausted). Each delivered body closes after being read (matching a real stream ending), which
+ *   is what drives useScanEta.ts's reconnect logic in tests.
+ * @param {object} [opts.pluginRunResponse] - overrides the default {success: true} /plugin/*\/run response.
+ * @param {object} [opts.deviceDeleteResponse] - overrides the default {success: true} /device/*\/delete response.
+ * @returns {Promise<{getRequests: () => object[], getSseConnectionCount: () => number, getPluginRunCalls: () => object[], getDeviceDeleteCalls: () => object[]}>}
  */
 async function mockDevicesBackend(page, opts = {}) {
   const devices = opts.devices || DEFAULT_DEVICES;
@@ -265,10 +273,15 @@ async function mockDevicesBackend(page, opts = {}) {
     overrides: opts.settingsOverrides,
   });
   const totals = opts.totals || { my_devices: devices.length };
+  const filterRows = opts.filters || [];
   const requests = [];
   // devices-page.js's lastDevicesRequest() reads this directly off the page,
   // so the adapter doesn't need the mock handle threaded through it.
   page.__devicesRequests = requests;
+
+  let sseConnectionCount = 0;
+  const pluginRunCalls = [];
+  const deviceDeleteCalls = [];
 
   await page.route('**/php/server/app_config.php*', (route) => {
     route.fulfill({ json: { api_token: 'test-api-token', graphql_port: 20212 } });
@@ -291,7 +304,28 @@ async function mockDevicesBackend(page, opts = {}) {
   });
 
   await page.route('**/php/server/query_json.php?file=table_devices_filters.json*', (route) => {
-    route.fulfill({ json: { data: [] } });
+    route.fulfill({ json: { data: filterRows } });
+  });
+
+  // SSE scan-ETA stream - each connection attempt gets the next entry of
+  // opts.sseConnections (or an empty body once exhausted), matching a real
+  // stream that ends after its queued events are delivered.
+  await page.route('**/sse/state*', (route) => {
+    const body = (opts.sseConnections || [])[sseConnectionCount] ?? '';
+    sseConnectionCount += 1;
+    route.fulfill({ status: 200, contentType: 'text/event-stream', body });
+  });
+
+  await page.route('**/plugin/*/run', (route) => {
+    const prefix = decodeURIComponent(route.request().url().split('/plugin/')[1].split('/run')[0]);
+    pluginRunCalls.push({ prefix });
+    route.fulfill({ json: opts.pluginRunResponse || { success: true } });
+  });
+
+  await page.route('**/device/*/delete', (route) => {
+    const mac = route.request().url().split('/device/')[1].split('/delete')[0];
+    deviceDeleteCalls.push({ mac });
+    route.fulfill({ json: opts.deviceDeleteResponse || { success: true } });
   });
 
   // cacheDevices() (cache.js) must resolve for isAppInitialized() to ever
@@ -315,7 +349,7 @@ async function mockDevicesBackend(page, opts = {}) {
   });
 
   await page.route('**/php/server/query_json.php?file=table_online_history.json*', (route) => {
-    route.fulfill({ json: { data: [] } });
+    route.fulfill({ json: { data: opts.onlineHistory || [] } });
   });
 
   await page.route('**/php/server/query_logs.php?file=execution_queue.log*', (route) => {
@@ -326,9 +360,11 @@ async function mockDevicesBackend(page, opts = {}) {
     route.fulfill({ body: '0' });
   });
 
-  // Tiles/filters are out of this story's scope (story 04), but both
-  // components are POSTed to by the live page when enumerated - mocked
-  // defensively so no real backend call happens during a Devices spec.
+  // The legacy PHP HTML-templating endpoints for tiles/filters - newui/
+  // renders both natively from the raw JSON instead (useDeviceTiles.ts/
+  // useDeviceFilters.ts), but the legacy page still POSTs to these, so
+  // they're mocked defensively here too, so no real backend call happens
+  // during a Devices spec either way.
   await page.route('**/php/components/tile_cards.php*', (route) => {
     route.fulfill({ body: '' });
   });
@@ -353,6 +389,12 @@ async function mockDevicesBackend(page, opts = {}) {
     if (options.search) {
       const needle = String(options.search).toLowerCase();
       filtered = filtered.filter((d) => String(d.devName || '').toLowerCase().includes(needle));
+    }
+    if (Array.isArray(options.filters)) {
+      options.filters.forEach(({ filterColumn, filterValue }) => {
+        if (!filterColumn || !filterValue) return;
+        filtered = filtered.filter((d) => String(d[filterColumn] ?? '') === String(filterValue));
+      });
     }
 
     const sortSpec = options.sort && options.sort[0];
@@ -389,7 +431,12 @@ async function mockDevicesBackend(page, opts = {}) {
   await page.route('**/php/server/query_graphql.php', graphqlHandler);
   await page.route('**/server/graphql', graphqlHandler);
 
-  return { getRequests: () => requests };
+  return {
+    getRequests: () => requests,
+    getSseConnectionCount: () => sseConnectionCount,
+    getPluginRunCalls: () => pluginRunCalls,
+    getDeviceDeleteCalls: () => deviceDeleteCalls,
+  };
 }
 
 /**
