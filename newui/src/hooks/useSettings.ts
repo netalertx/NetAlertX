@@ -13,12 +13,27 @@ export interface DeviceSettings {
   networkDeviceTypesRaw: string;
   /** UI_ENABLE_NEWUI - the rollout toggle (story 03). Any value other than the literal 'True' is treated as off. */
   enableNewUi: boolean;
+  /** UI_hide_empty - hide a tile when its count is 0 (devices-totals.js's processDeviceTotals()). */
+  hideEmptyTiles: boolean;
+  /** UI_shown_cards - which tile statuses to show, label-key order (ui_settings/config.json's `shown_cards` function). */
+  shownCards: string[];
+  /** UI_columns_filters - which filter dropdowns to show, in order (label keys, same shape as UI_device_columns). */
+  columnsFilters: string[];
+  /** Whether at least one device_scanner plugin is enabled - gates the scan-ETA display (devices-table.js's hasEnabledDeviceScanners(), useScanEta.ts). */
+  hasEnabledDeviceScanners: boolean;
+  /** UI_PRESENCE - which statuses to plot in the device-presence chart (onlineHistoryChart.ts). */
+  presenceStats: string[];
 }
 
 interface SettingsRow {
   setKey: string;
   setValue: string;
   setOptions: string;
+}
+
+interface PluginRow {
+  plugin_type?: string;
+  unique_prefix?: string;
 }
 
 /**
@@ -53,16 +68,25 @@ function parsePyList(value: string | undefined | null): string[] | null {
  * (structural test, test/dry.test.ts). Read-only: never writes a setting,
  * never normalizes a malformed value back to the server - an absent or
  * invalid value falls back to an in-memory default only (PRD Test 15).
+ *
+ * Also fetches plugins.json to compute hasEnabledDeviceScanners - ported
+ * from devices-table.js's hasEnabledDeviceScanners()/:117-120, whose own
+ * enabled check reads each plugin's `{prefix}_RUN` setting
+ * (settings_utils.js:3-19), i.e. a row from the very same table_settings.json
+ * this hook already fetches. useScanEta.ts originally did this with its own
+ * second table_settings.json fetch - moved here instead (decision 10's
+ * second-occurrence trigger: the same file must not be fetched from two
+ * places) once test/dry.test.ts's single-call-site check caught it.
  * @returns the TanStack Query result for the `DeviceSettings`.
  */
 export function useSettings() {
   return useQuery<DeviceSettings>({
     queryKey: ['settings'],
     queryFn: async () => {
-      const res = await fetch(
-        `${QUERY_JSON_PHP_URL}?file=table_settings.json&nocache=${Date.now()}`,
-        { credentials: 'same-origin' },
-      );
+      const [res, pluginsRes] = await Promise.all([
+        fetch(`${QUERY_JSON_PHP_URL}?file=table_settings.json&nocache=${Date.now()}`, { credentials: 'same-origin' }),
+        fetch(`${QUERY_JSON_PHP_URL}?file=plugins.json&nocache=${Date.now()}`, { credentials: 'same-origin' }),
+      ]);
       // A password-protected instance's security.php redirects an
       // unauthenticated request to the login page - fetch follows that
       // transparently (res.ok stays true), and the HTML body fails
@@ -92,6 +116,12 @@ export function useSettings() {
       const rows: SettingsRow[] = body.data;
       const byKey = new Map(rows.map((r) => [r.setKey, r]));
 
+      const pluginsBody = await pluginsRes.json().catch(() => ({ data: [] }));
+      const plugins: PluginRow[] = Array.isArray(pluginsBody?.data) ? pluginsBody.data : [];
+      const hasEnabledDeviceScanners = plugins.some(
+        (p) => p.plugin_type === 'device_scanner' && byKey.get(`${p.unique_prefix}_RUN`)?.setValue !== 'disabled',
+      );
+
       const columnsRow = byKey.get('UI_device_columns');
       const availableColumns = parsePyList(columnsRow?.setOptions) ?? AVAILABLE_COLUMN_KEYS;
       const selectedColumns = parsePyList(columnsRow?.setValue) ?? availableColumns;
@@ -109,6 +139,14 @@ export function useSettings() {
         uiLocale: byKey.get('UI_LOCALE')?.setValue || 'en-GB',
         networkDeviceTypesRaw: byKey.get('NETWORK_DEVICE_TYPES')?.setValue || '',
         enableNewUi: byKey.get('UI_ENABLE_NEWUI')?.setValue === 'True',
+        hideEmptyTiles: byKey.get('UI_hide_empty')?.setValue === 'True',
+        shownCards: parsePyList(byKey.get('UI_shown_cards')?.setValue)
+          ?? ['my_devices', 'connected', 'favorites', 'new', 'down', 'archived'],
+        columnsFilters: parsePyList(byKey.get('UI_columns_filters')?.setValue)
+          ?? ['Device_TableHead_Type', 'Device_TableHead_SyncHubNodeName', 'Device_TableHead_SourcePlugin'],
+        hasEnabledDeviceScanners,
+        presenceStats: parsePyList(byKey.get('UI_PRESENCE')?.setValue)
+          ?? ['online', 'down', 'offline', 'archived'],
       };
     },
     staleTime: Infinity,

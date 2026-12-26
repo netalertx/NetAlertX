@@ -80,3 +80,16 @@ export function getPageSizeMenuValues(newEntry: number): number[] {
   }
   return values;
 }
+
+/**
+ * Navigates to a tile's status view the same way legacy's forceLoadUrl()
+ * does (common.js:769-774): a real hash change plus a full page reload, not
+ * a client-side re-render - matches legacy's tile onclick exactly (the
+ * epic's decision 3, parity-only; SPA-native status switching without a
+ * reload is tracked as a separate, deferred open issue).
+ * @param status - the status token to navigate to (e.g. 'down', 'my_devices').
+ */
+export function navigateToStatus(status: string): void {
+  window.location.hash = status;
+  window.location.reload();
+}

@@ -1,0 +1,23 @@
+/* Static properties only (CLAUDE.md's inline-style convention) - a fixed-
+   position auto-dismiss message, replacing legacy's showMessage()
+   (modal.js:392-410), whose own #notification_modal styling is likewise
+   hardcoded (not theme-aware). */
+.newui-toast {
+  position: fixed;
+  top: 20px;
+  right: 20px;
+  z-index: 10000;
+  padding: 10px 16px;
+  border-radius: 4px;
+  color: #fff;
+  font-size: 14px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+}
+
+.newui-toast--ok {
+  background-color: #00a65a;
+}
+
+.newui-toast--error {
+  background-color: #dd4b39;
+}

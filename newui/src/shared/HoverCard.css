@@ -1,0 +1,35 @@
+/* Static properties only - ported from ui_components.js's initHoverNodeInfo()
+   inline .css({...}) call (ui_components.js:1056-1068). Only top/left are
+   genuinely dynamic (computed from the cursor position on every mousemove),
+   so those stay inline on the element; everything else that never changes
+   belongs here, not in a style attribute (CLAUDE.md's inline-style
+   convention). */
+.hover-card {
+  position: absolute;
+  z-index: 9999;
+  border: 1px solid #ccc;
+  border-radius: 8px;
+  padding: 10px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+  min-width: 200px;
+  max-width: 300px;
+  font-size: 14px;
+  pointer-events: none;
+  background-color: #fff;
+  color: #333;
+  opacity: 0;
+  transition: opacity 100ms;
+}
+
+.hover-card--visible {
+  opacity: 1;
+  transition: opacity 150ms;
+}
+
+.hover-card .hover-card-icon-preview {
+  display: inline-block;
+}
+
+.hover-card .hover-card-line {
+  margin: 2px 0;
+}

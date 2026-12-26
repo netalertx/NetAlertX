@@ -625,7 +625,7 @@
     "Network_Title": "Network overview",
     "Network_UnassignedDevices": "Unassigned devices",
     "NewUI_Disabled": "This experimental interface is currently off. Enable \"Enable new UI (experimental)\" in Settings > UI Settings to use it.",
-    "NewUI_ExperimentalBanner": "You're viewing an experimental preview of the new Devices page. Some features (tiles, filters) aren't available yet.",
+    "NewUI_ExperimentalBanner": "You're viewing an experimental preview of the new Devices page. Some features aren't available yet.",
     "Notifications_All": "All notifications",
     "Notifications_Mark_All_Read": "Mark all read",
     "PIALERT_WEB_PASSWORD_description": "The default password is <code>123456</code>. To change the password run <code>/app/back/pialert-cli</code> in the container or use the <a onclick=\"toggleAllSettings()\" href=\"#SETPWD_RUN\"><code>SETPWD_RUN</code> Set password plugin</a>.",

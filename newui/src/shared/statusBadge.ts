@@ -4,6 +4,14 @@
 // `label` and `offlineLabel` are passed in by the caller (resolved through
 // useStrings()) instead of calling getString() directly, since this module
 // has no knowledge of the query/locale layer.
+//
+// Every status's color+icon is sourced from statusVisuals.ts - the single
+// source of truth for this pairing, also consumed by the dashboard status
+// tiles (devices/Tiles.tsx) for the 4 statuses that have a tile equivalent
+// (online/down/archived/offline). flapping/sleeping/unknown have no tile
+// equivalent but still live in the same shared module for consistency,
+// rather than half the statuses being centralized and half not.
+import { STATUS_VISUALS, type DeviceStatus } from './statusVisuals';
 
 export interface StatusBadgeLabels {
   online: string;
@@ -52,50 +60,45 @@ export function getStatusBadgeParts(
   // eslint-disable-next-line eqeqeq
   const eq1 = (v: unknown) => v == 1; // ported loose-equality, matching legacy's `== 1` checks exactly
 
-  let cssClass = 'bg-gray text-white statusUnknown';
-  let iconClass = 'fa-solid fa-question';
-  let status = 'unknown';
-  let label = labels.offline;
+  let status: DeviceStatus = 'unknown';
 
   if (eq1(devPresentLastScan) && !eq1(devFlapping)) {
-    cssClass = 'bg-green text-white statusOnline';
-    iconClass = 'fa-solid fa-plug';
     status = 'online';
-    label = labels.online;
   } else if (eq1(devPresentLastScan) && eq1(devFlapping)) {
-    cssClass = 'bg-yellow text-white statusFlapping';
-    iconClass = 'fa-solid fa-plug-circle-exclamation';
     status = 'flapping';
-    label = labels.flapping;
   } else if (eq1(devIsSleeping)) {
-    cssClass = 'bg-aqua text-white statusSleeping';
-    iconClass = 'fa-solid fa-moon';
     status = 'sleeping';
-    label = labels.sleeping;
   } else if (eq1(devIsArchived)) {
-    cssClass = 'bg-gray text-white statusArchived';
-    iconClass = 'fa-solid fa-box-archive';
     status = 'archived';
-    label = labels.archived;
   } else if (eq1(devAlertDown)) {
-    cssClass = 'bg-red text-white statusDown';
-    iconClass = 'fa-solid fa-triangle-exclamation';
     status = 'down';
-    label = labels.down;
   } else if (!eq1(devPresentLastScan)) {
-    cssClass = 'bg-gray text-white statusOffline';
-    iconClass = 'fa-solid fa-xmark';
     status = 'offline';
-    label = labels.offline;
   }
+
+  // `label` is derived from `status` the same way cssClass/iconClass are
+  // below, instead of each branch above repeating the status literal a
+  // second time as a `labels.X` property access - StatusBadgeLabels' keys
+  // match DeviceStatus's non-'unknown' values exactly. 'unknown' has no
+  // field of its own (unreachable in practice, same reasoning as
+  // STATUS_VISUALS.unknown's labelKey) and falls back to the offline label.
+  let label = status === 'unknown' ? labels.offline : labels[status];
 
   if (eq1(devIsNew)) {
     label = labels.newLabel;
   }
 
+  // cssClass/iconClass are derived from `status` itself (STATUS_VISUALS is
+  // keyed by the exact same DeviceStatus strings) rather than each branch
+  // above repeating both the status literal and its own visual lookup -
+  // "statusOnline"/"statusDown"/etc. is always just "status" + status with
+  // its first letter capitalized, no irregular naming to special-case.
+  const visual = STATUS_VISUALS[status];
+  const cssClass = `${visual.bgColor} text-white status${status.charAt(0).toUpperCase()}${status.slice(1)}`;
+
   return {
     cssClass,
-    iconClass,
+    iconClass: visual.iconClass,
     status,
     label,
     url: `deviceDetails.php?mac=${encodeURIComponent(devMac)}`,

@@ -5,6 +5,9 @@ import { useAuthToken } from '../../hooks/useAuthToken';
 import { useSettings } from '../../hooks/useSettings';
 import { useStrings } from '../../hooks/useStrings';
 import { AuthError, useDevices, type DeviceRow } from '../../hooks/useDevices';
+import { useDeviceTiles } from '../../hooks/useDeviceTiles';
+import { useDeviceFilters } from '../../hooks/useDeviceFilters';
+import { useDeviceOnlineHistory } from '../../hooks/useDeviceOnlineHistory';
 import {
   computeTableColumnOrder,
   computeVisibleColumnOrder,
@@ -20,12 +23,24 @@ import {
   setVisibleMacs,
 } from '../../shared/preferences';
 import { parseUrlAnchor, getPageSizeMenuValues } from '../../shared/common';
+import { STATUS_VISUALS } from '../../shared/statusVisuals';
+import { HoverCard } from '../../shared/HoverCard';
+import { ToastProvider } from '../../shared/Toast';
+import { ConfirmDialogProvider } from '../../shared/ConfirmDialog';
+import { Tiles } from './Tiles';
+import { OnlineHistoryChart } from './OnlineHistoryChart';
+import { FilterDropdowns, type ColumnFilter } from './FilterDropdowns';
+import { useScanEta } from './useScanEta';
 import {
   ChildrenCountCell,
+  CustomPropsCell,
   FavoriteCell,
+  IconCell,
+  IpOrderableCell,
   LastIpCell,
   MacCell,
   NameCell,
+  ParentMacCell,
   RandomMacCell,
   RawCell,
   StatusCell,
@@ -60,6 +75,10 @@ export function DevicesPage() {
 
   const settingsQuery = useSettings();
   const stringsQuery = useStrings(settingsQuery.data?.uiLang);
+  const tilesQuery = useDeviceTiles();
+  const filtersQuery = useDeviceFilters();
+  const onlineHistoryQuery = useDeviceOnlineHistory();
+  const [columnFilters, setColumnFilters] = useState<ColumnFilter[]>([]);
 
   // Status from the URL hash, parsed once like legacy's getUrlAnchor() -
   // see the PRD's "Preferences: Status".
@@ -134,10 +153,10 @@ export function DevicesPage() {
       sort,
       search: debouncedSearch,
       status,
-      filters: [] as unknown[],
+      filters: columnFilters,
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pageIndex, pageSize, sortField, sortPositionRef.current.dir, debouncedSearch, status, settingsQuery.data?.defaultPageSize]);
+  }, [pageIndex, pageSize, sortField, sortPositionRef.current.dir, debouncedSearch, status, settingsQuery.data?.defaultPageSize, columnFilters]);
 
   // Gate on settings too, not just the token: until columns/page-size are
   // known, devicesOptions would use placeholder values (sort: [], the
@@ -160,6 +179,13 @@ export function DevicesPage() {
     document.documentElement.lang = stringsQuery.data.langCode;
     document.documentElement.dir = stringsQuery.data.isRtl ? 'rtl' : 'ltr';
   }, [stringsQuery.data]);
+
+  // Lets CustomPropsCell's delete_dev action call the current refetch()
+  // without putting the whole devicesQuery object (a new reference on
+  // every render) into the columns useMemo's deps - that would defeat its
+  // memoization and recompute every column/cell closure on every fetch.
+  const devicesQueryRef = useRef(devicesQuery);
+  devicesQueryRef.current = devicesQuery;
 
   // ntx_visible_macs: written on beforeunload as the comma-joined MACs of
   // the currently shown rows, in display order (PRD "Preferences").
@@ -191,72 +217,143 @@ export function DevicesPage() {
 
   const str = stringsQuery.data?.str ?? ((key: string) => key);
 
-  const columns: ColumnDef<DeviceRow, unknown>[] = useMemo(() => visibleOrder.map((fieldIndex, i) => {
-    const field = DEVICE_COLUMN_FIELDS[fieldIndex];
-    // visibleOrder is computed from selectedColumns in the same order (see
-    // computeVisibleColumnOrder), so the i-th visible column's label key is
-    // simply selectedColumns[i] - no reverse lookup needed.
-    const labelKey = selectedColumns[i];
-    return {
-      id: field,
-      accessorFn: (row: DeviceRow) => row[field],
-      header: labelKey ? str(labelKey) : field,
-      enableSorting: true,
-      cell: ({ row }) => {
-        const value = row.original[field];
-        switch (field) {
-          case 'devName':
-          case 'devFQDN':
-            return <NameCell value={value} mac={String(row.original.devMac ?? '')} naLabel={str('Gen_NA')} />;
-          case 'devMac':
-            return <MacCell value={value} />;
-          case 'devLastIP':
-            return <LastIpCell value={value} />;
-          case 'devFirstConnection':
-          case 'devLastConnection':
-            return (
-              <TimestampCell
-                value={value}
-                tz={settingsQuery.data?.timezone ?? 'Europe/Berlin'}
-                locale={settingsQuery.data?.uiLocale ?? 'en-GB'}
-              />
-            );
-          case 'devStatus':
-            return (
-              <StatusCell
-                row={row.original}
-                labels={{
-                  online: str('Gen_Online'),
-                  flapping: str('Gen_Flapping'),
-                  sleeping: str('Gen_Sleeping'),
-                  archived: str('Gen_Archived'),
-                  down: str('Gen_Down'),
-                  offline: str('Gen_Offline'),
-                  newLabel: str('Gen_New'),
-                }}
-              />
-            );
-          case 'devFavorite':
-            return <FavoriteCell value={value} label={str('DevDetail_MainInfo_Favorite')} />;
-          case 'devIsRandomMac':
-            return <RandomMacCell value={value} label={str('DevDetail_EveandAl_RandomMAC')} />;
-          case 'devParentChildrenCount':
-            return (
-              <ChildrenCountCell
-                value={value}
-                devType={row.original.devType}
-                mac={String(row.original.devMac ?? '')}
-                networkDeviceTypesRaw={settingsQuery.data?.networkDeviceTypesRaw ?? ''}
-                notNetworkDeviceLabel={str('Device_Table_Not_Network_Device')}
-              />
-            );
-          default:
-            return <RawCell value={value} />;
-        }
-      },
-      // eslint-disable-next-line react-hooks/exhaustive-deps
+  // Only refetches when the table is currently empty - the scanning->idle
+  // transition this hook detects is dispatched regardless, but a table that
+  // already has rows doesn't need disturbing (PRD's cited reasoning,
+  // devices-table.js:181-183).
+  const { etaLabel } = useScanEta(
+    token,
+    settingsQuery.data?.hasEnabledDeviceScanners ?? false,
+    {
+      imminent: str('Device_NextScan_Imminent'),
+      nextScanIn: str('Device_NextScan_In'),
+      scanning: str('Device_Scanning'),
+    },
+    () => {
+      // Only acts once the devices query has actually settled at least once
+      // (rows !== undefined) - the SSE connection can legitimately process a
+      // scanning->idle transition before the page's own first devices fetch
+      // has resolved (race, not a timing bug to paper over): calling
+      // refetch() on a query that hasn't completed its initial fetch yet
+      // doesn't issue a second network request - TanStack Query dedupes it
+      // into the already-in-flight one - so "table is empty" must mean
+      // "settled with zero rows", not "hasn't loaded yet" (which needs no
+      // nudge; the initial load already in flight will populate it).
+      const rows = devicesQueryRef.current.data?.devices;
+      if (rows !== undefined && rows.length === 0) {
+        devicesQueryRef.current.refetch();
+      }
+    },
+  );
+
+  // Looked up by ParentMacCell to resolve a parent device's own row (for
+  // its badge/icon/hover data) - only devices on the current page can be
+  // resolved this way, same limitation legacy's cache-only
+  // getDevDataByMac() already has. Lowercased keys, matching the MAC-
+  // casing convention already used elsewhere in this codebase.
+  const macToRow = useMemo(
+    () => new Map((devicesQuery.data?.devices ?? []).map((d) => [String(d.devMac ?? '').toLowerCase(), d])),
+    [devicesQuery.data],
+  );
+
+  const columns: ColumnDef<DeviceRow, unknown>[] = useMemo(() => {
+    const tz = settingsQuery.data?.timezone ?? 'Europe/Berlin';
+    const locale = settingsQuery.data?.uiLocale ?? 'en-GB';
+    // Resolved through STATUS_VISUALS' own labelKey per status (statusVisuals.ts)
+    // rather than hardcoding each "Gen_X" key here again - that module is the
+    // one place the status->key mapping lives. newLabel has no DeviceStatus
+    // of its own (devIsNew is an orthogonal override, not a status) and stays
+    // a direct str() call.
+    const labels = {
+      online: str(STATUS_VISUALS.online.labelKey),
+      flapping: str(STATUS_VISUALS.flapping.labelKey),
+      sleeping: str(STATUS_VISUALS.sleeping.labelKey),
+      archived: str(STATUS_VISUALS.archived.labelKey),
+      down: str(STATUS_VISUALS.down.labelKey),
+      offline: str(STATUS_VISUALS.offline.labelKey),
+      newLabel: str('Gen_New'),
     };
-  }), [visibleOrder, selectedColumns, availableColumns, settingsQuery.data, str]);
+    return visibleOrder.map((fieldIndex, i) => {
+      const field = DEVICE_COLUMN_FIELDS[fieldIndex];
+      // visibleOrder is computed from selectedColumns in the same order
+      // (see computeVisibleColumnOrder), so the i-th visible column's
+      // label key is simply selectedColumns[i] - no reverse lookup needed.
+      const labelKey = selectedColumns[i];
+      return {
+        id: field,
+        accessorFn: (row: DeviceRow) => row[field],
+        header: labelKey ? str(labelKey) : field,
+        enableSorting: true,
+        cell: ({ row }) => {
+          const value = row.original[field];
+          switch (field) {
+            case 'devName':
+            case 'devFQDN':
+              return (
+                <NameCell
+                  value={value}
+                  mac={String(row.original.devMac ?? '')}
+                  naLabel={str('Gen_NA')}
+                  row={row.original}
+                  tz={tz}
+                  locale={locale}
+                  labels={labels}
+                />
+              );
+            case 'devMac':
+              return <MacCell value={value} />;
+            case 'devLastIP':
+              return <LastIpCell value={value} />;
+            case 'devIpLong':
+              return <IpOrderableCell value={value} />;
+            case 'devIcon':
+              return <IconCell value={value} mac={String(row.original.devMac ?? '')} invalidIconLabel={str('Gen_InvalidIcon')} />;
+            case 'devParentMAC':
+              return <ParentMacCell value={value} macToRow={macToRow} tz={tz} locale={locale} labels={labels} />;
+            case 'devFirstConnection':
+            case 'devLastConnection':
+              return <TimestampCell value={value} tz={tz} locale={locale} />;
+            case 'devStatus':
+              return <StatusCell row={row.original} labels={labels} />;
+            case 'devFavorite':
+              return <FavoriteCell value={value} label={str('DevDetail_MainInfo_Favorite')} />;
+            case 'devIsRandomMac':
+              return <RandomMacCell value={value} label={str('DevDetail_EveandAl_RandomMAC')} />;
+            case 'devParentChildrenCount':
+              return (
+                <ChildrenCountCell
+                  value={value}
+                  devType={row.original.devType}
+                  mac={String(row.original.devMac ?? '')}
+                  networkDeviceTypesRaw={settingsQuery.data?.networkDeviceTypesRaw ?? ''}
+                  notNetworkDeviceLabel={str('Device_Table_Not_Network_Device')}
+                />
+              );
+            case 'devCustomProps':
+              return (
+                <CustomPropsCell
+                  value={value}
+                  row={row.original}
+                  token={token}
+                  labels={{
+                    cancel: str('Gen_Cancel'),
+                    delete: str('Gen_Delete'),
+                    okay: str('Gen_Okay'),
+                    deleteTitle: str('DevDetail_button_Delete'),
+                    deleteAsk: str('DevDetail_button_Delete_ask'),
+                  }}
+                  invalidIconLabel={str('Gen_InvalidIcon')}
+                  onDeviceDeleted={() => devicesQueryRef.current.refetch()}
+                />
+              );
+            default:
+              return <RawCell value={value} />;
+          }
+        },
+      };
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visibleOrder, selectedColumns, availableColumns, settingsQuery.data, str, macToRow, token]);
 
   if (authQuery.isLoading) {
     return <p>Loading...</p>;
@@ -296,71 +393,109 @@ export function DevicesPage() {
   const isNonAuthDevicesError = devicesQuery.isError && !(devicesQuery.error instanceof AuthError);
 
   return (
-    <div>
-      <input
-        type="search"
-        aria-label={str('Gen_Search')}
-        value={search}
-        onChange={(e) => {
-          setSearch(e.target.value);
-          setPageIndex(0);
-        }}
-      />
-      {/* Surfaced next to the table, not instead of it - whether or not
-          devicesQuery.data exists for this key (see the comment above the
-          isNonAuthDevicesError assignment) - and deliberately not folded
-          into DeviceDataGrid's isPlaceholderData prop below:
-          that prop also drives `busy`, which disables the sort headers,
-          pager buttons and page-size select - exactly the controls a user
-          would want to use to get off the failing page/sort/search back
-          onto one that still works. Only the real TanStack Query
-          placeholder-data signal should gate those. */}
-      {isNonAuthDevicesError && (
-        <p>
-          {str('Device_LoadError')}{' '}
-          <button type="button" onClick={() => devicesQuery.refetch()}>{str('Gen_Retry')}</button>
-        </p>
-      )}
-      <DeviceDataGrid
-        columns={columns}
-        data={devicesQuery.data?.devices ?? []}
-        totalCount={devicesQuery.data?.dbCount ?? 0}
-        filteredCount={devicesQuery.data?.count ?? 0}
-        sorting={sorting}
-        onSortingChange={(next) => {
-          setSorting(next);
-          if (next.length === 0) return;
-          const { id, desc } = next[0];
-          const index = positionOfField(id, selectedColumns, availableColumns);
-          const dir: 'asc' | 'desc' = desc ? 'desc' : 'asc';
-          sortPositionRef.current = { index, dir };
-          persistSortOrder(window.localStorage, index, dir);
-          setPageIndex(0);
-        }}
-        pageIndex={pageIndex}
-        pageSize={pageSize}
-        pageSizeOptions={pageSizeOptions}
-        onPageIndexChange={setPageIndex}
-        onPageSizeChange={(size) => {
-          setPageSizeState(size);
-          persistPageSize(window.localStorage, size);
-          setPageIndex(0);
-        }}
-        isLoading={devicesQuery.isLoading}
-        isPlaceholderData={devicesQuery.isPlaceholderData}
-        hasError={isNonAuthDevicesError}
-        emptyStateText={str('Device_NoData_Title')}
-        noMatchText={str('Device_NoMatch_Title')}
-        loadingText={str('Loading')}
-        infoText={(from, to, total) => str('Device_Table_info')
-          .replace('_START_', String(from))
-          .replace('_END_', String(to))
-          .replace('_TOTAL_', String(total))}
-        pageSizeLabel={str('Gen_PageSize')}
-        prevPageLabel={str('Gen_Prev')}
-        nextPageLabel={str('Gen_Next')}
-        getRowId={(row) => String(row.devMac ?? '')}
-      />
-    </div>
+    <ToastProvider>
+      <ConfirmDialogProvider>
+        <div>
+          {tilesQuery.data && (
+            <Tiles
+              totals={tilesQuery.data}
+              hideEmptyTiles={settingsQuery.data?.hideEmptyTiles ?? false}
+              shownCards={settingsQuery.data?.shownCards ?? []}
+              str={str}
+            />
+          )}
+          {onlineHistoryQuery.data && (
+            <OnlineHistoryChart
+              rows={onlineHistoryQuery.data}
+              presenceStats={settingsQuery.data?.presenceStats ?? []}
+              tz={settingsQuery.data?.timezone ?? 'Europe/Berlin'}
+              locale={settingsQuery.data?.uiLocale ?? 'en-GB'}
+              str={str}
+            />
+          )}
+          {filtersQuery.data && (
+            <FilterDropdowns
+              rows={filtersQuery.data}
+              columnsFilters={settingsQuery.data?.columnsFilters ?? []}
+              str={str}
+              onFilterChange={(filters) => {
+                setColumnFilters(filters);
+                setPageIndex(0);
+              }}
+            />
+          )}
+          <input
+            type="search"
+            aria-label={str('Gen_Search')}
+            value={search}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setPageIndex(0);
+            }}
+          />
+          {etaLabel && <small className="text-muted" id="nextScanEta">{etaLabel}</small>}
+          {/* Surfaced next to the table, not instead of it - whether or not
+              devicesQuery.data exists for this key (see the comment above the
+              isNonAuthDevicesError assignment) - and deliberately not folded
+              into DeviceDataGrid's isPlaceholderData prop below:
+              that prop also drives `busy`, which disables the sort headers,
+              pager buttons and page-size select - exactly the controls a user
+              would want to use to get off the failing page/sort/search back
+              onto one that still works. Only the real TanStack Query
+              placeholder-data signal should gate those. */}
+          {isNonAuthDevicesError && (
+            <p>
+              {str('Device_LoadError')}{' '}
+              <button type="button" onClick={() => devicesQuery.refetch()}>{str('Gen_Retry')}</button>
+            </p>
+          )}
+          {/* Wraps only DeviceDataGrid, not the search input above - NameCell
+              and ParentMacCell (rendered inside it) are the only consumers of
+              useHoverCardTrigger(). */}
+          <HoverCard>
+            <DeviceDataGrid
+              columns={columns}
+              data={devicesQuery.data?.devices ?? []}
+              totalCount={devicesQuery.data?.dbCount ?? 0}
+              filteredCount={devicesQuery.data?.count ?? 0}
+              sorting={sorting}
+              onSortingChange={(next) => {
+                setSorting(next);
+                if (next.length === 0) return;
+                const { id, desc } = next[0];
+                const index = positionOfField(id, selectedColumns, availableColumns);
+                const dir: 'asc' | 'desc' = desc ? 'desc' : 'asc';
+                sortPositionRef.current = { index, dir };
+                persistSortOrder(window.localStorage, index, dir);
+                setPageIndex(0);
+              }}
+              pageIndex={pageIndex}
+              pageSize={pageSize}
+              pageSizeOptions={pageSizeOptions}
+              onPageIndexChange={setPageIndex}
+              onPageSizeChange={(size) => {
+                setPageSizeState(size);
+                persistPageSize(window.localStorage, size);
+                setPageIndex(0);
+              }}
+              isLoading={devicesQuery.isLoading}
+              isPlaceholderData={devicesQuery.isPlaceholderData}
+              hasError={isNonAuthDevicesError}
+              emptyStateText={str('Device_NoData_Title')}
+              noMatchText={str('Device_NoMatch_Title')}
+              loadingText={str('Loading')}
+              infoText={(from, to, total) => str('Device_Table_info')
+                .replace('_START_', String(from))
+                .replace('_END_', String(to))
+                .replace('_TOTAL_', String(total))}
+              pageSizeLabel={str('Gen_PageSize')}
+              prevPageLabel={str('Gen_Prev')}
+              nextPageLabel={str('Gen_Next')}
+              getRowId={(row) => String(row.devMac ?? '')}
+            />
+          </HoverCard>
+        </div>
+      </ConfirmDialogProvider>
+    </ToastProvider>
   );
 }
