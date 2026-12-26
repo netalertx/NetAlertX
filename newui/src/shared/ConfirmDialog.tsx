@@ -44,19 +44,29 @@ export function ConfirmDialogProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<DialogState | null>(null);
   const resolveRef = useRef<((value: boolean) => void) | null>(null);
 
+  // A request superseding a still-unsettled one must settle that prior
+  // resolver first (as if cancelled) rather than just overwriting the ref -
+  // otherwise its caller's await never resolves, left suspended forever.
+  const settlePending = useCallback(() => {
+    resolveRef.current?.(false);
+    resolveRef.current = null;
+  }, []);
+
   const confirm = useCallback((title: string, message: string, okLabel: string, cancelLabel: string) => (
     new Promise<boolean>((resolve) => {
+      settlePending();
       resolveRef.current = resolve;
       setState({ title, message, okLabel, cancelLabel });
     })
-  ), []);
+  ), [settlePending]);
 
   const alert = useCallback((title: string, message: string, okLabel: string) => (
     new Promise<void>((resolve) => {
+      settlePending();
       resolveRef.current = () => resolve();
       setState({ title, message, okLabel, cancelLabel: null });
     })
-  ), []);
+  ), [settlePending]);
 
   const close = useCallback((result: boolean) => {
     resolveRef.current?.(result);

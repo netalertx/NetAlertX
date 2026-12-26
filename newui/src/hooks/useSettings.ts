@@ -83,10 +83,16 @@ export function useSettings() {
   return useQuery<DeviceSettings>({
     queryKey: ['settings'],
     queryFn: async () => {
-      const [res, pluginsRes] = await Promise.all([
-        fetch(`${QUERY_JSON_PHP_URL}?file=table_settings.json&nocache=${Date.now()}`, { credentials: 'same-origin' }),
-        fetch(`${QUERY_JSON_PHP_URL}?file=plugins.json&nocache=${Date.now()}`, { credentials: 'same-origin' }),
-      ]);
+      // plugins.json's own fetch is kept out of the table_settings.json
+      // Promise.all/throw path below - a rejected fetch() (network failure,
+      // not just a non-2xx status) would otherwise fail the whole settings
+      // load even when table_settings.json itself loaded fine. A failure
+      // here only needs to default hasEnabledDeviceScanners to false, not
+      // take down every other setting with it.
+      const pluginsPromise = fetch(`${QUERY_JSON_PHP_URL}?file=plugins.json&nocache=${Date.now()}`, { credentials: 'same-origin' })
+        .then((r) => r.json())
+        .catch(() => ({ data: [] }));
+      const res = await fetch(`${QUERY_JSON_PHP_URL}?file=table_settings.json&nocache=${Date.now()}`, { credentials: 'same-origin' });
       // A password-protected instance's security.php redirects an
       // unauthenticated request to the login page - fetch follows that
       // transparently (res.ok stays true), and the HTML body fails
@@ -116,7 +122,7 @@ export function useSettings() {
       const rows: SettingsRow[] = body.data;
       const byKey = new Map(rows.map((r) => [r.setKey, r]));
 
-      const pluginsBody = await pluginsRes.json().catch(() => ({ data: [] }));
+      const pluginsBody = await pluginsPromise;
       const plugins: PluginRow[] = Array.isArray(pluginsBody?.data) ? pluginsBody.data : [];
       const hasEnabledDeviceScanners = plugins.some(
         (p) => p.plugin_type === 'device_scanner' && byKey.get(`${p.unique_prefix}_RUN`)?.setValue !== 'disabled',

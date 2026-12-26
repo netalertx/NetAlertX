@@ -116,10 +116,19 @@ export function useScanEta(
   const onScanFinishedRef = useRef(onScanFinished);
   onScanFinishedRef.current = onScanFinished;
 
+  // Bumped on every applyState() call (from either reconcile() or an SSE
+  // event) - lets reconcile() detect that a fresher update already landed
+  // while its own fetch was in flight (it's fired without being awaited, so
+  // it genuinely races the SSE read loop) and skip applying its now-stale
+  // response, which would otherwise overwrite newer SSE-derived state and
+  // could retrigger onScanFinished for a transition already handled.
+  const stateVersionRef = useRef(0);
+
   const applyState = (appState: AppStateLike) => {
     // Ported gate from sse_manager.js's handleStateUpdate()/:196 - only
     // process an update that actually carries scan-timing info.
     if (appState.last_scan_run === undefined && appState.next_scan_time === undefined) return;
+    stateVersionRef.current += 1;
     const currentState = appState.currentState ?? null;
     const justFinishedScanning = currentState === 'Process: Idle' && isScanningState(currentStateRef.current);
     if (appState.next_scan_time !== undefined) nextScanTimeRef.current = appState.next_scan_time ?? nextScanTimeRef.current;
@@ -150,12 +159,19 @@ export function useScanEta(
     const clientId = `client-${Math.random().toString(36).slice(2, 11)}`;
 
     const reconcile = async () => {
+      const versionBefore = stateVersionRef.current;
       try {
         const res = await fetch(`${QUERY_JSON_PHP_URL}?file=app_state.json&nocache=${Date.now()}`, {
           credentials: 'same-origin',
           signal: controller.signal,
         });
         const body = await res.json();
+        // reconcile() is fired without being awaited (see trySSE below), so
+        // it genuinely races the SSE read loop - if a fresher state_update
+        // already landed while this fetch was in flight, applying this now-
+        // stale response would overwrite it and could retrigger
+        // onScanFinished for a transition already handled.
+        if (stateVersionRef.current !== versionBefore) return;
         applyState(body);
       } catch {
         // matches legacy's reconcileState() .fail() handler: log-and-continue, no retry of its own
@@ -209,19 +225,30 @@ export function useScanEta(
           signal: controller.signal,
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        attempts = 0;
         reconcile();
         const reader = res.body?.getReader();
         if (!reader) throw new Error('SSE response has no body reader');
         const decoder = new TextDecoder();
         let buffer = '';
-        while (!cancelled) {
-          const { done, value } = await reader.read();
-          if (done) throw new Error('SSE stream closed');
-          buffer += decoder.decode(value, { stream: true });
-          const events = buffer.split('\n\n');
-          buffer = events[events.length - 1];
-          events.slice(0, -1).forEach(processEvent);
+        // Clearing `attempts` on the response headers alone would let a
+        // backend that returns 200 OK and then immediately closes the
+        // stream keep attempts pinned near 0 forever (each such connection
+        // resets it right before failing) - it would never reach
+        // MAX_SSE_ATTEMPTS, making the polling fallback unreachable. Only
+        // clear it once the connection has stayed open for a sustained
+        // period (reusing SSE_RETRY_DELAY_MS as that threshold).
+        const stableTimeoutId = setTimeout(() => { attempts = 0; }, SSE_RETRY_DELAY_MS);
+        try {
+          while (!cancelled) {
+            const { done, value } = await reader.read();
+            if (done) throw new Error('SSE stream closed');
+            buffer += decoder.decode(value, { stream: true });
+            const events = buffer.split('\n\n');
+            buffer = events[events.length - 1];
+            events.slice(0, -1).forEach(processEvent);
+          }
+        } finally {
+          clearTimeout(stableTimeoutId);
         }
       } catch {
         if (cancelled) return;

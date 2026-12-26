@@ -27,6 +27,18 @@ interface HoverCardContextValue {
   onHoverLeave: () => void;
 }
 
+/** Translated headings for the hover card's field list, resolved through useStrings() by the caller. */
+export interface HoverCardFieldLabels {
+  status: string;
+  ip: string;
+  mac: string;
+  vendor: string;
+  type: string;
+  firstSeen: string;
+  lastSeen: string;
+  relationship: string;
+}
+
 const HoverCardContext = createContext<HoverCardContextValue | null>(null);
 
 /**
@@ -39,9 +51,16 @@ const HoverCardContext = createContext<HoverCardContextValue | null>(null);
  * @param tz - IANA timezone for first/last-seen formatting.
  * @param locale - locale for first/last-seen formatting.
  * @param labels - resolved status-badge labels (see statusBadge.ts).
+ * @param naLabel - resolved fallback for an absent field (reuses Gen_NA, same as NameCell's empty-name fallback).
  * @returns the resolved HoverData for this row.
  */
-export function buildHoverData(row: DeviceRow, tz: string, locale: string, labels: StatusBadgeLabels): HoverData {
+export function buildHoverData(
+  row: DeviceRow,
+  tz: string,
+  locale: string,
+  labels: StatusBadgeLabels,
+  naLabel: string,
+): HoverData {
   const badge = getStatusBadgeParts(
     row.devPresentLastScan as number,
     row.devAlertDown as number,
@@ -54,14 +73,14 @@ export function buildHoverData(row: DeviceRow, tz: string, locale: string, label
   );
   return {
     iconHtml: safeDecodeIconPreview(row.devIcon),
-    name: String(row.devName ?? '') || 'Unknown',
-    ip: String(row.devLastIP ?? '') || 'N/A',
-    mac: String(row.devMac ?? '') || 'N/A',
-    vendor: String(row.devVendor ?? '') || 'Unknown',
-    type: String(row.devType ?? '') || 'Unknown',
-    firstseen: row.devFirstConnection ? localizeTimestamp(row.devFirstConnection, tz, locale) : 'Unknown',
-    lastseen: row.devLastConnection ? localizeTimestamp(row.devLastConnection, tz, locale) : 'Unknown',
-    relationship: String(row.devParentRelType ?? '') || 'Unknown',
+    name: String(row.devName ?? '') || naLabel,
+    ip: String(row.devLastIP ?? '') || naLabel,
+    mac: String(row.devMac ?? '') || naLabel,
+    vendor: String(row.devVendor ?? '') || naLabel,
+    type: String(row.devType ?? '') || naLabel,
+    firstseen: row.devFirstConnection ? localizeTimestamp(row.devFirstConnection, tz, locale) : naLabel,
+    lastseen: row.devLastConnection ? localizeTimestamp(row.devLastConnection, tz, locale) : naLabel,
+    relationship: String(row.devParentRelType ?? '') || naLabel,
     badgeCssClass: badge.cssClass,
     badgeIconClass: badge.iconClass,
     badgeLabel: badge.label,
@@ -117,7 +136,7 @@ export function useHoverCardTrigger() {
  * shared timing/positioning implementation, just triggered per-element
  * rather than via a single document-level listener.
  */
-export function HoverCard({ children }: { children: ReactNode }) {
+export function HoverCard({ children, labels }: { children: ReactNode; labels: HoverCardFieldLabels }) {
   const [data, setData] = useState<HoverData | null>(null);
   const [visible, setVisible] = useState(false);
   const [pos, setPos] = useState({ top: 0, left: 0 });
@@ -144,6 +163,12 @@ export function HoverCard({ children }: { children: ReactNode }) {
     if (clientY + boxHeight + padding > winHeight) {
       top = clientY + window.scrollY - boxHeight - padding;
     }
+    // The flip above only checks the edge it flips toward - a hover near a
+    // corner (or a narrow viewport) can still push the flipped position past
+    // the *opposite* edge, off-screen. Clamp to keep the card fully within
+    // the viewport either way.
+    left = Math.max(window.scrollX, Math.min(left, window.scrollX + winWidth - boxWidth));
+    top = Math.max(window.scrollY, Math.min(top, window.scrollY + winHeight - boxHeight));
     return { top, left };
   }, []);
 
@@ -187,14 +212,14 @@ export function HoverCard({ children }: { children: ReactNode }) {
               <b> {data.name}</b>
             </div>
             <hr />
-            <div className="hover-card-line"><b>Status:</b> <span className={`dt-badge ${data.badgeCssClass}`}><i className={data.badgeIconClass} aria-hidden="true" /> {data.badgeLabel}</span></div>
-            <div className="hover-card-line"><b>IP:</b> {data.ip}</div>
-            <div className="hover-card-line"><b>MAC:</b> {data.mac}</div>
-            <div className="hover-card-line"><b>Vendor:</b> {data.vendor}</div>
-            <div className="hover-card-line"><b>Type:</b> {data.type}</div>
-            <div className="hover-card-line"><b>First seen:</b> {data.firstseen}</div>
-            <div className="hover-card-line"><b>Last seen:</b> {data.lastseen}</div>
-            <div className="hover-card-line"><b>Relationship:</b> <span className={relationshipCssClass(data.relationship)}>{data.relationship}</span></div>
+            <div className="hover-card-line"><b>{labels.status}:</b> <span className={`dt-badge ${data.badgeCssClass}`}><i className={data.badgeIconClass} aria-hidden="true" /> {data.badgeLabel}</span></div>
+            <div className="hover-card-line"><b>{labels.ip}:</b> {data.ip}</div>
+            <div className="hover-card-line"><b>{labels.mac}:</b> {data.mac}</div>
+            <div className="hover-card-line"><b>{labels.vendor}:</b> {data.vendor}</div>
+            <div className="hover-card-line"><b>{labels.type}:</b> {data.type}</div>
+            <div className="hover-card-line"><b>{labels.firstSeen}:</b> {data.firstseen}</div>
+            <div className="hover-card-line"><b>{labels.lastSeen}:</b> {data.lastseen}</div>
+            <div className="hover-card-line"><b>{labels.relationship}:</b> <span className={relationshipCssClass(data.relationship)}>{data.relationship}</span></div>
           </>
         )}
       </div>

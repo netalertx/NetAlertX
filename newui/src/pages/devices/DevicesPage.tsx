@@ -221,6 +221,16 @@ export function DevicesPage() {
   // transition this hook detects is dispatched regardless, but a table that
   // already has rows doesn't need disturbing (PRD's cited reasoning,
   // devices-table.js:181-183).
+  //
+  // A transition arriving before the page's first devices fetch has
+  // resolved can't just be dropped: that first fetch may have been reading
+  // against the DB from before the scan committed (no guarantee a query
+  // in flight observes a commit that lands mid-flight), so "the initial
+  // load will populate it anyway" isn't guaranteed. Instead, record that a
+  // transition happened and resolve it once the first fetch actually
+  // settles - the populated-table case (rows.length > 0) still just clears
+  // the flag with no refetch, matching the behavior above.
+  const pendingScanFinishRef = useRef(false);
   const { etaLabel } = useScanEta(
     token,
     settingsQuery.data?.hasEnabledDeviceScanners ?? false,
@@ -237,14 +247,33 @@ export function DevicesPage() {
       // refetch() on a query that hasn't completed its initial fetch yet
       // doesn't issue a second network request - TanStack Query dedupes it
       // into the already-in-flight one - so "table is empty" must mean
-      // "settled with zero rows", not "hasn't loaded yet" (which needs no
-      // nudge; the initial load already in flight will populate it).
+      // "settled with zero rows", not "hasn't loaded yet" (which needs a
+      // pending flag, not a silent drop - see pendingScanFinishRef above).
       const rows = devicesQueryRef.current.data?.devices;
-      if (rows !== undefined && rows.length === 0) {
+      if (rows === undefined) {
+        pendingScanFinishRef.current = true;
+        return;
+      }
+      if (rows.length === 0) {
         devicesQueryRef.current.refetch();
       }
     },
   );
+
+  // Resolves a transition that arrived while the initial fetch was still
+  // pending (see pendingScanFinishRef above), once that fetch settles.
+  // Reads through devicesQueryRef (not devicesQuery directly) so the effect
+  // only needs devicesQuery.data as a dependency, same reasoning as the
+  // ref's own comment above.
+  useEffect(() => {
+    if (!pendingScanFinishRef.current) return;
+    const rows = devicesQueryRef.current.data?.devices;
+    if (rows === undefined) return;
+    pendingScanFinishRef.current = false;
+    if (rows.length === 0) {
+      devicesQueryRef.current.refetch();
+    }
+  }, [devicesQuery.data]);
 
   // Looked up by ParentMacCell to resolve a parent device's own row (for
   // its badge/icon/hover data) - only devices on the current page can be
@@ -303,13 +332,13 @@ export function DevicesPage() {
             case 'devMac':
               return <MacCell value={value} />;
             case 'devLastIP':
-              return <LastIpCell value={value} />;
+              return <LastIpCell value={value} httpsLabel={str('Systeminfo_Network_Secure_Connection')} />;
             case 'devIpLong':
               return <IpOrderableCell value={value} />;
             case 'devIcon':
               return <IconCell value={value} mac={String(row.original.devMac ?? '')} invalidIconLabel={str('Gen_InvalidIcon')} />;
             case 'devParentMAC':
-              return <ParentMacCell value={value} macToRow={macToRow} tz={tz} locale={locale} labels={labels} />;
+              return <ParentMacCell value={value} macToRow={macToRow} tz={tz} locale={locale} labels={labels} naLabel={str('Gen_NA')} />;
             case 'devFirstConnection':
             case 'devLastConnection':
               return <TimestampCell value={value} tz={tz} locale={locale} />;
@@ -341,6 +370,10 @@ export function DevicesPage() {
                     okay: str('Gen_Okay'),
                     deleteTitle: str('DevDetail_button_Delete'),
                     deleteAsk: str('DevDetail_button_Delete_ask'),
+                    runTriggered: str('Device_CustomProp_RunTriggered'),
+                    deviceDeleted: str('BackDevices_DBTools_DelDev_a'),
+                    unknownError: str('Gen_UnknownError'),
+                    errorPrefix: str('Gen_Error'),
                   }}
                   invalidIconLabel={str('Gen_InvalidIcon')}
                   onDeviceDeleted={() => devicesQueryRef.current.refetch()}
@@ -404,6 +437,15 @@ export function DevicesPage() {
               str={str}
             />
           )}
+          {/* A failed auxiliary panel (tiles/chart/filters) must not just
+              vanish with no trace - the working table below stays usable
+              regardless, but silently omitting the panel is indistinguishable
+              from "nothing to show here" (UX: never omit information). */}
+          {tilesQuery.isError && (
+            <p>{str('Device_LoadError')}{' '}
+              <button type="button" onClick={() => tilesQuery.refetch()}>{str('Gen_Retry')}</button>
+            </p>
+          )}
           {onlineHistoryQuery.data && (
             <OnlineHistoryChart
               rows={onlineHistoryQuery.data}
@@ -412,6 +454,16 @@ export function DevicesPage() {
               locale={settingsQuery.data?.uiLocale ?? 'en-GB'}
               str={str}
             />
+          )}
+          {onlineHistoryQuery.isError && (
+            <p>{str('Device_LoadError')}{' '}
+              <button type="button" onClick={() => onlineHistoryQuery.refetch()}>{str('Gen_Retry')}</button>
+            </p>
+          )}
+          {filtersQuery.isError && (
+            <p>{str('Device_LoadError')}{' '}
+              <button type="button" onClick={() => filtersQuery.refetch()}>{str('Gen_Retry')}</button>
+            </p>
           )}
           {filtersQuery.data && (
             <FilterDropdowns
@@ -452,7 +504,18 @@ export function DevicesPage() {
           {/* Wraps only DeviceDataGrid, not the search input above - NameCell
               and ParentMacCell (rendered inside it) are the only consumers of
               useHoverCardTrigger(). */}
-          <HoverCard>
+          <HoverCard
+            labels={{
+              status: str('Device_TableHead_Status'),
+              ip: str('DevDetail_SessionTable_IP'),
+              mac: str('DevDetail_MainInfo_mac'),
+              vendor: str('Device_TableHead_Vendor'),
+              type: str('Device_TableHead_Type'),
+              firstSeen: str('Device_TableHead_FirstSession'),
+              lastSeen: str('Device_TableHead_LastSession'),
+              relationship: str('Device_TableHead_ParentRelType'),
+            }}
+          >
             <DeviceDataGrid
               columns={columns}
               data={devicesQuery.data?.devices ?? []}

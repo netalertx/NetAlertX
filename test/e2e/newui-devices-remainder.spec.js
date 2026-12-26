@@ -249,8 +249,11 @@ test.describe('Tiles', () => {
     const reactPage = createReactDevicesPage(page);
     await reactPage.open();
 
-    const navigations = [];
-    page.on('framenavigated', (frame) => { if (frame === page.mainFrame()) navigations.push(frame.url()); });
+    // A document-specific marker, set before the click: a real navigation
+    // (full reload) creates a fresh document and loses it; a hash-only SPA
+    // update never would. More direct than relying on framenavigated alone,
+    // which fires for both cases.
+    await page.evaluate(() => { window.__navMarker = true; });
 
     // Clicks the painted .small-box div, not the wrapping <a> - the anchor's
     // own box is 0x0 (a pre-existing legacy quirk, confirmed identical on
@@ -263,12 +266,7 @@ test.describe('Tiles', () => {
     await expect(page.locator('table.dt-table[aria-busy="false"]')).toHaveCount(1, { timeout: 20000 });
 
     expect(page.url()).toMatch(/#down$/);
-    // A real reload re-navigates the frame (not just a hash-only SPA update) -
-    // framenavigated fires for both hash-only and full reloads, so assert the
-    // page actually re-ran its init script path instead (a fresh document):
-    // the table re-reaching aria-busy=false above already proves a full
-    // re-mount occurred, since a hash-only change would never touch it.
-    expect(navigations.length).toBeGreaterThan(0);
+    expect(await page.evaluate(() => window.__navMarker)).toBeUndefined();
   });
 });
 

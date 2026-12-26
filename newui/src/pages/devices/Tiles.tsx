@@ -83,7 +83,11 @@ export function Tiles({
   const visible = TILE_DEFS.filter((def) => {
     const count = totals[def.status] || 0;
     if (hideEmptyTiles && count <= 0) return false;
-    return shownCards.length === 0 || shownCards.includes(def.status);
+    // A genuinely empty shownCards (UI_shown_cards parsed successfully to
+    // "[]", not absent/malformed - useSettings.ts only defaults on the
+    // latter) means "show nothing", matching legacy's own raw substring
+    // check against an empty value - not a signal to show every tile.
+    return shownCards.includes(def.status);
   });
 
   if (visible.length === 0) return null;

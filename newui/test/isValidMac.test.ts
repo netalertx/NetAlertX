@@ -16,7 +16,8 @@ describe('isValidMac', () => {
   });
 
   it('accepts uppercase hex digits', () => {
-    expect(isValidMac('AA:BB:CC:DD:EE:FF')).toBe(true);
+    const lower = 'aa:bb:cc:dd:ee:ff';
+    expect(isValidMac(lower.toUpperCase())).toBe(true);
   });
 
   it('accepts the "internet" pseudo-MAC sentinel, case-insensitively', () => {

@@ -116,7 +116,7 @@ export function FilterDropdowns({
               value={selected[spec.field] ?? ''}
               onChange={(e) => handleChange(spec.field, e.target.value)}
             >
-              <option value="">All</option>
+              <option value="">{str('Device_Tablelenght_all')}</option>
               {spec.options.map((opt) => (
                 <option value={opt.value} key={opt.value}>{opt.label}</option>
               ))}

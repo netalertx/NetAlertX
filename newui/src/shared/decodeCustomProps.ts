@@ -78,7 +78,13 @@ export function resolveDeviceWildcards(
 function flattenPropGroup(propGroup: unknown[]): Record<string, unknown> {
   const propMap: Record<string, unknown> = {};
   propGroup.forEach((prop) => {
-    const [key, value] = Object.entries(prop as object)[0] ?? [];
+    // A malformed payload (hand-edited or corrupted devCustomProps) can
+    // contain a null, primitive, or array entry where a single-key object
+    // is expected - Object.entries(null) throws, and the other two shapes
+    // produce meaningless keys rather than a real CUSTPROP_* one. Skip
+    // anything that isn't a plain object instead of crashing the row.
+    if (typeof prop !== 'object' || prop === null || Array.isArray(prop)) return;
+    const [key, value] = Object.entries(prop)[0] ?? [];
     if (key !== undefined) propMap[key] = value;
   });
   return propMap;

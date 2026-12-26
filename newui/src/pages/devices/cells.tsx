@@ -43,7 +43,7 @@ export function NameCell({
       <a
         href={`deviceDetails.php?mac=${mac}`}
         data-mac={mac}
-        onMouseEnter={(e) => hover.onHoverEnter(buildHoverData(row, tz, locale, labels), e)}
+        onMouseEnter={(e) => hover.onHoverEnter(buildHoverData(row, tz, locale, labels, naLabel), e)}
         onMouseMove={hover.onHoverMove}
         onMouseLeave={hover.onHoverLeave}
       >
@@ -63,13 +63,13 @@ export function MacCell({ value }: { value: unknown }) {
  * http:// and https:// (lock-icon) links opening in a new tab. `anonymizeIp`
  * is an unstyled CSS hook, ported for a user's own custom stylesheet.
  */
-export function LastIpCell({ value }: { value: unknown }) {
+export function LastIpCell({ value, httpsLabel }: { value: unknown; httpsLabel: string }) {
   if (isEmpty(value)) return null;
   const ip = String(value);
   return (
     <div className="anonymizeIp alignRight">
       <a href={`http://${ip}`} className="pointer" target="_blank" rel="noreferrer">{ip}</a>{' '}
-      <a href={`https://${ip}`} className="pointer" target="_blank" rel="noreferrer">
+      <a href={`https://${ip}`} className="pointer" target="_blank" rel="noreferrer" aria-label={httpsLabel}>
         <i className="fa fa-lock" aria-hidden="true" />
       </a>
     </div>
@@ -108,13 +108,14 @@ export function IconCell({ value, mac, invalidIconLabel }: { value: unknown; mac
  * card, same as NameCell.
  */
 export function ParentMacCell({
-  value, macToRow, tz, locale, labels,
+  value, macToRow, tz, locale, labels, naLabel,
 }: {
   value: unknown;
   macToRow: Map<string, DeviceRow>;
   tz: string;
   locale: string;
   labels: StatusBadgeLabels;
+  naLabel: string;
 }) {
   const mac = String(value ?? '');
   const hover = useHoverCardTrigger();
@@ -142,7 +143,7 @@ export function ParentMacCell({
         href={badge.url}
         target="_blank"
         rel="noreferrer"
-        onMouseEnter={(e) => hover.onHoverEnter(buildHoverData(target, tz, locale, labels), e)}
+        onMouseEnter={(e) => hover.onHoverEnter(buildHoverData(target, tz, locale, labels, naLabel), e)}
         onMouseMove={hover.onHoverMove}
         onMouseLeave={hover.onHoverLeave}
       >
@@ -223,13 +224,21 @@ export function ChildrenCountCell({
   return <span title={notNetworkDeviceLabel}>✕</span>;
 }
 
-/** Labels CustomPropsCell needs for its delete/info dialogs, resolved through useStrings() by the caller. */
+/** Labels CustomPropsCell needs for its delete/info dialogs and action-result toasts, resolved through useStrings() by the caller. */
 export interface CustomPropsLabels {
   cancel: string;
   delete: string;
   okay: string;
   deleteTitle: string;
   deleteAsk: string;
+  /** Shown on a successful run_plugin call - "_NAME_" is replaced with the action's name/prefix. */
+  runTriggered: string;
+  /** Shown on a successful delete_dev call. */
+  deviceDeleted: string;
+  /** Fallback when the backend's response carries no specific error message. */
+  unknownError: string;
+  /** Prefix for a thrown/network error (e.g. "Error: <message>"). */
+  errorPrefix: string;
 }
 
 /**
@@ -276,9 +285,14 @@ export function CustomPropsCell({
             headers: { Authorization: `Bearer ${token}` },
           });
           const body = await res.json().catch(() => ({}));
-          showToast(body.success ? `Run triggered for ${propAction.name || propAction.args}` : (body.error || 'Unknown error'), !body.success);
+          showToast(
+            body.success
+              ? labels.runTriggered.replace('_NAME_', propAction.name || propAction.args)
+              : (body.error || labels.unknownError),
+            !body.success,
+          );
         } catch (e) {
-          showToast(`Error: ${e instanceof Error ? e.message : String(e)}`, true);
+          showToast(`${labels.errorPrefix} ${e instanceof Error ? e.message : String(e)}`, true);
         }
         break;
       }
@@ -291,10 +305,23 @@ export function CustomPropsCell({
             headers: { Authorization: `Bearer ${token}` },
           });
           const body = await res.json().catch(() => ({}));
-          showToast(body.success ? 'Device deleted successfully' : (body.error || 'Unknown error'), !body.success);
-          if (body.success) onDeviceDeleted();
+          showToast(body.success ? labels.deviceDeleted : (body.error || labels.unknownError), !body.success);
+          if (body.success) {
+            onDeviceDeleted();
+            // Mirrors legacy's deleteDeviceByMac() success handler
+            // (device.js:34) - the delete endpoint itself only removes the
+            // DB row (device_instance.py's deleteDeviceByMAC()); without
+            // this, the static JSON snapshots other consumers read (a SYNC
+            // pull, the legacy inventory export) keep the deleted device
+            // until the next periodic update_api() tick, not immediately.
+            fetch(`${API_BASE}/logs/add-to-execution-queue`, {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+              body: JSON.stringify({ action: 'update_api|devices,appevents' }),
+            }).catch(() => {});
+          }
         } catch (e) {
-          showToast(`Error: ${e instanceof Error ? e.message : String(e)}`, true);
+          showToast(`${labels.errorPrefix} ${e instanceof Error ? e.message : String(e)}`, true);
         }
         break;
       }
