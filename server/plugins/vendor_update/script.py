@@ -11,7 +11,7 @@ sys.path.extend([f"{INSTALL_PATH}/server/plugins", f"{INSTALL_PATH}/server"])
 from plugin_helper import Plugin_Objects, handleEmpty  # noqa: E402 [flake8 lint suppression]
 from logger import mylog, Logger  # noqa: E402 [flake8 lint suppression]
 from helper import get_setting_value  # noqa: E402 [flake8 lint suppression]
-from const import logPath, applicationPath, NULL_EQUIVALENTS_SQL  # noqa: E402 [flake8 lint suppression]
+from const import logPath, NULL_EQUIVALENTS_SQL  # noqa: E402 [flake8 lint suppression]
 from scan.device_handling import query_MAC_vendor  # noqa: E402 [flake8 lint suppression]
 import conf  # noqa: E402 [flake8 lint suppression]
 from pytz import timezone  # noqa: E402 [flake8 lint suppression]
@@ -28,6 +28,8 @@ pluginName = 'VNDRPDT'
 LOG_PATH = logPath + '/plugins'
 LOG_FILE = os.path.join(LOG_PATH, f'script.{pluginName}.log')
 RESULT_FILE = os.path.join(LOG_PATH, f'last_result.{pluginName}.log')
+
+UPDATE_TIMEOUT = 540
 
 
 def main():
@@ -53,19 +55,18 @@ def main():
 # Update device vendors database
 # ===============================================================================
 def update_vendor_database():
+    """Run the IEEE OUI update script and log, without raising, a failed or timed-out run."""
 
-    # Update vendors DB (iab oui)
     mylog('verbose', ['    Updating vendors DB (iab & oui)'])
-    update_args = ['sh', applicationPath + '/services/update_vendors.sh']
+    scripts_dir = os.getenv('SYSTEM_SERVICES_SCRIPTS', '/services/scripts')
+    update_args = ['bash', os.path.join(scripts_dir, 'update_vendors.sh')]
 
-    # Execute command
     try:
-        # try runnning a subprocess safely
-        subprocess.check_output(update_args)
+        subprocess.run(update_args, check=True, capture_output=True, text=True, timeout=UPDATE_TIMEOUT)
     except subprocess.CalledProcessError as e:
-        # An error occured, handle it
-        mylog('verbose', ['    FAILED: Updating vendors DB, set LOG_LEVEL=debug for more info'])
-        mylog('verbose', [e.output])
+        mylog('minimal', ['    FAILED: Updating vendors DB (exit ', e.returncode, '): ', (e.stderr or e.output or '').strip()])
+    except subprocess.TimeoutExpired:
+        mylog('minimal', [f'    FAILED: Updating vendors DB timed out after {UPDATE_TIMEOUT}s'])
 
 
 # ------------------------------------------------------------------------------
