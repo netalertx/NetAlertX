@@ -129,7 +129,12 @@ function saveSettings()
               $val = encode_python_string($settingValue);
               $txt .= $setKey . "='" . $val . "'\n";
           } elseif ($dataType == 'integer') {
-              $txt .= $setKey . "=" . $settingValue . "\n";
+              // An empty or invalid number makes app.conf invalid Python, and the backend can't start.
+              if (!is_numeric($settingValue)) {
+                  echo "🔴 Error: " . $setKey . " must be a number. Settings were not saved.";
+                  return;
+              }
+              $txt .= $setKey . "=" . ($settingValue + 0) . "\n"; // + 0 drops leading zeros
           } elseif ($dataType == 'none') {
               $txt .= $setKey . "=''\n";
           } elseif ($dataType == 'json') {
