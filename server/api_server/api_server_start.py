@@ -8,7 +8,7 @@ from datetime import timedelta
 
 # flake8: noqa: E402
 
-from flask import Flask, redirect, request, jsonify, url_for, Response
+from flask import Flask, g, redirect, request, jsonify, url_for, Response
 from models.device_instance import DeviceInstance  # noqa: E402
 from models.device_history_instance import DevicesHistoryInstance  # noqa: E402
 from flask_cors import CORS
@@ -18,12 +18,16 @@ from werkzeug.exceptions import HTTPException
 INSTALL_PATH = os.getenv("NETALERTX_APP", "/app")
 sys.path.extend([f"{INSTALL_PATH}/server/plugins", f"{INSTALL_PATH}/server"])
 
-from logger import mylog  # noqa: E402 [flake8 lint suppression]
+from logger import mylog, sanitize_for_log  # noqa: E402 [flake8 lint suppression]
 from helper import get_setting_value, get_env_setting_value, getBuildTimeStampAndVersion  # noqa: E402 [flake8 lint suppression]
 from db.db_helper import get_date_from_period  # noqa: E402 [flake8 lint suppression]
 from app_state import updateState  # noqa: E402 [flake8 lint suppression]
 from utils.datetime_utils import timeNowUTC  # noqa: E402 [flake8 lint suppression]
 from auth.manager import AuthManager  # noqa: E402 [flake8 lint suppression]
+# Imported as a module alias because `create_session` here is the *device*
+# session endpoint, a completely unrelated concept to a browser session.
+from auth import session as auth_session  # noqa: E402 [flake8 lint suppression]
+from auth.session import SessionStatus, admin_principal  # noqa: E402 [flake8 lint suppression]
 
 from .graphql_endpoint import devicesSchema  # noqa: E402 [flake8 lint suppression]
 from .history_endpoint import delete_online_history  # noqa: E402 [flake8 lint suppression]
@@ -70,6 +74,7 @@ from .mcp_endpoint import (
     openapi_spec,
     get_openapi_spec,
 )
+from . import cors_utils  # noqa: E402 [flake8 lint suppression]
 # validation and schemas for MCP v2
 from .openapi.validation import validate_request  # noqa: E402 [flake8 lint suppression]
 from .openapi.schemas import (  # noqa: E402 [flake8 lint suppression]
@@ -108,6 +113,7 @@ from .openapi.schemas import (  # noqa: E402 [flake8 lint suppression]
     LanguagesResponse,
     PluginStatsResponse,
     LoginRequest, LoginResponse,
+    SessionStatusResponse,
 )
 
 from .sse_endpoint import (  # noqa: E402 [flake8 lint suppression]
@@ -125,7 +131,29 @@ _failed_logins_lock = threading.Lock()
 _failed_logins: dict[str, list[float]] = {}  # IP -> list of failure timestamps
 _MAX_FAILED_ATTEMPTS = 5
 _LOCKOUT_WINDOW_SECONDS = 300  # 5 minutes
-_TRUSTED_LOGIN_PROXIES = frozenset({"127.0.0.1", "::1"})
+# Same trusted-local-proxy set the session cookie's Secure/Origin decisions
+# use, kept as one definition rather than two that can drift apart.
+_TRUSTED_LOGIN_PROXIES = auth_session.TRUSTED_LOCAL_PROXIES
+
+# Required on every cookie-authenticated request. A cross-site form post or
+# simple cross-site fetch cannot set an arbitrary header without the target
+# granting CORS permission, so its presence is an independent CSRF control
+# alongside SameSite=Strict and the Origin checks.
+UI_CSRF_HEADER = "X-NetAlertX-UI"
+
+
+def _has_ui_csrf_header() -> bool:
+    """Return whether the request carries the custom header cookie auth requires."""
+    return bool(request.headers.get(UI_CSRF_HEADER, "").strip())
+
+
+def _is_password_protection_enabled() -> bool:
+    """Return the server-side SETPWD_enable_password value.
+
+    Read from settings only - never from anything the browser supplies, since
+    this decides whether a password is checked at all.
+    """
+    return bool(get_setting_value("SETPWD_enable_password"))
 
 
 def _get_login_client_ip() -> str:
@@ -188,6 +216,49 @@ def _try_reserve_login_attempt(ip: str) -> bool:
         return True
 
 
+def _request_effective_origin() -> str:
+    """Return the origin of the page a same-origin browser request came from.
+
+    Built from this same request's own ``Host`` plus the scheme the trusted
+    local proxy reported, so it is always a comparison of the request against
+    itself - no canonical-URL setting, and correct for localhost, a LAN IP and
+    a real hostname alike.
+    """
+    scheme = "https" if auth_session.is_secure_request(request) else "http"
+    return f"{scheme}://{request.host}".rstrip("/")
+
+
+def _is_allowed_login_origin() -> bool:
+    """Validate the Origin header on the credential-free login endpoint.
+
+    A request with no Origin at all (a script, or the legacy PHP relay) is
+    allowed - only a browser sets it. A present Origin must either match the
+    request's own effective origin, or be a deliberately configured foreign
+    origin. A literal ``"*"`` in the configured list is never read as "accept
+    anything" here: a wildcard CORS entry and an open login-origin check are
+    not the same risk tolerance.
+    """
+    origin = request.headers.get("Origin", "").strip().rstrip("/")
+    if not origin:
+        return True
+    if origin == _request_effective_origin():
+        return True
+    return origin in {configured for configured in _cors_origins if configured != "*"}
+
+
+def _session_response(body: dict):
+    """Return *body* as a 200 response carrying a freshly issued session cookie.
+
+    The cookie's identity is always the one recognised admin, never a value
+    taken from the request - letting a caller choose the identity the server
+    then trusts would be a privilege-escalation path the moment a second
+    identity ever exists.
+    """
+    response = jsonify(body)
+    auth_session.set_session_cookie(response, auth_session.create_session(admin_principal()), request)
+    return response, 200
+
+
 @app.errorhandler(500)
 @app.errorhandler(Exception)
 def handle_500_error(e):
@@ -202,53 +273,132 @@ def handle_500_error(e):
     }), 500
 
 
-# Parse CORS origins from environment or use safe defaults
-_cors_origins_env = os.environ.get("CORS_ORIGINS", "")
-_cors_origins = [
-    origin.strip().rstrip("/")
-    for origin in _cors_origins_env.split(",")
-    if origin.strip() and (origin.strip().startswith("http://") or origin.strip().startswith("https://"))
+# Localhost ports commonly used in development, applied when nothing is
+# configured. The literal "*" entry keeps today's permissive behaviour; it is
+# a known, deliberately deferred weakness rather than an oversight - see the
+# CORS_ORIGINS setting's own description for the migration note operators see.
+_DEFAULT_CORS_ORIGINS = [
+    "http://localhost:20211",
+    "http://localhost:20212",
+    "http://127.0.0.1:20211",
+    "http://127.0.0.1:20212",
+    "*"                          #  Allow all origins as last resort
 ]
-# Default to localhost ports commonly used in development if not configured
-if not _cors_origins:
-    _cors_origins = [
-        "http://localhost:20211",
-        "http://localhost:20212",
-        "http://127.0.0.1:20211",
-        "http://127.0.0.1:20212",
-        "*"                          #  Allow all origins as last resort
-    ]
 
-CORS(
-    app,
-    resources={r"/*": {"origins": _cors_origins}},
-    supports_credentials=True,
-    allow_headers=[
-        "Authorization",
-        "Content-Type",
-        "Accept",
-        "Origin",
-        "X-Requested-With",
-        "Mcp-Session-Id",
-        "MCP-Protocol-Version",
-        "Last-Event-ID",
-    ],
-    expose_headers=[
-        "Mcp-Session-Id",
-        "MCP-Protocol-Version",
-    ],
-    methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"]
-)
+# -------------------------------------------------------------------------------
+# Module-import-time settings hazard - read before adding any new global here.
+#
+# This module is imported transitively from __main__.py (via `from api import
+# ...` -> `from api_server.api_server_start import start_server`) at the very
+# top of that file, before importConfigs() has ever run. conf.mySettings is
+# still empty and table_settings.json (apiPath, tmpfs) does not exist yet on a
+# fresh boot, so get_setting_value() for anything not yet cached resolves to
+# its bare default at this point, silently, with no exception.
+#
+# A bare module-level assignment from get_setting_value()/os.environ.get() is
+# therefore never safe here if the value matters - it freezes whatever the
+# default happened to be for the rest of the process's life.
+#
+# Anything that genuinely needs a Settings-UI value as global/module state
+# belongs in _configure_after_settings_ready() below, called once from
+# start_server() - after importConfigs() has run, strictly before the first
+# request can arrive. See that function for the current members.
+# -------------------------------------------------------------------------------
+
+#: Resolved allowed-origin list. Replaced by configure_cors() once user
+#: settings are available; the import-time value is the unconfigured default.
+_cors_origins = list(_DEFAULT_CORS_ORIGINS)
+
+
+def _resolve_cors_origins():
+    """Return the configured allowed-origin list - fails closed, never reopens to the dev defaults.
+
+    The actual parsing is shared with mcp_endpoint.py's own, stricter Origin
+    check (cors_utils.parse_configured_origins()). Deliberately does not
+    fall back to _DEFAULT_CORS_ORIGINS when the configured value parses to
+    empty: the untouched ccd() default is itself "*" (CORS_ORIGINS's own
+    registered default_value, Decision B's staged rollout), which already
+    parses non-empty on its own - so reaching an empty result here always
+    means an operator has already configured something that filtered down
+    to nothing (an explicit empty list, meaning "allow no cross-origin
+    access", or a malformed/scheme-less entry). Falling back to the
+    permissive default in either case would silently invert a deliberate
+    lockdown into the most open possible config, or turn a typo into a
+    security hole instead of surfacing it.
+    """
+    return cors_utils.parse_configured_origins()
+
+
+def _configure_after_settings_ready():
+    """Run every settings-dependent global's setup, exactly once, from start_server().
+
+    The single named checkpoint for the hazard documented above _cors_origins:
+    anything in this file that reads a Settings-UI value into module/global
+    state must happen here, never as a bare module-level assignment. Current
+    members, in order:
+
+    - auth_session.load_session_secret() - resolve/generate the browser-session
+      signing secret before a single request can arrive.
+    - configure_cors() - the cross-origin policy, which needs the same ordering
+      for the same reason (see its own docstring for the mechanism).
+
+    Called once from start_server(), guarded by the same graphQLServerStarted
+    check that already ensures start_server()'s body only runs once per process.
+    """
+    auth_session.load_session_secret()
+    configure_cors()
+
+
+def configure_cors():
+    """Apply the cross-origin policy to the Flask app.
+
+    Called once from _configure_after_settings_ready(), not at import time:
+    the settings table this reads lives on tmpfs and does not exist yet while
+    this module is being imported, so an import-time read could never see a
+    configured value. Nothing can reach the app before start_server() starts
+    serving, so this is still strictly before the first request. Flask-CORS
+    is configured once here, which is why changing the setting needs a restart.
+    """
+    global _cors_origins
+    _cors_origins = _resolve_cors_origins()
+
+    CORS(
+        app,
+        resources={r"/*": {"origins": _cors_origins}},
+        supports_credentials=True,
+        allow_headers=[
+            "Authorization",
+            "Content-Type",
+            "Accept",
+            "Origin",
+            "X-Requested-With",
+            "Mcp-Session-Id",
+            "MCP-Protocol-Version",
+            "Last-Event-ID",
+            UI_CSRF_HEADER,
+        ],
+        expose_headers=[
+            "Mcp-Session-Id",
+            "MCP-Protocol-Version",
+        ],
+        methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"]
+    )
 
 # -------------------------------------------------------------------------------
 # MCP bridge variables + helpers
 # -------------------------------------------------------------------------------
 
-BACKEND_PORT = get_setting_value("GRAPHQL_PORT")
-API_BASE_URL = f"http://localhost:{BACKEND_PORT}"
-
 
 def is_authorized():
+    """Authorize a request via either the machine Bearer token or a session cookie.
+
+    Precedence keys off which credential is actually *presented*, not on
+    whether the cookie happens to be valid: an ``Authorization`` header, when
+    present at all, is validated exactly as it always has been (including its
+    alert on failure), so a machine caller is never affected by cookie state.
+    The cookie branch runs only when no ``Authorization`` header was offered,
+    and distinguishes a routine expiry (quiet) from a forged value (alerts).
+    """
     # Allow OPTIONS requests (preflight) without auth
     if request.method == "OPTIONS":
         return True
@@ -259,17 +409,46 @@ def is_authorized():
         mylog("minimal", ["[api] CRITICAL: API_TOKEN is not configured. Access denied."])
         return False
 
-    # Only the Authorization header is trusted on general routes - a query-string
-    # token is far more likely to end up in server/proxy access logs, browser
-    # history, or a Referer header than a header value. The deliberate exception
-    # (/mcp Streamable HTTP transport) calls check_mcp_auth() directly below.
-    if not check_mcp_auth(min_token_len=1, allow_query_token=False):
-        msg = "[api] Unauthorized access attempt - make sure your GRAPHQL_PORT and API_TOKEN settings are correct."
-        write_notification(msg, "alert")
-        mylog("verbose", [msg])
+    # Presence of the header - not whether its value happens to be valid - is
+    # what decides the branch, so a machine caller's request never depends on
+    # cookie state, and an explicitly supplied but wrong token is still
+    # rejected and flagged rather than being overridden by a valid cookie.
+    if "Authorization" in request.headers:
+        # Only the Authorization header is trusted on general routes - a query-string
+        # token is far more likely to end up in server/proxy access logs, browser
+        # history, or a Referer header than a header value. The deliberate exception
+        # (/mcp Streamable HTTP transport) calls check_mcp_auth() directly below.
+        if not check_mcp_auth(min_token_len=1, allow_query_token=False):
+            msg = "[api] Unauthorized access attempt - make sure your GRAPHQL_PORT and API_TOKEN settings are correct."
+            write_notification(msg, "alert")
+            mylog("verbose", [msg])
+            return False
+        return True
+
+    result = auth_session.get_session_from_request(request)
+
+    if result.status is SessionStatus.VALID:
+        if not _has_ui_csrf_header():
+            mylog("verbose", [f"[api] Cookie-authenticated request without the required {UI_CSRF_HEADER} header. Access denied."])
+            return False
+        # Not read anywhere yet - deliberately available on g for a future
+        # multi-user/role story (same forward-compat reasoning as Principal's
+        # own roles field) so that story can read an already-populated
+        # request-scoped value instead of forcing every cookie-authenticated
+        # route handler to re-derive it from the request.
+        g.principal = result.principal
+        return True
+
+    if result.status is SessionStatus.EXPIRED:
+        # A session ageing out is routine and expected - alerting here would
+        # spam a notification on every background poll from an idle tab.
+        mylog("verbose", ["[api] Session cookie has expired. Access denied."])
         return False
 
-    return True
+    msg = "[api] Unauthorized access attempt - make sure your GRAPHQL_PORT and API_TOKEN settings are correct."
+    write_notification(msg, "alert")
+    mylog("verbose", [msg])
+    return False
 
 
 @app.route('/mcp', methods=['GET', 'POST', 'DELETE', 'OPTIONS'])
@@ -2127,10 +2306,26 @@ def sync_endpoint_post(payload=None):
     description="Authenticate via the active provider and return the provider used.",
     request_model=LoginRequest,
     response_model=LoginResponse,
-    tags=["auth"],
-    auth_callable=is_authorized
+    tags=["auth"]
 )
 def login(payload=None):
+    """Authenticate a browser and issue a signed session cookie.
+
+    Deliberately not gated by is_authorized() - an auth endpoint cannot
+    require the credential it exists to establish. Its protection is the
+    Origin check and the per-IP rate limiter, both of which run before the
+    potentially expensive provider call.
+    """
+    if not _is_allowed_login_origin():
+        mylog("minimal", [f"[auth] Rejected login attempt from disallowed origin {sanitize_for_log(request.headers.get('Origin', ''))}"])
+        return jsonify(
+            {
+                "success": False,
+                "message": "Origin not allowed",
+                "error": "Forbidden",
+            }
+        ), 403
+
     client_ip = _get_login_client_ip()
 
     if not _try_reserve_login_attempt(client_ip):
@@ -2143,20 +2338,38 @@ def login(payload=None):
             }
         ), 429
 
-    username = (payload.username or "admin").strip() if payload is not None else "admin"
+    # Password protection disabled: issue a session with no credential checked
+    # at all. This is the faithful migration of the legacy behaviour (anyone who
+    # can reach the app is treated as authenticated) and is NOT an alternative
+    # "secure" login - with it on, the cookie issued here is accepted on every
+    # protected route in place of API_TOKEN. The identity is always the one
+    # recognised admin, never a username the caller supplied.
+    if not _is_password_protection_enabled():
+        _clear_failed_logins(client_ip)
+        mylog("minimal", ["[auth] Password protection is disabled - issuing a session without checking a credential"])
+        return _session_response(
+            {
+                "success": True,
+                "message": "Authentication successful",
+                "username": admin_principal().username,
+                "provider": "local",
+            }
+        )
+
+    username = (payload.username or admin_principal().username).strip() if payload is not None else admin_principal().username
     password = payload.password if payload is not None else ""
 
     result = AuthManager().authenticate(username, password)
     if result.success:
         _clear_failed_logins(client_ip)
-        return jsonify(
+        return _session_response(
             {
                 "success": True,
                 "message": "Authentication successful",
                 "username": result.username,
                 "provider": result.provider,
             }
-        ), 200
+        )
 
     return jsonify(
         {
@@ -2165,6 +2378,80 @@ def login(payload=None):
             "error": "Invalid credentials",
         }
     ), 401
+
+
+@app.route("/api/auth/logout", methods=["POST"])
+@validate_request(
+    operation_id="logout",
+    summary="Logout",
+    description="Clear this browser's session cookie.",
+    response_model=BaseResponse,
+    tags=["auth"]
+)
+def logout(payload=None):
+    """Expire this browser's own session cookie.
+
+    Clears one browser's copy only. The signed value itself stays verifiable
+    until its embedded expiry passes or the signing secret is rotated - there
+    is no server-side session record to delete, so this is a UX affordance,
+    not a revocation mechanism.
+
+    Deliberately not gated by is_authorized(): clearing a cookie that is
+    already missing or expired is a harmless no-op, not something that needs
+    a valid credential to perform, and an ordinary logged-out visitor
+    clicking "sign out" (e.g. a UI race, or a second tab) must not alert.
+    Still requires the CSRF header on its own - that check guards against a
+    forged cross-site logout request, an orthogonal concern from whether the
+    credential being cleared is itself valid, so it isn't dropped along with
+    is_authorized(). Uses the same narrower-than-is_authorized() alerting
+    policy auth_session_status() already established: MISSING/EXPIRED are
+    this endpoint's routine shape and stay quiet, INVALID (a tampered
+    cookie) is still a distinguishable forgery signal worth flagging.
+    """
+    if not _has_ui_csrf_header():
+        return jsonify({"success": False, "message": "Missing required header", "error": "Forbidden"}), 403
+
+    result = auth_session.get_session_from_request(request)
+    if result.status is SessionStatus.INVALID:
+        msg = "[api] Tampered or malformed session cookie presented to the logout endpoint."
+        write_notification(msg, "alert")
+        mylog("verbose", [msg])
+
+    response = jsonify({"success": True, "message": "Signed out"})
+    auth_session.clear_session(response, request)
+    return response, 200
+
+
+@app.route("/api/auth/session", methods=["GET"])
+@validate_request(
+    operation_id="auth_session",
+    summary="Session Status",
+    description="Report whether the request carries a valid session cookie.",
+    response_model=SessionStatusResponse,
+    tags=["auth"]
+)
+def auth_session_status(payload=None):
+    """Report whether this browser currently holds a valid session.
+
+    Exempt from is_authorized() because an unauthenticated visitor hitting it
+    is its entire normal use case. Alerting is deliberately narrower than
+    is_authorized()'s: a missing or expired cookie is the routine shape of
+    this call, while a tampered one is still a distinguishable "someone is
+    trying to forge a session" signal worth flagging. success is always
+    true here - the check itself completed - distinct from authenticated,
+    which is the (possibly negative) answer it found.
+    """
+    result = auth_session.get_session_from_request(request)
+
+    if result.status is SessionStatus.VALID:
+        return jsonify({"success": True, "authenticated": True, "username": result.principal.username}), 200
+
+    if result.status is SessionStatus.INVALID:
+        msg = "[api] Tampered or malformed session cookie presented to the session status endpoint."
+        write_notification(msg, "alert")
+        mylog("verbose", [msg])
+
+    return jsonify({"success": True, "authenticated": False}), 200
 
 
 @app.route("/auth", methods=["GET"])
@@ -2343,6 +2630,13 @@ def start_server(graphql_port, app_state):
 
     if app_state.graphQLServerStarted == 0:
         mylog("verbose", [f"[graphql endpoint] Starting on port: {graphql_port}"])
+
+        # Every settings-dependent global gets set up here, once, after
+        # importConfigs() has run and strictly before the first request can
+        # arrive - see _configure_after_settings_ready()'s own docstring and
+        # the banner comment above _cors_origins for why this can't happen at
+        # module-import time instead.
+        _configure_after_settings_ready()
 
         # werkzeug's own per-request logger (the one app.run() below installs
         # a WSGIRequestHandler against) logs the raw request line, query

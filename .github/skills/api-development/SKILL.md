@@ -23,16 +23,16 @@ Flask app: `server/api_server/api_server_start.py`
 - `/dbquery` - Database queries
 - `/metrics` - Prometheus metrics
 - `/sync` - Synchronization
+- `/api/auth/login`, `/api/auth/logout`, `/api/auth/session` - session-cookie login/logout/probe (exempt from the gate below - a signed-out caller must be able to reach them)
 
 ## Authorization
 
-All routes require header:
+`is_authorized()` (`api_server_start.py`) accepts either credential, keyed on which one the request actually presents:
 
-```
-Authorization: Bearer <API_TOKEN>
-```
+- **Machine/Bearer**: `Authorization: Bearer <API_TOKEN>` header. Checked whenever that header is present at all, regardless of cookie state. Retrieve the token via `get_setting_value('API_TOKEN')`.
+- **Browser/session cookie**: no `Authorization` header, a valid session cookie (issued by `/api/auth/login`, verified by `server/auth/session.py`), and the required `X-NetAlertX-UI` CSRF header on the request. This is the `newui/` frontend's path - it never has a Bearer token to send.
 
-Retrieve token via `get_setting_value('API_TOKEN')`.
+Add a new route to the existing gate; do not invent a third credential check.
 
 ## Response Contract
 

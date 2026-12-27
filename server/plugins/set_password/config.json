@@ -69,7 +69,7 @@
       "description": [
         {
           "language_code": "en_us",
-          "string": "When enabled a login dialog is displayed. If facing issues, you can always disable the login by setting <code>SETPWD_enable_password=False</code> in your <code>app.conf</code> file."
+          "string": "When enabled a login dialog is displayed. If facing issues, you can always disable the login by setting <code>SETPWD_enable_password=False</code> in your <code>app.conf</code> file. <b>When disabled, anyone who can reach this app over the network gets a full admin browser session with no credential at all - and that session is accepted on the API without <code>API_TOKEN</code>, so disabling this removes the API's own separate token requirement for the browser. Machine callers sending a Bearer token are unaffected.</b>"
         }
       ]
     },

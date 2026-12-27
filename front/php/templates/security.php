@@ -122,12 +122,55 @@ $api_token = getConfigValue('/^API_TOKEN\s*=/', $configLines, "'");
 
 $expectedToken = 'Bearer ' . $api_token;
 
+// Format in app.conf is a bare integer - GRAPHQL_PORT=20212 (no quotes).
+$gql_line = getConfigLine('/^GRAPHQL_PORT.*=/', $configLines);
+$graphql_port = 20212;
+if ($gql_line !== null && isset($gql_line[1])) {
+    $parsed_port = (int) preg_replace('/[^0-9]/', '', $gql_line[1]);
+    if ($parsed_port >= 1 && $parsed_port <= 65535) {
+        $graphql_port = $parsed_port;
+    }
+}
+
+// Must match server/auth/session.py's SESSION_COOKIE_NAME exactly - the two
+// runtimes share no import mechanism, so this name is duplicated by
+// necessity, not oversight.
+define('NEWUI_SESSION_COOKIE_NAME', 'netalertx_session');
+
 // Authentication Handling
 if ($nax_WebProtection == 'true') {
     if (!empty($api_token) && $authHeader === $expectedToken) {
         $_SESSION['login'] = 1; // User authenticated with bearer token
     } elseif (!empty($authHeader)) {
         echo "[Security] Incorrect Bearer Token";
+    }
+
+    // The new UI's direct-to-backend login (POST /api/auth/login) issues a
+    // signed session cookie that only server/auth/session.py can verify -
+    // the signing secret is a file that code alone reads, never exposed to
+    // PHP - so this delegates the check to the same backend that issued the
+    // cookie, the same pattern front/index.php's own LDAP delegation already
+    // uses for a different credential. Only attempted when the Bearer check
+    // above didn't already establish a session and the cookie is actually
+    // present, so a Bearer-authenticated or already-PHP-logged-in request
+    // never pays this extra round trip.
+    if ((!isset($_SESSION['login']) || $_SESSION['login'] != 1) && !empty($_COOKIE[NEWUI_SESSION_COOKIE_NAME] ?? '')) {
+        $session_check_url = "http://127.0.0.1:{$graphql_port}/api/auth/session";
+        $stream_opts = [
+            'http' => [
+                'method'        => 'GET',
+                'header'        => 'Cookie: ' . NEWUI_SESSION_COOKIE_NAME . '=' . $_COOKIE[NEWUI_SESSION_COOKIE_NAME] . "\r\n",
+                'timeout'       => 5,
+                'ignore_errors' => true,
+            ],
+        ];
+        $ctx = stream_context_create($stream_opts);
+        $raw = @file_get_contents($session_check_url, false, $ctx);
+        $session_resp = ($raw !== false) ? @json_decode($raw, true) : null;
+
+        if (is_array($session_resp) && ($session_resp['authenticated'] ?? false) === true) {
+            $_SESSION['login'] = 1; // User authenticated via the new direct-login session cookie
+        }
     }
 
     // Safely check if the session login exists before checking its value

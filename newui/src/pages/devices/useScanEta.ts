@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { API_BASE, QUERY_JSON_PHP_URL } from '../../shared/api';
+import { authHeaders, isAuthFailureStatus, type AuthContext } from '../../shared/auth';
 
 interface AppStateLike {
   last_scan_run?: string;
@@ -51,15 +52,14 @@ function computeNextScanLabel(nextScanTime: string | null, labels: ScanEtaLabels
 /**
  * Page-scoped SSE hook for the Devices page's scan-ETA subtitle (ported from
  * sse_manager.js's trySSE()/processSSEEvent()/handleSSEError()/
- * reconcileState() and devices-table.js's updateScanEtaDisplay() - see the
- * PRD's "Rejected: porting the full sse_manager.js now": this duplicates
- * only the connect/parse/backoff plumbing this one page needs, not the
- * header/notifications/pause-button mechanisms that have no home in
- * newui/ yet. `onScanFinished` is called once per scanning->idle
+ * reconcileState() and devices-table.js's updateScanEtaDisplay() - this
+ * duplicates only the connect/parse/backoff plumbing this one page needs,
+ * not legacy's header/notifications/pause-button mechanisms, which have no
+ * home in newui/ yet. `onScanFinished` is called once per scanning->idle
  * transition - the caller (DevicesPage) decides whether to act on it (e.g.
  * only refetch when the table is currently empty), since only the caller
  * knows the current row count.
- * @param token - the Bearer token (undefined disables the connection).
+ * @param auth - the available credential; `ready: false` disables the connection.
  * @param hasEnabledDeviceScanners - whether to show an ETA at all (ported
  *   from devices-table.js's hasEnabledDeviceScanners(), :117-120) - computed
  *   by useSettings.ts (which already has the settings rows this needs; see
@@ -67,13 +67,19 @@ function computeNextScanLabel(nextScanTime: string | null, labels: ScanEtaLabels
  *   here).
  * @param labels - resolved Device_NextScan_Imminent/In/Scanning strings.
  * @param onScanFinished - called once per scanning->idle transition.
+ * @param onAuthFailure - called instead of retrying when the SSE connection
+ *   itself comes back with an auth-failure status - the credential isn't
+ *   going to become valid again moments later, so this returns the page to
+ *   the sign-in form rather than exhausting retries and falling into the
+ *   polling fallback for no benefit.
  * @returns the current scan-ETA label (empty string when no device_scanner plugin is enabled).
  */
 export function useScanEta(
-  token: string | undefined,
+  auth: AuthContext,
   hasEnabledDeviceScanners: boolean,
   labels: ScanEtaLabels,
   onScanFinished: () => void,
+  onAuthFailure: () => void,
 ): { etaLabel: string } {
   const hasScannersRef = useRef(hasEnabledDeviceScanners);
   hasScannersRef.current = hasEnabledDeviceScanners;
@@ -116,6 +122,9 @@ export function useScanEta(
   const onScanFinishedRef = useRef(onScanFinished);
   onScanFinishedRef.current = onScanFinished;
 
+  const onAuthFailureRef = useRef(onAuthFailure);
+  onAuthFailureRef.current = onAuthFailure;
+
   // Bumped on every applyState() call (from either reconcile() or an SSE
   // event) - lets reconcile() detect that a fresher update already landed
   // while its own fetch was in flight (it's fired without being awaited, so
@@ -148,8 +157,10 @@ export function useScanEta(
     return () => clearInterval(id);
   }, []);
 
+  const { ready: authReady, token } = auth;
+
   useEffect(() => {
-    if (!token) return undefined;
+    if (!authReady) return undefined;
 
     let cancelled = false;
     let attempts = 0;
@@ -221,9 +232,19 @@ export function useScanEta(
       }
       try {
         const res = await fetch(`${API_BASE}/sse/state?client=${encodeURIComponent(clientId)}`, {
-          headers: { Authorization: `Bearer ${token}` },
+          headers: authHeaders(token),
           signal: controller.signal,
         });
+        // An auth failure here is not a transport blip worth retrying - the
+        // credential isn't going to become valid again a few seconds later,
+        // and falling through to the polling fallback (a different,
+        // PHP-gated endpoint with no clean 401/403 shape of its own) would
+        // just mask the same problem instead of surfacing it. Return to the
+        // sign-in form immediately, same as every other /server/* caller.
+        if (isAuthFailureStatus(res.status)) {
+          onAuthFailureRef.current();
+          return;
+        }
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         reconcile();
         const reader = res.body?.getReader();
@@ -268,7 +289,7 @@ export function useScanEta(
       controller.abort();
       if (pollTimeoutId) clearTimeout(pollTimeoutId);
     };
-  }, [token]);
+  }, [authReady, token]);
 
   return { etaLabel };
 }

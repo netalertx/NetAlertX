@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import type { DeviceRow } from '../../hooks/useDevices';
 import { API_BASE } from '../../shared/api';
+import { authHeaders, isAuthFailureStatus } from '../../shared/auth';
 import { isEmpty } from '../../shared/common';
 import { isValidMac } from '../../shared/isValidMac';
 import { localizeTimestamp } from '../../shared/localizeTimestamp';
@@ -264,11 +265,13 @@ export interface CustomPropsLabels {
  * #modal-ok chrome, which doesn't exist in this minimal bundle.
  */
 export function CustomPropsCell({
-  value, row, token, labels, invalidIconLabel, onDeviceDeleted,
+  value, row, token, labels, invalidIconLabel, onDeviceDeleted, onAuthFailure,
 }: {
   value: unknown;
   row: DeviceRow;
   token: string | undefined;
+  /** Called instead of showing a toast when any of this cell's own fetch calls comes back with an auth-failure status - returns the page to the sign-in form rather than surfacing a raw error. */
+  onAuthFailure: () => void;
   labels: CustomPropsLabels;
   invalidIconLabel: string;
   onDeviceDeleted: () => void;
@@ -291,8 +294,12 @@ export function CustomPropsCell({
         try {
           const res = await fetch(`${API_BASE}/plugin/${encodeURIComponent(propAction.args)}/run`, {
             method: 'POST',
-            headers: { Authorization: `Bearer ${token}` },
+            headers: authHeaders(token),
           });
+          if (isAuthFailureStatus(res.status)) {
+            onAuthFailure();
+            break;
+          }
           const body = await res.json().catch(() => ({}));
           showToast(
             body.success
@@ -314,8 +321,12 @@ export function CustomPropsCell({
         try {
           const res = await fetch(`${API_BASE}/device/${propAction.mac}/delete`, {
             method: 'DELETE',
-            headers: { Authorization: `Bearer ${token}` },
+            headers: authHeaders(token),
           });
+          if (isAuthFailureStatus(res.status)) {
+            onAuthFailure();
+            break;
+          }
           const body = await res.json().catch(() => ({}));
           showToast(body.success ? labels.deviceDeleted : (body.error || labels.unknownError), !body.success);
           if (body.success) {
@@ -334,8 +345,10 @@ export function CustomPropsCell({
             // the regular tick, same as before this action existed).
             fetch(`${API_BASE}/logs/add-to-execution-queue`, {
               method: 'POST',
-              headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+              headers: authHeaders(token, { 'Content-Type': 'application/json' }),
               body: JSON.stringify({ action: 'update_api|devices,appevents' }),
+            }).then((queueRes) => {
+              if (isAuthFailureStatus(queueRes.status)) onAuthFailure();
             }).catch(() => {});
           }
         } catch (e) {

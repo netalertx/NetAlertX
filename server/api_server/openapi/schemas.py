@@ -170,10 +170,15 @@ class LoginRequest(BaseModel):
         description="Login name.  For LDAP this is the value matched by LDAP_user_filter.",
     )
     password: str = Field(
-        ...,
-        min_length=1,
+        "",
         max_length=1024,
-        description="Plain-text password.  Transmitted over the internal loopback only.",
+        description=(
+            "Plain-text password.  Transmitted over the internal loopback only.  "
+            "Optional: with SETPWD_enable_password disabled the endpoint issues a "
+            "session without checking any credential, so no password is submitted at all. "
+            "With password protection enabled, an empty value is rejected by the provider "
+            "as invalid credentials."
+        ),
     )
 
 
@@ -184,6 +189,23 @@ class LoginResponse(BaseResponse):
             "examples": [
                 {"success": True, "message": "Authentication successful",
                  "username": "admin", "provider": "local"},
+            ]
+        }
+    )
+
+
+class SessionStatusResponse(BaseResponse):
+    """Response returned by GET /api/auth/session.
+
+    success reflects whether the check itself ran - true even when
+    authenticated is false, since finding "not signed in" is still a
+    successfully completed check, not a failed operation.
+    """
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {"success": True, "authenticated": True, "username": "admin"},
+                {"success": True, "authenticated": False},
             ]
         }
     )

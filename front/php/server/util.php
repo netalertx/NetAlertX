@@ -190,15 +190,23 @@ function saveSettings()
 
 // -------------------------------------------------------------------------------------------
 // Determines if the frontend must wait (block) for the backend to finish reloading after a
-// settings save. Blocking is required when LOADED_PLUGINS changes or UI_WAIT_FOR_SETTINGS
-// is explicitly enabled. Defaults to true (safe) on any parsing error.
+// settings save. Blocking is required when LOADED_PLUGINS or CORS_ORIGINS changes, or when
+// UI_WAIT_FOR_SETTINGS is explicitly enabled. CORS_ORIGINS is in this list because the
+// cross-origin policy is applied once at backend startup, so a change to it only takes
+// effect after the backend has reloaded. Defaults to true (safe) on any parsing error.
 function getReloadWaitRequired($decodedSettings) {
   $newLoadedPlugins = null;
+  $newCorsOrigins = null;
+  $corsOriginsChanged = false;
   $uiWaitForSettings = false;
 
   foreach ($decodedSettings as $setting) {
     if ($setting[1] === 'LOADED_PLUGINS') {
       $newLoadedPlugins = $setting[3];
+    }
+    if ($setting[1] === 'CORS_ORIGINS') {
+      $newCorsOrigins = $setting[3];
+      $corsOriginsChanged = true;
     }
     if ($setting[1] === 'UI_WAIT_FOR_SETTINGS') {
       $uiWaitForSettings = ($setting[3] === true || $setting[3] === 1
@@ -210,6 +218,16 @@ function getReloadWaitRequired($decodedSettings) {
     return true;
   }
 
+  if ($corsOriginsChanged) {
+    $oldCorsOrigins = getSettingValue('CORS_ORIGINS');
+    if (strpos((string)$oldCorsOrigins, 'Could not') !== false) {
+      return true;
+    }
+    if (normalizeListSetting($oldCorsOrigins) !== normalizeListSetting($newCorsOrigins)) {
+      return true;
+    }
+  }
+
   $oldLoadedPlugins = getSettingValue('LOADED_PLUGINS');
 
   // If the old value couldn't be read, default to blocking (safe).
@@ -217,13 +235,13 @@ function getReloadWaitRequired($decodedSettings) {
     return true;
   }
 
-  return normalizePluginList($oldLoadedPlugins) !== normalizePluginList($newLoadedPlugins);
+  return normalizeListSetting($oldLoadedPlugins) !== normalizeListSetting($newLoadedPlugins);
 }
 
 // -------------------------------------------------------------------------------------------
-// Normalise a plugin list value (PHP array, JSON array, or Python-style list) to a sorted
+// Normalise a list setting's value (PHP array, JSON array, or Python-style list) to a sorted
 // JSON string for reliable equality comparison.
-function normalizePluginList($value) {
+function normalizeListSetting($value) {
   if ($value === null || $value === '') {
     return '[]';
   }

@@ -12,6 +12,9 @@ from selenium.webdriver.support import expected_conditions as EC
 
 from .test_helpers import BASE_URL, wait_for_page_load
 
+#: Same path test_save_settings_with_form_submission already verifies exists.
+CONFIG_PATH = "/data/config/app.conf"
+
 
 def test_settings_page_loads(driver):
     """Test: Settings page loads successfully"""
@@ -224,3 +227,115 @@ def test_save_settings_no_loss_of_data(driver):
     #     assert False, f"Error verifying setting via API: {e}"
 
     # print(f"✅ Settings update verified via API: PLUGINS_KEEP_HIST changed to {new_value}")
+
+
+def test_save_settings_reload_wait_tracks_cors_origins_change(driver):
+    """Test: saveSettings()'s requiresReloadWait response field is true only
+    when CORS_ORIGINS actually changes, false otherwise.
+
+    util.php's getReloadWaitRequired() has no PHP CLI in this devcontainer
+    image to unit-test directly (confirmed: no `php` binary on PATH), so this
+    exercises the real branch live through the same settings.php save flow
+    test_save_settings_no_loss_of_data already uses, reusing its browser-save
+    round trip but asserting on `requiresReloadWait`'s actual effect:
+    settings.php's own save handler calls clearCache() (window.location.reload())
+    only when requiresReloadWait is true, and shows a background-save toast with
+    no reload otherwise - that reload/no-reload split is what's asserted here, via
+    a JS marker set immediately before each save that only survives a save that
+    doesn't reload.
+    """
+    # A generous timeout throughout: this page's settings form renders via
+    # an async table_settings.json fetch after document.readyState is
+    # already "complete", so how long that takes to populate (and thus how
+    # long button#save/CORS_ORIGINS_in take to appear) tracks live backend
+    # load, not a fixed cost - the shorter timeouts the sibling tests in this
+    # file use were observed to flake under load this test's own extra
+    # round trips add on top of.
+    LOAD_TIMEOUT = 60
+
+    driver.get(f"{BASE_URL}/settings.php")
+    wait_for_page_load(driver, timeout=LOAD_TIMEOUT)
+
+    def save_and_check_reload(expect_reload):
+        save_btn = WebDriverWait(driver, LOAD_TIMEOUT).until(
+            EC.presence_of_element_located((By.CSS_SELECTOR, "button#save"))
+        )
+        driver.execute_script("window.__noReloadMarker = true;")
+        driver.execute_script("arguments[0].click();", save_btn)
+        time.sleep(3)
+        wait_for_page_load(driver, timeout=LOAD_TIMEOUT)
+        marker_survived = driver.execute_script("return window.__noReloadMarker === true;")
+        if expect_reload:
+            assert not marker_survived, "Expected a reload (requiresReloadWait: true) but the page did not reload"
+        else:
+            assert marker_survived, "Expected no reload (requiresReloadWait: false) but the page reloaded"
+
+    # Saving with no changes at all must not require a reload.
+    save_and_check_reload(expect_reload=False)
+
+    # Changing CORS_ORIGINS must require a reload.
+    origin_input = WebDriverWait(driver, LOAD_TIMEOUT).until(
+        EC.presence_of_element_located((By.ID, "CORS_ORIGINS_in"))
+    )
+    test_origin = f"http://cors-test-{int(time.time())}.invalid"
+    origin_input.clear()
+    origin_input.send_keys(test_origin)
+    add_btn = driver.find_element(By.CSS_SELECTOR, 'button[my-input-from="CORS_ORIGINS_in"]')
+    # Confirmed the <option> actually landed before saving (not just that the
+    # click fired) - under load, a click dispatched via execute_script right
+    # after send_keys can resolve before addList() reads the input's current
+    # .val(), submitting the unchanged value and silently making this whole
+    # assertion moot rather than failing loudly.
+    for _ in range(5):
+        options = driver.execute_script(
+            "return $('#CORS_ORIGINS option').map(function(){return this.value}).get();"
+        )
+        if test_origin in options:
+            break
+        driver.execute_script("arguments[0].click();", add_btn)
+        time.sleep(0.5)
+    else:
+        raise AssertionError(f"Clicking Add never added {test_origin!r} to CORS_ORIGINS: {options!r}")
+
+    save_and_check_reload(expect_reload=True)
+
+    # Restore: remove the test origin and save again, leaving the live
+    # instance as found (this save also requires a reload, since the value
+    # is changing back - not re-asserted, already covered above). Retries a
+    # few times, each confirming the removal actually landed by reading
+    # app.conf directly (available to this test - it runs inside the same
+    # container) rather than trusting a single click+save+reload cycle,
+    # since this file's own test_origin marker makes a left-behind value
+    # from a timed-out attempt easy to detect and finish cleaning up.
+    for _ in range(3):
+        with open(CONFIG_PATH) as f:
+            cors_origins_line = next((line for line in f if line.startswith("CORS_ORIGINS=")), "")
+        if test_origin not in cors_origins_line:
+            break
+        WebDriverWait(driver, LOAD_TIMEOUT).until(
+            lambda d: test_origin in d.execute_script(
+                "return $('#CORS_ORIGINS option').map(function(){return this.value}).get();"
+            )
+        )
+        remove_last_btn = driver.find_element(
+            By.CSS_SELECTOR, 'button[my-input-to="CORS_ORIGINS"][onclick="removeFromList(this)"]'
+        )
+        driver.execute_script("arguments[0].click();", remove_last_btn)
+        time.sleep(0.5)
+        save_btn = WebDriverWait(driver, LOAD_TIMEOUT).until(
+            EC.presence_of_element_located((By.CSS_SELECTOR, "button#save"))
+        )
+        driver.execute_script("arguments[0].click();", save_btn)
+        # The PHP write is synchronous (completed server-side before this
+        # response reaches the browser, ahead of the client-side reload this
+        # save also triggers) - a fixed settle delay is enough to read it
+        # back below without needing the reload itself to finish first.
+        time.sleep(3)
+        driver.get(f"{BASE_URL}/settings.php")
+        wait_for_page_load(driver, timeout=LOAD_TIMEOUT)
+
+    with open(CONFIG_PATH) as f:
+        cors_origins_line = next((line for line in f if line.startswith("CORS_ORIGINS=")), "")
+    assert test_origin not in cors_origins_line, (
+        f"Failed to clean up test origin {test_origin!r} from the live CORS_ORIGINS setting: {cors_origins_line!r}"
+    )

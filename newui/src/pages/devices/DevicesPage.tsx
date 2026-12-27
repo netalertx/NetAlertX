@@ -2,6 +2,9 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ColumnDef, SortingState } from '@tanstack/react-table';
 import { DeviceDataGrid } from '../../components/DeviceDataGrid';
 import { useAuthToken } from '../../hooks/useAuthToken';
+import { useSession } from '../../hooks/useSession';
+import { LoginForm } from '../../components/LoginForm';
+import type { AuthContext } from '../../shared/auth';
 import { useSettings } from '../../hooks/useSettings';
 import { useStrings } from '../../hooks/useStrings';
 import { AuthError, useDevices, type DeviceRow } from '../../hooks/useDevices';
@@ -62,16 +65,27 @@ function positionOfField(field: string, selectedKeys: string[], availableKeys: s
 }
 
 /**
- * The spike's Devices page: wires useAuthToken/useSettings/useStrings/
- * useDevices and the shared preferences module into <DeviceDataGrid>. See the
- * PRD's "Design" section in full - this file is the one place all of that
- * comes together; everything it depends on is its own module instead of
- * being inlined here, so <DeviceDataGrid> stays Devices-agnostic.
+ * The Devices page: wires useAuthToken/useSettings/useStrings/useDevices
+ * and the shared preferences module into <DeviceDataGrid> - this file is
+ * the one place all of that comes together; everything it depends on is
+ * its own module instead of being inlined here, so <DeviceDataGrid> stays
+ * Devices-agnostic.
  */
 export function DevicesPage() {
   const authQuery = useAuthToken();
+  const sessionQuery = useSession();
   const [authFailed, setAuthFailed] = useState(false);
   const token = authFailed ? undefined : authQuery.data?.apiToken;
+
+  // Either credential authorizes a /server/* call: the Bearer token the PHP
+  // bridge still supplies in this release, or the session cookie the login
+  // endpoint issues (which the browser attaches on its own, so there is
+  // nothing to pass down). `authFailed` - set when any /server/* call comes
+  // back with an auth-failure status - clears both, which is what returns
+  // the page to the sign-in form instead of retrying forever.
+  const cookieAuthenticated = !authFailed && sessionQuery.data?.authenticated === true;
+  const auth: AuthContext = { ready: Boolean(token) || cookieAuthenticated, token };
+  const authResolved = !authQuery.isLoading && !sessionQuery.isLoading;
 
   const settingsQuery = useSettings();
   const stringsQuery = useStrings(settingsQuery.data?.uiLang);
@@ -80,8 +94,7 @@ export function DevicesPage() {
   const onlineHistoryQuery = useDeviceOnlineHistory();
   const [columnFilters, setColumnFilters] = useState<ColumnFilter[]>([]);
 
-  // Status from the URL hash, parsed once like legacy's getUrlAnchor() -
-  // see the PRD's "Preferences: Status".
+  // Status from the URL hash, parsed once like legacy's getUrlAnchor().
   const status = useMemo(() => parseUrlAnchor(window.location.hash, 'my_devices'), []);
 
   const selectedColumns = settingsQuery.data?.selectedColumns ?? [];
@@ -163,7 +176,11 @@ export function DevicesPage() {
   // fallback page size) - enabling the query before then would fire one
   // throwaway request with the wrong sort, immediately superseded by a
   // second, correctly-sorted one once settings arrive.
-  const devicesQuery = useDevices(settingsQuery.data ? token : undefined, DEVICES_GRAPHQL_FIELDS, devicesOptions);
+  const devicesQuery = useDevices(
+    settingsQuery.data ? auth : { ready: false },
+    DEVICES_GRAPHQL_FIELDS,
+    devicesOptions,
+  );
 
   useEffect(() => {
     if (devicesQuery.error instanceof AuthError) {
@@ -171,9 +188,8 @@ export function DevicesPage() {
     }
   }, [devicesQuery.error]);
 
-  // RTL: set dir/lang on the root element once the locale resolves (epic
-  // decision 12) - legacy never does this, so there is no prior value to
-  // preserve.
+  // RTL: set dir/lang on the root element once the locale resolves - legacy
+  // never does this, so there is no prior value to preserve.
   useEffect(() => {
     if (!stringsQuery.data) return;
     document.documentElement.lang = stringsQuery.data.langCode;
@@ -188,7 +204,7 @@ export function DevicesPage() {
   devicesQueryRef.current = devicesQuery;
 
   // ntx_visible_macs: written on beforeunload as the comma-joined MACs of
-  // the currently shown rows, in display order (PRD "Preferences").
+  // the currently shown rows, in display order.
   const rowsRef = useRef<DeviceRow[]>([]);
   rowsRef.current = devicesQuery.data?.devices ?? rowsRef.current;
   // Tracks whether this page ever received a single successful devices
@@ -219,8 +235,8 @@ export function DevicesPage() {
 
   // Only refetches when the table is currently empty - the scanning->idle
   // transition this hook detects is dispatched regardless, but a table that
-  // already has rows doesn't need disturbing (PRD's cited reasoning,
-  // devices-table.js:181-183).
+  // already has rows doesn't need disturbing (matches legacy's own
+  // reasoning, devices-table.js:181-183).
   //
   // A transition arriving before the page's first devices fetch has
   // resolved can't just be dropped: that first fetch may have been reading
@@ -232,7 +248,7 @@ export function DevicesPage() {
   // the flag with no refetch, matching the behavior above.
   const pendingScanFinishRef = useRef(false);
   const { etaLabel } = useScanEta(
-    token,
+    auth,
     settingsQuery.data?.hasEnabledDeviceScanners ?? false,
     {
       imminent: str('Device_NextScan_Imminent'),
@@ -258,6 +274,7 @@ export function DevicesPage() {
         devicesQueryRef.current.refetch();
       }
     },
+    () => setAuthFailed(true),
   );
 
   // Resolves a transition that arrived while the initial fetch was still
@@ -376,6 +393,7 @@ export function DevicesPage() {
                     errorPrefix: str('Gen_Error'),
                   }}
                   invalidIconLabel={str('Gen_InvalidIcon')}
+                  onAuthFailure={() => setAuthFailed(true)}
                   onDeviceDeleted={() => {
                     devicesQueryRef.current.refetch();
                     // Best-effort, not a guarantee: the tiles data source is
@@ -399,15 +417,36 @@ export function DevicesPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visibleOrder, selectedColumns, availableColumns, settingsQuery.data, str, macToRow, token]);
 
-  if (authQuery.isLoading) {
+  if (!authResolved) {
     return <p>Loading...</p>;
   }
 
-  // Deliberately not localized through useStrings(): this path must render
-  // even when settings/strings can't load (logged-out session), and it must
-  // never trigger a GraphQL request (PRD Test 5).
-  if (authQuery.isError || authFailed) {
-    return <p>Not signed in. Open the main UI to log in.</p>;
+  // This path must render even when settings can't load (a logged-out
+  // session) and it must never trigger a GraphQL request. The sign-in
+  // form's own first line (Login_Box, "Enter your password") already says
+  // "you need to sign in" - no separate headline repeats it. The locale
+  // files are plain static JSON served straight by nginx, so they resolve
+  // on a signed-out page too, independently of settings - but the brief
+  // window before that fetch resolves still needs its own visible state
+  // rather than silently rendering nothing.
+  if (!auth.ready) {
+    return (
+      // Bootstrap's own grid (already loaded by index.html) keeps the form at
+      // a readable width instead of stretching the inputs across the viewport -
+      // no new stylesheet for a single form.
+      <div className="row newui-login">
+        <div className="col-sm-4">
+          {stringsQuery.data ? (
+            <LoginForm
+              strings={stringsQuery.data}
+              onSuccess={() => setAuthFailed(false)}
+            />
+          ) : (
+            <p>Loading...</p>
+          )}
+        </div>
+      </div>
+    );
   }
 
   if (settingsQuery.isError || stringsQuery.isError) {

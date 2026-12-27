@@ -1,5 +1,6 @@
 import { useQuery, keepPreviousData } from '@tanstack/react-query';
 import { API_BASE } from '../shared/api';
+import { authHeaders, isAuthFailureStatus, type AuthContext } from '../shared/auth';
 
 export interface SortSpec {
   field: string;
@@ -59,39 +60,37 @@ function buildDevicesQuery(fields: string[]): string {
 }
 
 /**
- * Posts the Devices GraphQL query to /server/graphql with the Bearer token -
- * same query shape and same variables.options as legacy's
- * devices-table.js:255-304, but via the direct path plugin pages already
- * use instead of the PHP proxy (query_graphql.php) - see the PRD's "Data
- * path: Devices". Disabled until `token` is set, so no GraphQL request is
- * ever sent before the token query has succeeded (PRD Test 13). Keyed on
+ * Posts the Devices GraphQL query to /server/graphql - same query shape and
+ * same variables.options as legacy's devices-table.js:255-304, but via the
+ * direct path plugin pages already use instead of the PHP proxy
+ * (query_graphql.php). Authenticated by whichever credential is available:
+ * the Bearer token when there is one, otherwise the session cookie the
+ * browser attaches itself. Disabled until one of them is confirmed, so no
+ * GraphQL request is ever sent on a signed-out page. Keyed on
  * the full options object with `placeholderData: keepPreviousData` so the
  * table shows the previous page's rows while a new key loads instead of
- * blanking (PRD "Caching and freshness").
+ * blanking.
  *
  * `fields` is caller-supplied rather than imported from `pages/devices/
  * columns` - this hook lives in `hooks/`, implying it's reusable by a
  * future page (Events, Presence, ...), and importing a Devices-specific
  * column registry here would quietly defeat that the moment a second page
  * tried to reuse it with its own field set.
- * @param token - the Bearer token (undefined/null disables the query).
+ * @param auth - the available credential; `ready: false` disables the query.
  * @param fields - the GraphQL field names to request per device (the
  *   caller's own column registry, e.g. `DEVICE_COLUMN_FIELDS` +
  *   `GRAPHQL_EXTRA_FIELDS` for the Devices page).
  * @param options - page/limit/sort/search/status/filters.
  * @returns the TanStack Query result for the `DevicesResult` page.
  */
-export function useDevices(token: string | undefined | null, fields: string[], options: DevicesQueryOptions) {
+export function useDevices(auth: AuthContext, fields: string[], options: DevicesQueryOptions) {
   return useQuery<DevicesResult>({
     queryKey: ['devices', fields, options],
     queryFn: async ({ signal }) => {
       const res = await fetch(`${API_BASE}/graphql`, {
         method: 'POST',
         credentials: 'same-origin',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
+        headers: authHeaders(auth.token, { 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           operationName: null,
           query: buildDevicesQuery(fields),
@@ -100,7 +99,7 @@ export function useDevices(token: string | undefined | null, fields: string[], o
         signal,
       });
 
-      if (res.status === 401 || res.status === 403) {
+      if (isAuthFailureStatus(res.status)) {
         throw new AuthError(res.status);
       }
       if (!res.ok) {
@@ -128,7 +127,7 @@ export function useDevices(token: string | undefined | null, fields: string[], o
       }
       return body.data.devices as DevicesResult;
     },
-    enabled: Boolean(token),
+    enabled: auth.ready,
     staleTime: 0,
     placeholderData: keepPreviousData,
     retry: false,

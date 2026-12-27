@@ -477,6 +477,42 @@ test.describe('devCustomProps cell', () => {
     expect(getDeviceDeleteCalls()[0].mac).toBe('aa:bb:cc:dd:ee:01');
   });
 
+  test('run_plugin returning 403 returns to the sign-in form instead of showing a raw error toast', async ({ page }) => {
+    const props = buildCustomProps([
+      { CUSTPROP_show: true, CUSTPROP_type: 'run_plugin', CUSTPROP_name: 'Run NMAPDEV', CUSTPROP_args: 'NMAPDEV', CUSTPROP_icon: VALID_ICON_B64 },
+    ]);
+    await mockDevicesBackend(page, {
+      devices: [device({ devCustomProps: props })],
+      selectedColumns,
+      pluginRunStatus: 403,
+      pluginRunResponse: { success: false, error: 'Forbidden' },
+    });
+    const reactPage = createReactDevicesPage(page);
+    await reactPage.open();
+
+    await page.locator('.devicePropAction').click();
+    await expect(page.locator('form.newui-login-form')).toBeVisible();
+    await expect(page.locator('.newui-toast')).toHaveCount(0);
+  });
+
+  test('delete_dev returning 403 returns to the sign-in form instead of showing a raw error toast', async ({ page }) => {
+    const props = buildCustomProps([
+      { CUSTPROP_show: true, CUSTPROP_type: 'delete_dev', CUSTPROP_name: 'Delete', CUSTPROP_args: '', CUSTPROP_icon: VALID_ICON_B64 },
+    ]);
+    await mockDevicesBackend(page, {
+      devices: [device({ devMac: 'aa:bb:cc:dd:ee:01', devCustomProps: props })],
+      selectedColumns,
+      deviceDeleteStatus: 403,
+      deviceDeleteResponse: { success: false, error: 'Forbidden' },
+    });
+    const reactPage = createReactDevicesPage(page);
+    await reactPage.open();
+
+    await page.locator('.devicePropAction').click();
+    await page.locator('.newui-dialog').getByRole('button', { name: 'Delete', exact: false }).click();
+    await expect(page.locator('form.newui-login-form')).toBeVisible();
+  });
+
   test('show_notes displays the name/notes and dismisses on OK', async ({ page }) => {
     const props = buildCustomProps([
       { CUSTPROP_show: true, CUSTPROP_type: 'show_notes', CUSTPROP_name: 'Server Notes', CUSTPROP_args: '', CUSTPROP_notes: 'Rack 3, unit 12', CUSTPROP_icon: VALID_ICON_B64 },
@@ -595,5 +631,30 @@ test.describe('SSE scan-ETA', () => {
     void reactPage;
 
     await expect.poll(() => appStateFetchCount, { timeout: 20000, intervals: [500] }).toBeGreaterThanOrEqual(2);
+  });
+
+  test('a 403 from the SSE connection returns to the sign-in form immediately, without retrying', async ({ page }) => {
+    let sseAttempts = 0;
+    await mockDevicesBackend(page, {
+      devices: [device({})],
+      selectedColumns: DEFAULT_SELECTED_KEYS,
+    });
+    await page.route('**/php/server/query_json.php?file=plugins.json*', (route) => {
+      route.fulfill({ json: { data: [{ plugin_type: 'device_scanner', unique_prefix: 'ARPSCAN' }] } });
+    });
+    await page.route('**/sse/state*', (route) => {
+      sseAttempts += 1;
+      route.fulfill({ status: 403, json: { error: 'Forbidden' } });
+    });
+    // Not createReactDevicesPage(page).open() - that helper waits for the
+    // table's first render, which never happens here: the auth failure
+    // fires at mount time, before the table ever settles.
+    await page.goto('/newui/');
+
+    // SSE_RETRY_DELAY_MS is 5s - a fix that correctly treats 403 as an auth
+    // failure (not a transport error worth retrying) reaches the sign-in
+    // form well before that, and never attempts a second connection.
+    await expect(page.locator('form.newui-login-form')).toBeVisible({ timeout: 2000 });
+    expect(sseAttempts).toBe(1);
   });
 });

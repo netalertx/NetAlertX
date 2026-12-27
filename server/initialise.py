@@ -48,6 +48,17 @@ def _load_language_display_names():
         return '["English (en_us)"]'
 
 
+#: Permissive default kept deliberately for a documented migration window, so
+#: nothing relying on today's undocumented behaviour breaks on upgrade. Note
+#: that once this release writes it into an instance's own app.conf, that saved
+#: value wins over any later change to this literal - tightening it for an
+#: already-upgraded instance needs a real migration, not just a new default.
+CORS_ORIGINS_DEFAULT = ["*"]
+
+#: Settings-UI widget for CORS_ORIGINS: an editable list of origin strings.
+CORS_ORIGINS_WIDGET = '{"dataType":"array","elements":[{"elementType":"input","elementOptions":[{"placeholder":"https://example.com"},{"suffix":"_in"},{"cssClasses":"col-sm-10"},{"prefillValue":"null"}],"transformers":[]},{"elementType":"button","elementOptions":[{"sourceSuffixes":["_in"]},{"separator":""},{"cssClasses":"col-xs-12"},{"onClick":"addList(this,false)"},{"getStringKey":"Gen_Add"}],"transformers":[]},{"elementType":"select","elementHasInputValue":1,"elementOptions":[{"multiple":"true"},{"readonly":"true"},{"editable":"true"}],"transformers":[]},{"elementType":"button","elementOptions":[{"sourceSuffixes":[]},{"separator":""},{"cssClasses":"col-xs-6"},{"onClick":"removeAllOptions(this)"},{"getStringKey":"Gen_Remove_All"}],"transformers":[]},{"elementType":"button","elementOptions":[{"sourceSuffixes":[]},{"separator":""},{"cssClasses":"col-xs-6"},{"onClick":"removeFromList(this)"},{"getStringKey":"Gen_Remove_Last"}],"transformers":[]}]}'   # noqa: E501 - inline JSON
+
+
 # ===============================================================================
 # Initialise user defined values
 # ===============================================================================
@@ -224,6 +235,40 @@ def update_or_append(settings_list, item_tuple, key):
 # -------------------------------------------------------------------------------
 
 
+def _cors_origins_from_env():
+    """Return the origins an operator set via the CORS_ORIGINS environment variable.
+
+    Returns ``None`` when the variable is unset or contains no usable entry, so
+    a saved Settings value keeps winning in that case.
+    """
+    raw = os.environ.get("CORS_ORIGINS", "")
+    origins = [entry.strip().rstrip("/") for entry in raw.split(",") if entry.strip()]
+    return origins or None
+
+
+def register_cors_origins_setting(config_dir):
+    """Register CORS_ORIGINS as a normal Settings-UI value, honouring the env var.
+
+    The environment variable still wins outright when set, flowing in through
+    ccd()'s existing overriddenByEnv path so an operator already using it keeps
+    working unchanged.
+    """
+    env_origins = _cors_origins_from_env()
+    overridden = env_origins is not None
+
+    return ccd(
+        "CORS_ORIGINS",
+        env_origins if overridden else CORS_ORIGINS_DEFAULT,
+        config_dir,
+        "Allowed CORS origins",
+        CORS_ORIGINS_WIDGET,
+        "[]",
+        "General",
+        forceDefault=overridden,
+        overriddenByEnv=1 if overridden else 0,
+    )
+
+
 def importConfigs(pm, db, all_plugins):
     sql = db.sql
 
@@ -237,7 +282,7 @@ def importConfigs(pm, db, all_plugins):
     # renameSettings(config_file)
 
     fileModifiedTime = os.path.getmtime(config_file)
-    
+
     mylog("debug", ["[Import Config] checking config file "])
     mylog("debug", ["[Import Config] lastImportedConfFile     :", conf.lastImportedConfFile],)
     mylog("debug", ["[Import Config] fileModifiedTime         :", fileModifiedTime])
@@ -492,6 +537,7 @@ def importConfigs(pm, db, all_plugins):
         "[]",
         "General",
     )
+    conf.CORS_ORIGINS = register_cors_origins_setting(c_d)
     conf.SYNC_node_name = ccd(
         "SYNC_node_name",
         "NAX-" + str(uuid.uuid4()).split('-')[0],

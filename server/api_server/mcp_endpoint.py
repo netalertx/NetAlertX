@@ -45,6 +45,7 @@ from logger import mylog, sanitize_for_log
 # Import the spec generator (our source of truth)
 from .openapi.spec_generator import generate_openapi_spec
 from .openapi.registry import get_registry, is_tool_disabled
+from . import cors_utils
 
 # =============================================================================
 # CONSTANTS & CONFIGURATION
@@ -302,14 +303,20 @@ _DEFAULT_ALLOWED_MCP_ORIGINS = (
 
 
 def _get_allowed_mcp_origins() -> set:
-    """Return explicit allowed Origin values for /mcp (never wildcard '*' or request Host)."""
-    raw_origins = os.environ.get("CORS_ORIGINS", "")
+    """Return explicit allowed Origin values for /mcp (never wildcard '*' or request Host).
+
+    Shares its parsing with api_server_start.py's general CORS policy
+    (cors_utils.parse_configured_origins()) - reading the CORS_ORIGINS
+    setting here too, not the raw environment variable directly, so a
+    Settings-UI change reaches this check as well, not only the general
+    CORS policy. The never-wildcard stance stays local to this function:
+    a "*" entry is always stripped here even though the shared parser keeps
+    it, since /mcp's risk tolerance is deliberately stricter than the
+    general CORS default's.
+    """
     configured = {
-        origin.strip().rstrip("/")
-        for origin in raw_origins.split(",")
-        if origin.strip()
-        and origin.strip() != "*"
-        and (origin.strip().startswith("http://") or origin.strip().startswith("https://"))
+        origin for origin in cors_utils.parse_configured_origins()
+        if origin != "*"
     }
     if configured:
         return configured

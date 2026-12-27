@@ -156,5 +156,11 @@ export function useSettings() {
       };
     },
     staleTime: Infinity,
+    // A password-protected instance's redirect-shaped failure (security.php's
+    // gate) will never succeed on retry until the visitor actually signs in -
+    // the default 3-retry exponential backoff only delays how fast the app
+    // can show the sign-in form by several seconds for no benefit. Matches
+    // useSession()'s own existing retry: false for the same reason.
+    retry: false,
   });
 }

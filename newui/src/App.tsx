@@ -1,50 +1,85 @@
+import { useQueryClient } from '@tanstack/react-query';
 import { DevicesPage } from './pages/devices/DevicesPage';
 import { useSettings } from './hooks/useSettings';
 import { useStrings } from './hooks/useStrings';
+import { useSession, SESSION_QUERY_KEY } from './hooks/useSession';
+import { LoginForm } from './components/LoginForm';
 import { ExperimentalBanner } from './shared/ExperimentalBanner';
+import { AUTH_LOGOUT_URL, authHeaders } from './shared/auth';
 
 /**
- * Root component for the spike: a single page, the Devices table (no router
- * - epic decision 2). Gated by UI_ENABLE_NEWUI (story 03's rollout-toggle
- * PRD): off shows a plain disabled message instead of the table, even when
- * reached by direct URL - that's the whole point of the toggle, since typing
- * the URL is the only way this page is reached at all (story 02's own
- * Non-goals). The gate and the experimental banner are one mechanism, not
- * two independently toggleable ones (PRD's Final check).
+ * Root component: a single page, the Devices table (no router). Gated by
+ * `UI_ENABLE_NEWUI`: off shows a plain disabled message instead of the
+ * table, even when reached by direct URL, since typing the URL is the only
+ * way this page is reached at all. The gate and the experimental banner are
+ * one mechanism, not two independently toggleable ones.
  *
  * `<DevicesPage>` is mounted only once `enableNewUi` is known to be
  * explicitly `true` - never during the settings-loading window, even
- * briefly. An earlier version rendered it by default while settings were
- * still loading (on the reasoning that `DevicesPage`'s own query is
- * separately gated on the token), which let its `useDevices()` query
- * become briefly enabled before this gate caught up and unmounted it -
- * a real, reproducible extra `/server/graphql` request on every load with
- * the toggle off, caught by a live Playwright test that asserts zero
- * requests in that case. Rendering nothing while settings are still
- * loading (rather than defaulting to either branch) also avoids a flash
- * of the disabled message on an enabled instance while settings resolve.
+ * briefly, since `DevicesPage`'s own query would otherwise be reachable one
+ * render before this gate catches up and unmounts it. Rendering nothing
+ * while settings are still loading also avoids a flash of the disabled
+ * message on an enabled instance while settings resolve.
  *
- * `settingsQuery.isError` is checked separately from "still loading" -
- * both leave `settingsQuery.data` undefined, but they are not the same
- * state. The most common real cause is a password-protected instance:
- * useSettings()'s fetch hits security.php's session gate and either
- * follows a redirect to the login page's HTML (failing res.json() with a
- * SyntaxError) or gets a non-2xx status (useSettings.ts's own res.ok
- * check). Either way, showing sign-in guidance here - not a silent blank
- * page, and not mounting <DevicesPage> on defaulted/absent settings - is
- * what the user actually needs to do next. This message is a plain
- * literal, not run through str(): useStrings() itself depends on
- * settingsQuery.data?.uiLang, which is unavailable in this exact branch.
+ * `settingsQuery.isError` is checked separately from "still loading" - both
+ * leave `settingsQuery.data` undefined, but they are not the same state.
+ * The most common real cause is a password-protected instance:
+ * `useSettings()`'s fetch hits `security.php`'s session gate and either
+ * follows a redirect to the login page's HTML (failing `res.json()` with a
+ * `SyntaxError`) or gets a non-2xx status (`useSettings.ts`'s own `res.ok`
+ * check). Whether that failure means "show the sign-in form" or "a real
+ * backend problem" is decided by `useSession()` - the cheap, dedicated "is
+ * there a valid cookie" probe, never settings - not by the settings failure
+ * itself, since an operator who's already authenticated via the cookie
+ * shouldn't be told to sign in again just because some other setting failed
+ * to load. `useStrings()` is never gated on `settingsQuery.data?.uiLang`
+ * being defined - it already falls back to English when `uiLang` is absent
+ * (`parseLangCode()`'s own default), so it resolves independently of
+ * whether settings ever load, which is what lets the sign-in form render
+ * localized text on a signed-out page.
  */
 export function App() {
   const settingsQuery = useSettings();
+  const sessionQuery = useSession();
   const stringsQuery = useStrings(settingsQuery.data?.uiLang);
   const str = stringsQuery.data?.str ?? ((key: string) => key);
+  const queryClient = useQueryClient();
 
-  if (settingsQuery.isError) {
+  // AUTH_LOGOUT_URL/the real /api/auth/logout route have existed since this
+  // story's auth work landed with no caller anywhere in newui/ - a visitor
+  // who signed in via <LoginForm> had no way to sign out again. Reusing
+  // About_Exit (legacy's own "Sign out" button text) rather than a new key.
+  const handleLogout = async () => {
+    await fetch(AUTH_LOGOUT_URL, { method: 'POST', credentials: 'same-origin', headers: authHeaders() });
+    await queryClient.invalidateQueries({ queryKey: SESSION_QUERY_KEY });
+  };
+
+  // Not yet known whether a session already exists - without this, a fast
+  // settings failure racing a slower session check would flash the login
+  // form even on an instance that turns out to already be authenticated.
+  if (sessionQuery.isLoading) {
+    return null;
+  }
+
+  if (settingsQuery.isError && sessionQuery.data?.authenticated !== true) {
     return (
       <main>
-        <p>Could not load settings. If this instance requires a password, sign in to the main UI first, then reload this page.</p>
+        {stringsQuery.data ? (
+          <LoginForm strings={stringsQuery.data} onSuccess={() => settingsQuery.refetch()} />
+        ) : (
+          <p>Loading...</p>
+        )}
+      </main>
+    );
+  }
+
+  if (settingsQuery.isError) {
+    // Already holds a valid session cookie, yet settings still failed - a
+    // real backend problem, not an auth gate, so this does not point the
+    // visitor back at sign-in.
+    return (
+      <main>
+        <p>Could not load settings. Try reloading the page.</p>
       </main>
     );
   }
@@ -71,6 +106,15 @@ export function App() {
     <main className="content">
       <ExperimentalBanner strings={stringsQuery.data} />
       <h1>{str('Device_Shortcut_Devices')}</h1>
+      {sessionQuery.data?.authenticated === true && (
+        // Only meaningful for a cookie session (the new login form) - a
+        // visitor reaching this page via the Bearer/legacy-PHP-session path
+        // never went through /api/auth/login, so there is nothing for this
+        // button to sign out of.
+        <button type="button" className="btn btn-danger newui-logout-button" onClick={handleLogout}>
+          {str('About_Exit')}
+        </button>
+      )}
       <DevicesPage />
     </main>
   );
