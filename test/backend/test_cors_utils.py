@@ -23,11 +23,13 @@ from api_server import api_server_start  # noqa: E402
 
 @pytest.fixture(autouse=True)
 def isolated_settings(monkeypatch):
+    """Clear conf.mySettings/mySettingsSQLsafe so no test observes another's leftover state."""
     monkeypatch.setattr(conf, "mySettings", [])
     monkeypatch.setattr(conf, "mySettingsSQLsafe", [])
 
 
 def test_parses_a_real_list_value(monkeypatch):
+    """A well-formed list value parses straight through, trailing slashes stripped."""
     monkeypatch.setattr(cors_utils, "get_setting_value", lambda key, use_cache=True: ["http://a.example.com", "http://b.example.com/"])
     assert cors_utils.parse_configured_origins() == ["http://a.example.com", "http://b.example.com"]
 
@@ -45,6 +47,7 @@ def test_keeps_the_wildcard_entry_itself_but_drops_malformed_ones(monkeypatch):
 
 
 def test_a_non_list_non_string_value_parses_to_empty(monkeypatch):
+    """A setting value that is neither a list nor a string (e.g. None) parses to no origins at all."""
     monkeypatch.setattr(cors_utils, "get_setting_value", lambda key, use_cache=True: None)
     assert cors_utils.parse_configured_origins() == []
 
@@ -58,6 +61,7 @@ def test_reads_with_use_cache_false(monkeypatch):
     calls = []
 
     def fake_get_setting_value(key, use_cache=True):
+        """Record every (key, use_cache) call, always returning the wildcard origin."""
         calls.append((key, use_cache))
         return ["*"]
 

@@ -397,6 +397,7 @@
     "Gen_SelectIcon": "<i class=\"fa-solid fa-chevron-down fa-fade\"></i>",
     "Gen_SelectToPreview": "プレビューを選択",
     "Gen_Selected_Devices": "選択したデバイス:",
+    "Gen_SignOutFailed": "",
     "Gen_Sleeping": "スリーピング",
     "Gen_Subnet": "サブネット",
     "Gen_Switch": "スイッチ",

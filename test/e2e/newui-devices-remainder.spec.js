@@ -513,6 +513,70 @@ test.describe('devCustomProps cell', () => {
     await expect(page.locator('form.newui-login-form')).toBeVisible();
   });
 
+  test('a stale run_plugin auth-failure response from before a cookie re-login does not bounce the now-logged-in user back to sign-in', async ({ page }) => {
+    // run_plugin is dispatched under the page's FIRST auth generation and
+    // its response is held open (pluginRunGate) until released below - long
+    // enough for a Bearer-token failure elsewhere to show the sign-in form,
+    // a cookie login to succeed, and the table to come back, all while that
+    // first request is still in flight. Only once all of that has already
+    // happened does the original request's 403 finally arrive - it must be
+    // ignored as superseded, not treated as "the user is logged out again".
+    const props = buildCustomProps([
+      { CUSTPROP_show: true, CUSTPROP_type: 'run_plugin', CUSTPROP_name: 'Run NMAPDEV', CUSTPROP_args: 'NMAPDEV', CUSTPROP_icon: VALID_ICON_B64 },
+    ]);
+    let resolvePluginRun;
+    const pluginRunGate = new Promise((resolve) => { resolvePluginRun = resolve; });
+    let staleTokenNowRejected = false;
+    let cookieAuthenticated = false;
+
+    await mockDevicesBackend(page, { devices: [device({ devCustomProps: props })], selectedColumns });
+    await page.unroute('**/plugin/*/run');
+    await page.route('**/plugin/*/run', async (route) => {
+      await pluginRunGate;
+      route.fulfill({ status: 403, json: { success: false, error: 'Forbidden' } });
+    });
+    await page.unroute('**/server/graphql');
+    await page.route('**/server/graphql', (route) => {
+      const headers = route.request().headers();
+      if (staleTokenNowRejected && headers.authorization === 'Bearer test-api-token') {
+        route.fulfill({ status: 403, body: 'Forbidden' });
+        return;
+      }
+      route.fulfill({
+        json: { data: { devices: { devices: [device({ devCustomProps: props })], count: 1, dbCount: 1 } } },
+      });
+    });
+    await page.route('**/server/api/auth/session*', (route) => {
+      route.fulfill({ json: { authenticated: cookieAuthenticated } });
+    });
+    await page.route('**/server/api/auth/login', (route) => {
+      cookieAuthenticated = true;
+      route.fulfill({ json: { success: true, username: 'admin', provider: 'local' } });
+    });
+
+    const reactPage = createReactDevicesPage(page);
+    await reactPage.open();
+
+    // Dispatched under generation 0 - its response won't resolve until
+    // resolvePluginRun() is called, below.
+    await page.locator('.devicePropAction').click();
+
+    // The Bearer token is superseded and the visitor re-authenticates via
+    // the cookie form - this must bump the auth generation to 1.
+    staleTokenNowRejected = true;
+    await page.locator('input[type="search"]').fill('trigger-a-refetch');
+    await expect(page.locator('form.newui-login-form')).toBeVisible({ timeout: 10000 });
+    await page.locator('form.newui-login-form input[name="password"]').fill('123456');
+    await page.locator('form.newui-login-form button[type="submit"]').click();
+    await expect(page.locator('table.dt-table')).toBeVisible({ timeout: 10000 });
+
+    // Now let the stale (generation-0) run_plugin response finally resolve.
+    resolvePluginRun();
+
+    await expect(page.locator('table.dt-table')).toBeVisible();
+    await expect(page.locator('form.newui-login-form')).not.toBeVisible();
+  });
+
   test('show_notes displays the name/notes and dismisses on OK', async ({ page }) => {
     const props = buildCustomProps([
       { CUSTPROP_show: true, CUSTPROP_type: 'show_notes', CUSTPROP_name: 'Server Notes', CUSTPROP_args: '', CUSTPROP_notes: 'Rack 3, unit 12', CUSTPROP_icon: VALID_ICON_B64 },

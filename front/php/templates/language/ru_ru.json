@@ -397,6 +397,7 @@
     "Gen_SelectIcon": "<i class=\"fa-solid fa-chevron-down fa-fade\"></i>",
     "Gen_SelectToPreview": "Выберите для предварительного просмотра",
     "Gen_Selected_Devices": "Выбранные устройства:",
+    "Gen_SignOutFailed": "",
     "Gen_Sleeping": "Спящий",
     "Gen_Subnet": "Подсеть",
     "Gen_Switch": "Переключить",

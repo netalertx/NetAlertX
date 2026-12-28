@@ -743,6 +743,18 @@ function generateOptionsOrSetOptions(
 // ------------------------------------------------------------
 // Function to apply transformers to a value
 function applyTransformers(val, transformers) {
+  // A setting's input element can be transiently absent from the DOM when
+  // collectSetting() reads it (confirmed live: $('#SMTP_PASS').val() reads
+  // as undefined mid-save, between the group rendering and the user's save
+  // click) - jQuery's .val() on an empty selection returns undefined, and a
+  // JSON-typed setting's own value can genuinely be null. Neither has
+  // anything to transform, and every transformer case below assumes a real
+  // string - without this guard, "prefix|base64"'s val.startsWith() throws
+  // an uncaught TypeError that aborts the whole settings-save loop, not
+  // just the one setting.
+  if (val === undefined || val === null) {
+    return val;
+  }
   transformers.forEach((transformer) => {
     switch (transformer) {
       case "sha256":
@@ -1138,8 +1150,12 @@ function collectSetting(prefix, setCodeName, setType, settingsArray) {
 
           // Only escape multiline plain text values - paired with
           // decodeTextareaEscapes() above, which undoes this when the
-          // field is re-rendered for editing.
-          if (dataType === "string") {
+          // field is re-rendered for editing. value can be undefined when
+          // this setting's own <textarea> is transiently absent from the
+          // DOM (see applyTransformers()'s matching guard) -
+          // JSON.stringify(undefined) returns undefined itself, not a
+          // string, so .slice() would throw.
+          if (dataType === "string" && value !== undefined) {
               value = JSON.stringify(value).slice(1, -1);
           }
 

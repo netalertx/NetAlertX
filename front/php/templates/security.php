@@ -188,6 +188,12 @@ if ($nax_WebProtection == 'true') {
         $session_resp = ($raw !== false) ? @json_decode($raw, true) : null;
 
         if (is_array($session_resp) && ($session_resp['authenticated'] ?? false) === true) {
+            // Regenerate the PHP session ID before elevating privilege - an
+            // attacker who fixed this PHPSESSID in the victim's browser
+            // before the bridge ran would otherwise inherit the newly
+            // authenticated session (CWE-384). true deletes the old session
+            // file too, so the fixed ID can't be replayed afterwards either.
+            session_regenerate_id(true);
             $_SESSION['login'] = 1; // User authenticated via the new direct-login session cookie
         }
     }

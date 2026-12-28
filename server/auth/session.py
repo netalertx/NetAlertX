@@ -210,13 +210,24 @@ def _publish_secret_file(path: str) -> bytes:
     directory = os.path.dirname(path) or "."
     secret_hex = secrets.token_hex(SECRET_BYTE_LENGTH)
 
-    handle_fd, tmp_path = tempfile.mkstemp(prefix=f".{SECRET_FILE_NAME}.tmp-", dir=directory)
     try:
-        with os.fdopen(handle_fd, "w", encoding="utf-8") as handle:
-            handle.write(secret_hex)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.chmod(tmp_path, 0o600)
+        handle_fd, tmp_path = tempfile.mkstemp(prefix=f".{SECRET_FILE_NAME}.tmp-", dir=directory)
+    except OSError as e:
+        raise SessionSecretError(
+            f"could not create a temporary file to publish the session signing secret in {directory}: {e}"
+        ) from e
+
+    try:
+        try:
+            with os.fdopen(handle_fd, "w", encoding="utf-8") as handle:
+                handle.write(secret_hex)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.chmod(tmp_path, 0o600)
+        except OSError as e:
+            raise SessionSecretError(
+                f"could not write the session signing secret to {tmp_path}: {e}"
+            ) from e
 
         try:
             os.link(tmp_path, path)

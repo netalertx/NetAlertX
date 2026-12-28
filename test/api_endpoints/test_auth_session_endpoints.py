@@ -176,6 +176,7 @@ def test_login_still_rate_limits_without_a_bearer_token(client, password_enabled
 def _settings(overrides):
     """Return a get_setting_value()-shaped side_effect reading only *overrides*."""
     def _get(key, default="", use_cache=True):
+        """Look up *key* in *overrides*, falling back to *default* like the real get_setting_value()."""
         return overrides.get(key, default)
     return _get
 
@@ -209,6 +210,7 @@ def test_password_protection_check_reads_both_settings_with_use_cache_false(clie
     calls = []
 
     def recording_get_setting_value(key, default="", use_cache=True):
+        """Record every (key, use_cache) call made to it, always returning False."""
         calls.append((key, use_cache))
         return False
 

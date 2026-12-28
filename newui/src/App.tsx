@@ -1,8 +1,8 @@
-import { useQueryClient } from '@tanstack/react-query';
+import { useState } from 'react';
 import { DevicesPage } from './pages/devices/DevicesPage';
 import { useSettings } from './hooks/useSettings';
 import { useStrings } from './hooks/useStrings';
-import { useSession, SESSION_QUERY_KEY } from './hooks/useSession';
+import { useSession } from './hooks/useSession';
 import { LoginForm } from './components/LoginForm';
 import { ExperimentalBanner } from './shared/ExperimentalBanner';
 import { AUTH_LOGOUT_URL, authHeaders } from './shared/auth';
@@ -44,7 +44,7 @@ export function App() {
   const sessionQuery = useSession();
   const stringsQuery = useStrings(settingsQuery.data?.uiLang);
   const str = stringsQuery.data?.str ?? ((key: string) => key);
-  const queryClient = useQueryClient();
+  const [logoutError, setLogoutError] = useState(false);
 
   // AUTH_LOGOUT_URL/the real /api/auth/logout route have existed since this
   // story's auth work landed with no caller anywhere in newui/ - a visitor
@@ -56,14 +56,39 @@ export function App() {
   // security.php's cookie bridge may have already established. Without this,
   // the bridge would just re-authenticate the PHP session on the next
   // legacy-page load even though the new UI's own session is gone. The two
-  // calls are independent (different session stores entirely), so either
-  // succeeding or failing doesn't affect the other.
+  // calls are independent (different session stores entirely), so a
+  // non-2xx/thrown result from either one is treated as a failed sign-out
+  // overall - completing it halfway (clearing one session but not the
+  // other) is worse than asking the visitor to retry the whole thing.
   const handleLogout = async () => {
-    await Promise.all([
-      fetch(AUTH_LOGOUT_URL, { method: 'POST', credentials: 'same-origin', headers: authHeaders() }),
-      fetch(LEGACY_LOGOUT_URL, { credentials: 'same-origin' }),
-    ]);
-    await queryClient.invalidateQueries({ queryKey: SESSION_QUERY_KEY });
+    setLogoutError(false);
+    let apiOk = false;
+    let legacyOk = false;
+    try {
+      const [apiRes, legacyRes] = await Promise.all([
+        fetch(AUTH_LOGOUT_URL, { method: 'POST', credentials: 'same-origin', headers: authHeaders() }),
+        fetch(LEGACY_LOGOUT_URL, { credentials: 'same-origin' }),
+      ]);
+      apiOk = apiRes.ok;
+      legacyOk = legacyRes.ok;
+    } catch {
+      // A network-level rejection on either call - apiOk/legacyOk stay
+      // false, falling through to the failure branch below.
+    }
+
+    if (!apiOk || !legacyOk) {
+      setLogoutError(true);
+      return;
+    }
+
+    // Both logouts are confirmed - a full reload, not a targeted query
+    // invalidation, is what actually clears every in-memory credential this
+    // page holds: DevicesPage caches its own Bearer token with
+    // staleTime: Infinity (useAuthToken()) and keeps its own
+    // authFailed/preferCookieAuth state, neither of which this component can
+    // reach into directly. Reloading re-fetches everything from a clean
+    // slate instead of cross-invalidating a different component's cache.
+    window.location.reload();
   };
 
   // Not yet known whether a session already exists - without this, a fast
@@ -123,9 +148,12 @@ export function App() {
         // visitor reaching this page via the Bearer/legacy-PHP-session path
         // never went through /api/auth/login, so there is nothing for this
         // button to sign out of.
-        <button type="button" className="btn btn-danger newui-logout-button" onClick={handleLogout}>
-          {str('About_Exit')}
-        </button>
+        <>
+          <button type="button" className="btn btn-danger newui-logout-button" onClick={handleLogout}>
+            {str('About_Exit')}
+          </button>
+          {logoutError && <p role="alert">{str('Gen_SignOutFailed')}</p>}
+        </>
       )}
       <DevicesPage />
     </main>

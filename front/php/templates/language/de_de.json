@@ -401,6 +401,7 @@
     "Gen_SelectIcon": "<i class=\"fa-solid fa-chevron-down fa-fade\"></i>",
     "Gen_SelectToPreview": "Zur Vorschau auswählen",
     "Gen_Selected_Devices": "Ausgewählte Geräte:",
+    "Gen_SignOutFailed": "",
     "Gen_Sleeping": "Schlafend",
     "Gen_Subnet": "Subnetz",
     "Gen_Switch": "Umschalten",

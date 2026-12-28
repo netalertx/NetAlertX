@@ -87,9 +87,29 @@ export function DevicesPage() {
   const [preferCookieAuth, setPreferCookieAuth] = useState(false);
   const token = (authFailed || preferCookieAuth) ? undefined : authQuery.data?.apiToken;
 
+  // Bumped every time the active credential changes (a fresh cookie login).
+  // CustomPropsCell's run_plugin/delete_dev/execution-queue calls capture
+  // the generation active when they're dispatched and pass it back to
+  // onAuthFailure below - a slow call whose auth-failure response arrives
+  // after the user has already re-authenticated under a newer generation
+  // must be ignored, not treated as "logged out again". A ref alongside the
+  // state so the comparison in handleCustomPropsAuthFailure always reads the
+  // latest value rather than the one closed over when that callback itself
+  // was created.
+  const [authGeneration, setAuthGeneration] = useState(0);
+  const authGenerationRef = useRef(authGeneration);
+  authGenerationRef.current = authGeneration;
+
   const handleCookieLoginSuccess = () => {
     setPreferCookieAuth(true);
     setAuthFailed(false);
+    setAuthGeneration((g) => g + 1);
+  };
+
+  const handleCustomPropsAuthFailure = (dispatchedGeneration: number) => {
+    if (dispatchedGeneration === authGenerationRef.current) {
+      setAuthFailed(true);
+    }
   };
 
   // Either credential authorizes a /server/* call: the Bearer token the PHP
@@ -408,7 +428,8 @@ export function DevicesPage() {
                     errorPrefix: str('Gen_Error'),
                   }}
                   invalidIconLabel={str('Gen_InvalidIcon')}
-                  onAuthFailure={() => setAuthFailed(true)}
+                  onAuthFailure={handleCustomPropsAuthFailure}
+                  authGeneration={authGeneration}
                   onDeviceDeleted={() => {
                     devicesQueryRef.current.refetch();
                     // Best-effort, not a guarantee: the tiles data source is
@@ -430,7 +451,7 @@ export function DevicesPage() {
       };
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visibleOrder, selectedColumns, availableColumns, settingsQuery.data, str, macToRow, token]);
+  }, [visibleOrder, selectedColumns, availableColumns, settingsQuery.data, str, macToRow, token, authGeneration]);
 
   if (!authResolved) {
     return <p>Loading...</p>;

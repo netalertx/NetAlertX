@@ -397,6 +397,7 @@
     "Gen_SelectIcon": "<i class=\"fa-solid fa-chevron-down fa-fade\"></i>",
     "Gen_SelectToPreview": "Виберіть для попереднього перегляду",
     "Gen_Selected_Devices": "Вибрані пристрої:",
+    "Gen_SignOutFailed": "",
     "Gen_Sleeping": "",
     "Gen_Subnet": "Підмережа",
     "Gen_Switch": "Перемикач",

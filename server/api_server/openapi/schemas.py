@@ -193,6 +193,11 @@ class LoginResponse(BaseResponse):
         }
     )
 
+    username: Optional[str] = Field(None, description="Authenticated username (always 'admin' today)")
+    provider: Optional[Literal["local", "ldap"]] = Field(
+        None, description="Provider that authenticated the user"
+    )
+
 
 class SessionStatusResponse(BaseResponse):
     """Response returned by GET /api/auth/session.
@@ -210,6 +215,7 @@ class SessionStatusResponse(BaseResponse):
         }
     )
 
+    authenticated: bool = Field(..., description="Whether the request carries a valid session cookie")
     username: Optional[str] = Field(None, description="Authenticated username")
     provider: Optional[Literal["local", "ldap"]] = Field(
         None, description="Provider that authenticated the user"

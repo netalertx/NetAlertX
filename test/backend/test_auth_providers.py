@@ -119,10 +119,10 @@ class TestLocalProvider:
     def test_reads_setpwd_password_with_use_cache_false(self):
         """SETPWD_password is toggleable at runtime - a stale cached read
         would let an old password keep working after it's changed."""
-        from auth.local_provider import LocalProvider
         calls = []
 
         def fake_get_setting_value(key, use_cache=True):
+            """Record every (key, use_cache) call, always returning the correct_horse hash."""
             calls.append((key, use_cache))
             return _sha256("correct_horse")
 
@@ -502,6 +502,7 @@ class TestAuthManager:
         from auth.base import AuthResult
 
         def mock_settings(key, use_cache=True):
+            """Return True for SETPWD_enable_password, False for everything else."""
             if key == "SETPWD_enable_password":
                 return True
             return False
@@ -521,6 +522,7 @@ class TestAuthManager:
         from auth.ldap_provider import LdapProvider
 
         def mock_settings(key, use_cache=True):
+            """Return True for LDAP_enabled/SETPWD_enable_password/LDAP_disable_local_admin, False otherwise."""
             if key == "LDAP_enabled":
                 return True
             if key == "SETPWD_enable_password":
@@ -544,12 +546,10 @@ class TestAuthManager:
         """This module's own docstring already promises toggling LDAP_enabled
         takes effect without a restart - the same freshness guarantee must
         hold for this related setting's read, not just the provider choice."""
-        from auth.manager import AuthManager
-        from auth.base import AuthResult
-
         calls = []
 
         def mock_settings(key, use_cache=True):
+            """Record every (key, use_cache) call; SETPWD_enable_password reads True, everything else False."""
             calls.append((key, use_cache))
             if key == "SETPWD_enable_password":
                 return True

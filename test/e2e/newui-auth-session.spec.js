@@ -341,4 +341,107 @@ test.describe('Logout', () => {
     await page.waitForSelector('table.dt-table', { timeout: 20000 });
     await expect(page.locator('button.newui-logout-button')).not.toBeVisible();
   });
+
+  test('a confirmed sign-out discards the cached Bearer token - reloading lands on the sign-in form, not a stale table', async ({ page }) => {
+    // app_config.php (the Bearer-token source) and the settings fetch are
+    // both gated by the same `authenticated` flag the logout handlers below
+    // flip - unlike mockDevicesBackend's own app_config.php mock, which
+    // always supplies a token regardless of session state and so can never
+    // prove the token was actually discarded. Real security.php gates both
+    // of these PHP endpoints behind the exact same $_SESSION['login'] check
+    // that session_destroy() + clearing both cookies tears down, so this
+    // mirrors what a real logout does to both endpoints at once.
+    let authenticated = true;
+    let logoutCalls = 0;
+    let legacyLogoutCalls = 0;
+    const settingsFixture = buildSettingsFixture({ selectedColumns: DEFAULT_SELECTED_KEYS });
+
+    await page.route('**/php/server/query_json.php?file=table_settings.json*', (route) => {
+      if (authenticated) {
+        route.fulfill({ json: { data: settingsFixture } });
+      } else {
+        route.fulfill({ status: 200, contentType: 'text/html', body: '<html>redirect to login</html>' });
+      }
+    });
+    await page.route('**/php/server/query_json.php?file=plugins.json*', (route) => {
+      route.fulfill({ json: { data: [] } });
+    });
+    await page.route('**/php/server/query_json.php?file=table_devices_tiles.json*', (route) => {
+      route.fulfill({ json: { data: [{ my_devices: 0 }] } });
+    });
+    await page.route('**/php/server/query_json.php?file=table_devices_filters.json*', (route) => {
+      route.fulfill({ json: { data: [] } });
+    });
+    await page.route('**/php/server/query_json.php?file=table_online_history.json*', (route) => {
+      route.fulfill({ json: { data: [] } });
+    });
+    await page.route('**/sse/state*', (route) => {
+      route.fulfill({ status: 200, contentType: 'text/event-stream', body: '' });
+    });
+    await page.route('**/php/server/app_config.php*', (route) => {
+      if (authenticated) {
+        route.fulfill({ json: { api_token: 'test-api-token', graphql_port: 20212 } });
+      } else {
+        route.fulfill({ status: 200, contentType: 'text/html', body: '<html>redirect to login</html>' });
+      }
+    });
+    await page.route('**/server/api/auth/session*', (route) => {
+      route.fulfill({ json: authenticated ? { success: true, authenticated: true, username: 'admin' } : { success: true, authenticated: false } });
+    });
+    await page.route('**/server/api/auth/logout', (route) => {
+      logoutCalls += 1;
+      authenticated = false;
+      route.fulfill({ json: { success: true, message: 'Signed out' } });
+    });
+    await page.route('**/index.php?action=logout', (route) => {
+      legacyLogoutCalls += 1;
+      route.fulfill({ status: 302, headers: { Location: 'index.php' } });
+    });
+    await page.route('**/server/graphql', (route) => {
+      route.fulfill({ json: { data: { devices: { devices: [], count: 0, dbCount: 0 } } } });
+    });
+
+    await page.goto('/newui/');
+    await page.waitForSelector('table.dt-table', { timeout: 20000 });
+    const logoutButton = page.locator('button.newui-logout-button');
+    await expect(logoutButton).toBeVisible();
+
+    await logoutButton.click();
+
+    expect(logoutCalls).toBe(1);
+    expect(legacyLogoutCalls).toBe(1);
+    // The reload re-fetches app_config.php, now gated by the same flag the
+    // logout handlers above flipped - a cached-but-stale Bearer token from
+    // before logout cannot be what still authorizes the page.
+    await expect(page.locator('form.newui-login-form')).toBeVisible({ timeout: 10000 });
+  });
+
+  test('a failed sign-out shows an error, keeps the button usable, and does not reload or discard the session', async ({ page }) => {
+    await mockDevicesBackend(page, { selectedColumns: DEFAULT_SELECTED_KEYS });
+    await page.route('**/server/api/auth/session*', (route) => {
+      route.fulfill({ json: { success: true, authenticated: true, username: 'admin' } });
+    });
+    await page.route('**/server/api/auth/logout', (route) => {
+      route.fulfill({ status: 500, json: { success: false, error: 'Internal Server Error' } });
+    });
+    await page.route('**/index.php?action=logout', (route) => {
+      route.fulfill({ status: 302, headers: { Location: 'index.php' } });
+    });
+
+    await page.goto('/newui/');
+    await page.waitForSelector('table.dt-table', { timeout: 20000 });
+    const logoutButton = page.locator('button.newui-logout-button');
+    await expect(logoutButton).toBeVisible();
+    await page.evaluate(() => { window.__noReloadMarker = true; });
+
+    await logoutButton.click();
+
+    await expect(page.locator('[role="alert"]')).toHaveText('Sign out failed. Try again.');
+    // Still visible and clickable - a failed sign-out must not strand the
+    // visitor with no way to retry.
+    await expect(logoutButton).toBeVisible();
+    await expect(page.locator('table.dt-table')).toBeVisible();
+    // No reload happened on failure - the marker would not survive one.
+    expect(await page.evaluate(() => window.__noReloadMarker)).toBe(true);
+  });
 });

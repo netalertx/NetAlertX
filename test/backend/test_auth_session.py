@@ -51,6 +51,7 @@ class FakeRequest:
     """Minimal stand-in exposing only the attributes session.py reads."""
 
     def __init__(self, cookies=None, headers=None, remote_addr="127.0.0.1", is_secure=False):
+        """Store the given cookies/headers/remote_addr/is_secure, defaulting to an empty, insecure, loopback request."""
         self.cookies = cookies or {}
         self.headers = headers or {}
         self.remote_addr = remote_addr
@@ -61,6 +62,7 @@ class FakeResponse:
     """Records set_cookie()/delete_cookie() calls so attributes can be asserted."""
 
     def __init__(self):
+        """Start with an empty call log."""
         self.calls = []
 
     def set_cookie(self, key, value="", **kwargs):
@@ -200,6 +202,7 @@ def test_structurally_broken_cookie_never_reaches_json_parsing(monkeypatch):
     calls = []
 
     def spy(*args, **kwargs):
+        """Record the call and fail the test - this must never actually run."""
         calls.append(args)
         raise AssertionError("json.loads reached before signature verification")
 
@@ -216,6 +219,7 @@ def test_bad_signature_never_reaches_json_parsing(monkeypatch):
     forged = f"{payload_segment}.{_b64(b'0' * 32)}"
 
     def spy(*args, **kwargs):
+        """Fail the test - this must never actually run."""
         raise AssertionError("json.loads reached before signature verification")
 
     monkeypatch.setattr(session_mod.json, "loads", spy)
@@ -480,6 +484,7 @@ def test_concurrent_publication_never_yields_a_partial_secret(tmp_path):
     errors = []
 
     def publish():
+        """Wait at the barrier with every other racer, then attempt the real publish."""
         barrier.wait()
         try:
             results.append(session_mod._publish_secret_file(str(path)))
@@ -518,11 +523,46 @@ def test_a_filesystem_without_hard_link_support_fails_closed_with_an_actionable_
     path = tmp_path / "unsupported_fs_secret"
 
     def fake_link(_src, _dst):
+        """Simulate a filesystem that doesn't support hard links."""
         raise OSError(errno.EPERM, "Operation not permitted")
 
     monkeypatch.setattr(session_mod.os, "link", fake_link)
 
     with pytest.raises(SessionSecretError, match="hard link"):
+        session_mod._publish_secret_file(str(path))
+    assert not path.exists()
+    assert _temp_leftovers(tmp_path) == []
+
+
+def test_mkstemp_failure_is_wrapped_as_session_secret_error(tmp_path, monkeypatch):
+    """A disk-full/permission failure creating the temp file must surface as
+    SessionSecretError (what _configure_after_settings_ready() catches), not
+    a bare OSError that crashes the whole startup path."""
+    path = tmp_path / "mkstemp_fails_secret"
+
+    def fake_mkstemp(*_args, **_kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(session_mod.tempfile, "mkstemp", fake_mkstemp)
+
+    with pytest.raises(SessionSecretError):
+        session_mod._publish_secret_file(str(path))
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("failing_call", ["fsync", "chmod"])
+def test_write_phase_failure_is_wrapped_as_session_secret_error(tmp_path, monkeypatch, failing_call):
+    """fsync (disk full mid-write) and chmod (permission denied) both run
+    before the atomic hard-link publish - either failing must also surface
+    as SessionSecretError, and must still leave no temp file behind."""
+    path = tmp_path / "write_phase_fails_secret"
+
+    def fake_failing_call(*_args, **_kwargs):
+        raise OSError(errno.EIO, "Simulated I/O error")
+
+    monkeypatch.setattr(session_mod.os, failing_call, fake_failing_call)
+
+    with pytest.raises(SessionSecretError):
         session_mod._publish_secret_file(str(path))
     assert not path.exists()
     assert _temp_leftovers(tmp_path) == []

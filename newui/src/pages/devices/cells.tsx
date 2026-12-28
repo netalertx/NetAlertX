@@ -265,13 +265,24 @@ export interface CustomPropsLabels {
  * #modal-ok chrome, which doesn't exist in this minimal bundle.
  */
 export function CustomPropsCell({
-  value, row, token, labels, invalidIconLabel, onDeviceDeleted, onAuthFailure,
+  value, row, token, labels, invalidIconLabel, onDeviceDeleted, onAuthFailure, authGeneration,
 }: {
   value: unknown;
   row: DeviceRow;
   token: string | undefined;
-  /** Called instead of showing a toast when any of this cell's own fetch calls comes back with an auth-failure status - returns the page to the sign-in form rather than surfacing a raw error. */
-  onAuthFailure: () => void;
+  /**
+   * Called instead of showing a toast when any of this cell's own fetch
+   * calls comes back with an auth-failure status - returns the page to the
+   * sign-in form rather than surfacing a raw error. Receives the
+   * authGeneration value captured at dispatch time, so the caller can
+   * ignore a response that arrives after the credential it was sent under
+   * has already been superseded by a newer login (a slow run_plugin/
+   * delete_dev/execution-queue call finally resolving after the user
+   * already re-authenticated must not bounce them back to sign-in).
+   */
+  onAuthFailure: (dispatchedGeneration: number) => void;
+  /** Bumped by the page every time the active credential changes (e.g. a fresh cookie login) - passed through unchanged to onAuthFailure. */
+  authGeneration: number;
   labels: CustomPropsLabels;
   invalidIconLabel: string;
   onDeviceDeleted: () => void;
@@ -297,7 +308,7 @@ export function CustomPropsCell({
             headers: authHeaders(token),
           });
           if (isAuthFailureStatus(res.status)) {
-            onAuthFailure();
+            onAuthFailure(authGeneration);
             break;
           }
           const body = await res.json().catch(() => ({}));
@@ -324,7 +335,7 @@ export function CustomPropsCell({
             headers: authHeaders(token),
           });
           if (isAuthFailureStatus(res.status)) {
-            onAuthFailure();
+            onAuthFailure(authGeneration);
             break;
           }
           const body = await res.json().catch(() => ({}));
@@ -348,7 +359,7 @@ export function CustomPropsCell({
               headers: authHeaders(token, { 'Content-Type': 'application/json' }),
               body: JSON.stringify({ action: 'update_api|devices,appevents' }),
             }).then((queueRes) => {
-              if (isAuthFailureStatus(queueRes.status)) onAuthFailure();
+              if (isAuthFailureStatus(queueRes.status)) onAuthFailure(authGeneration);
             }).catch(() => {});
           }
         } catch (e) {

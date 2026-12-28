@@ -397,6 +397,7 @@
     "Gen_SelectIcon": "<i class=\"fa-solid fa-chevron-down fa-fade\"></i>",
     "Gen_SelectToPreview": "选择预览",
     "Gen_Selected_Devices": "选定的设备：",
+    "Gen_SignOutFailed": "",
     "Gen_Sleeping": "睡眠",
     "Gen_Subnet": "子网",
     "Gen_Switch": "交换",

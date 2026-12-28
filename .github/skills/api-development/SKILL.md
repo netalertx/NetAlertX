@@ -30,7 +30,7 @@ Flask app: `server/api_server/api_server_start.py`
 `is_authorized()` (`api_server_start.py`) accepts either credential, keyed on which one the request actually presents:
 
 - **Machine/Bearer**: `Authorization: Bearer <API_TOKEN>` header. Checked whenever that header is present at all, regardless of cookie state. Retrieve the token via `get_setting_value('API_TOKEN')`.
-- **Browser/session cookie**: no `Authorization` header, a valid session cookie (issued by `/api/auth/login`, verified by `server/auth/session.py`), and the required `X-NetAlertX-UI` CSRF header on the request. This is the `newui/` frontend's path - it never has a Bearer token to send.
+- **Browser/session cookie**: no `Authorization` header, a valid session cookie (issued by `/api/auth/login`, verified by `server/auth/session.py`), and the required `X-NetAlertX-UI` CSRF header on the request. This is a fallback path, not the only one `newui/` uses: `DevicesPage.tsx`'s `useAuthToken()` fetches a Bearer token through the legacy PHP bridge (`app_config.php`) and sends it via `authHeaders()` (`cells.tsx`) whenever it has one, falling back to the cookie only once that token is rejected or a cookie login succeeds (`preferCookieAuth`).
 
 Add a new route to the existing gate; do not invent a third credential check.
 
