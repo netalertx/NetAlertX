@@ -116,6 +116,20 @@ class TestLocalProvider:
         assert result.success is True
         assert result.username == "anyone"
 
+    def test_reads_setpwd_password_with_use_cache_false(self):
+        """SETPWD_password is toggleable at runtime - a stale cached read
+        would let an old password keep working after it's changed."""
+        from auth.local_provider import LocalProvider
+        calls = []
+
+        def fake_get_setting_value(key, use_cache=True):
+            calls.append((key, use_cache))
+            return _sha256("correct_horse")
+
+        with patch("auth.local_provider.get_setting_value", fake_get_setting_value):
+            LocalProvider().authenticate("admin", "correct_horse")
+        assert calls == [("SETPWD_password", False)]
+
 
 # ===========================================================================
 # LdapProvider
@@ -487,7 +501,7 @@ class TestAuthManager:
         from auth.manager import AuthManager
         from auth.base import AuthResult
 
-        def mock_settings(key):
+        def mock_settings(key, use_cache=True):
             if key == "SETPWD_enable_password":
                 return True
             return False
@@ -506,7 +520,7 @@ class TestAuthManager:
         from auth.base import AuthResult
         from auth.ldap_provider import LdapProvider
 
-        def mock_settings(key):
+        def mock_settings(key, use_cache=True):
             if key == "LDAP_enabled":
                 return True
             if key == "SETPWD_enable_password":
@@ -525,6 +539,29 @@ class TestAuthManager:
         mock_local_auth.assert_called_once_with("admin", "pass")
         assert result.success is True
         assert result.provider == "local"
+
+    def test_reads_setpwd_enable_password_with_use_cache_false(self):
+        """This module's own docstring already promises toggling LDAP_enabled
+        takes effect without a restart - the same freshness guarantee must
+        hold for this related setting's read, not just the provider choice."""
+        from auth.manager import AuthManager
+        from auth.base import AuthResult
+
+        calls = []
+
+        def mock_settings(key, use_cache=True):
+            calls.append((key, use_cache))
+            if key == "SETPWD_enable_password":
+                return True
+            return False
+
+        manager = AuthManager()
+        with patch("auth.manager.LdapProvider._read_config", return_value={"enabled": True, "disable_local_admin": True}), \
+             patch("auth.manager.get_setting_value", side_effect=mock_settings), \
+             patch("auth.manager.LdapProvider.authenticate", return_value=AuthResult.ok("admin", "ldap")):
+            manager.authenticate("admin", "pass")
+
+        assert ("SETPWD_enable_password", False) in calls
 
     def test_authenticate_delegates_provider_selection_to_get_provider(self):
         """authenticate() must use get_provider() as the single source of truth (DRY)."""

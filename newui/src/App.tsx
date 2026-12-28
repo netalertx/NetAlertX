@@ -6,6 +6,7 @@ import { useSession, SESSION_QUERY_KEY } from './hooks/useSession';
 import { LoginForm } from './components/LoginForm';
 import { ExperimentalBanner } from './shared/ExperimentalBanner';
 import { AUTH_LOGOUT_URL, authHeaders } from './shared/auth';
+import { LEGACY_LOGOUT_URL } from './shared/api';
 
 /**
  * Root component: a single page, the Devices table (no router). Gated by
@@ -49,8 +50,19 @@ export function App() {
   // story's auth work landed with no caller anywhere in newui/ - a visitor
   // who signed in via <LoginForm> had no way to sign out again. Reusing
   // About_Exit (legacy's own "Sign out" button text) rather than a new key.
+  //
+  // Also hits LEGACY_LOGOUT_URL: /api/auth/logout only clears this browser's
+  // netalertx_session cookie - it has no way to end the separate PHP session
+  // security.php's cookie bridge may have already established. Without this,
+  // the bridge would just re-authenticate the PHP session on the next
+  // legacy-page load even though the new UI's own session is gone. The two
+  // calls are independent (different session stores entirely), so either
+  // succeeding or failing doesn't affect the other.
   const handleLogout = async () => {
-    await fetch(AUTH_LOGOUT_URL, { method: 'POST', credentials: 'same-origin', headers: authHeaders() });
+    await Promise.all([
+      fetch(AUTH_LOGOUT_URL, { method: 'POST', credentials: 'same-origin', headers: authHeaders() }),
+      fetch(LEGACY_LOGOUT_URL, { credentials: 'same-origin' }),
+    ]);
     await queryClient.invalidateQueries({ queryKey: SESSION_QUERY_KEY });
   };
 

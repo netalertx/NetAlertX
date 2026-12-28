@@ -775,7 +775,7 @@ def test_mcp_origin_header_validation(client, api_token, monkeypatch):
     # the setting read directly is also a more isolated test of this
     # function's own validation logic, independent of that registration
     # timing (covered separately by test_cors_origins_setting.py).
-    monkeypatch.setattr(cors_utils, "get_setting_value", lambda key: ["https://allowed.example.com", "*"])
+    monkeypatch.setattr(cors_utils, "get_setting_value", lambda key, use_cache=True: ["https://allowed.example.com", "*"])
 
     # No Origin header (non-browser client) is allowed
     ok_no_origin = client.post(

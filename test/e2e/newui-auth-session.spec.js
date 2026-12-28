@@ -182,6 +182,60 @@ test.describe('Signed-out visitor gets a real sign-in form', () => {
     await expect(page.locator('body')).toContainText('Could not load settings');
     await expect(page.locator('form.newui-login-form')).not.toBeVisible();
   });
+
+  test('a cookie login after a stale-Bearer-token failure does not loop back to the sign-in form', async ({ page }) => {
+    // useAuthToken() caches the Bearer token with staleTime: Infinity - a
+    // cookie login succeeding later must not leave that stale value still
+    // being sent, or is_authorized() (which checks Authorization first,
+    // regardless of cookie validity) keeps rejecting it and bounces the
+    // page straight back to the sign-in form every time, even though the
+    // new cookie is perfectly valid on its own.
+    const graphqlAuthHeaders = [];
+    // Once tripped, stays tripped: the stale token is now permanently
+    // rejected (e.g. API_TOKEN was regenerated), so the only way any
+    // subsequent /server/graphql call can succeed is by no longer sending
+    // it at all (the cookie path) - a fix that merely refetches the same
+    // still-cached token, or resends it unconditionally, keeps failing here
+    // exactly as it would against the real backend.
+    let staleTokenNowRejected = false;
+    await mockDevicesBackend(page, { selectedColumns: DEFAULT_SELECTED_KEYS });
+    await page.route('**/server/graphql', (route) => {
+      const headers = route.request().headers();
+      graphqlAuthHeaders.push(headers.authorization);
+      if (staleTokenNowRejected && headers.authorization === 'Bearer test-api-token') {
+        route.fulfill({ status: 403, body: 'Forbidden' });
+        return;
+      }
+      route.fulfill({ json: { data: { devices: { devices: [], count: 0, dbCount: 0 } } } });
+    });
+    let cookieAuthenticated = false;
+    await page.route('**/server/api/auth/session*', (route) => {
+      route.fulfill({ json: { authenticated: cookieAuthenticated } });
+    });
+    await page.route('**/server/api/auth/login', (route) => {
+      cookieAuthenticated = true;
+      route.fulfill({ json: { success: true, username: 'admin', provider: 'local' } });
+    });
+
+    await page.goto('/newui/');
+    await page.waitForSelector('table.dt-table', { timeout: 20000 });
+    expect(graphqlAuthHeaders[0]).toBe('Bearer test-api-token');
+
+    staleTokenNowRejected = true;
+    await page.locator('input[type="search"]').fill('trigger-a-refetch');
+    await expect(page.locator('form.newui-login-form')).toBeVisible({ timeout: 10000 });
+
+    await page.locator('form.newui-login-form input[name="password"]').fill('123456');
+    await page.locator('form.newui-login-form button[type="submit"]').click();
+
+    await expect(page.locator('table.dt-table')).toBeVisible({ timeout: 10000 });
+    await expect(page.locator('form.newui-login-form')).not.toBeVisible();
+    const headersAfterLogin = graphqlAuthHeaders.slice(
+      graphqlAuthHeaders.lastIndexOf('Bearer test-api-token') + 1,
+    );
+    expect(headersAfterLogin.length).toBeGreaterThan(0);
+    headersAfterLogin.forEach((auth) => expect(auth).toBeUndefined());
+  });
 });
 
 test.describe('Session re-check cadence', () => {
@@ -244,6 +298,7 @@ test.describe('Logout', () => {
     // (sessionQuery.data.authenticated), which is exactly what flips.
     let authenticated = true;
     let logoutCalls = 0;
+    let legacyLogoutCalls = 0;
     await mockDevicesBackend(page, { selectedColumns: DEFAULT_SELECTED_KEYS });
     await page.route('**/server/api/auth/session*', (route) => {
       route.fulfill({ json: authenticated ? { success: true, authenticated: true, username: 'admin' } : { success: true, authenticated: false } });
@@ -253,6 +308,16 @@ test.describe('Logout', () => {
       authenticated = false;
       route.fulfill({ json: { success: true, message: 'Signed out' } });
     });
+    // security.php's cookie bridge can establish a separate PHP session
+    // ($_SESSION['login'] = 1) that /api/auth/logout alone has no way to
+    // end - signing out of the new UI must also hit the legacy logout
+    // action, or that PHP session (and the bridge re-establishing it from
+    // a cookie that, in this mock, is still technically unexpired) outlives
+    // the new UI's own sign-out.
+    await page.route('**/index.php?action=logout', (route) => {
+      legacyLogoutCalls += 1;
+      route.fulfill({ status: 302, headers: { Location: 'index.php' } });
+    });
 
     await page.goto('/newui/');
     await page.waitForSelector('table.dt-table', { timeout: 20000 });
@@ -261,6 +326,7 @@ test.describe('Logout', () => {
 
     await logoutButton.click();
     expect(logoutCalls).toBe(1);
+    expect(legacyLogoutCalls).toBe(1);
     await expect(logoutButton).not.toBeVisible();
   });
 

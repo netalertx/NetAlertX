@@ -148,12 +148,29 @@ def _has_ui_csrf_header() -> bool:
 
 
 def _is_password_protection_enabled() -> bool:
-    """Return the server-side SETPWD_enable_password value.
+    """Return whether a credential must be checked before issuing a session.
 
-    Read from settings only - never from anything the browser supplies, since
-    this decides whether a password is checked at all.
+    True when either SETPWD_enable_password or LDAP_enabled is true -
+    matching front/php/templates/security.php:115-118's nax_WebProtection
+    rule exactly. LDAP_enabled must force this on regardless of
+    SETPWD_enable_password: AuthManager.authenticate() already dispatches to
+    LdapProvider whenever LDAP_enabled is true, independent of that other
+    setting, so checking SETPWD_enable_password alone would let an LDAP-only
+    deployment (SETPWD_enable_password left at its plugin default of False)
+    skip all credential checking and issue an admin session to anyone, with
+    no LDAP bind ever attempted. Read from settings only - never from
+    anything the browser supplies, since this decides whether a password is
+    checked at all. ``use_cache=False`` on both reads: this setting is
+    toggleable at runtime (get_setting_value()'s own docstring requires it
+    for exactly that case) - without it, a browser that logged in once
+    while protection was disabled would keep skipping the credential check
+    after an operator turned it on, until something else happened to clear
+    SETTINGS_SECONDARYCACHE.
     """
-    return bool(get_setting_value("SETPWD_enable_password"))
+    return (
+        bool(get_setting_value("SETPWD_enable_password", use_cache=False))
+        or bool(get_setting_value("LDAP_enabled", use_cache=False))
+    )
 
 
 def _get_login_client_ip() -> str:
@@ -344,8 +361,23 @@ def _configure_after_settings_ready():
 
     Called once from start_server(), guarded by the same graphQLServerStarted
     check that already ensures start_server()'s body only runs once per process.
+
+    load_session_secret() failing (a malformed AUTH_SESSION_SECRET, an
+    unreadable secret file, or a filesystem without hard-link support - the
+    CIFS/SMB case that function itself names) must not take the whole
+    backend down with it: server/__main__.py's main loop only absorbs
+    SQLite lock errors and crash-loops on anything else, which would also
+    kill scans, notifications and the legacy UI's own API, not just cookie
+    login. Caught and logged here instead - session.py's _require_secret()
+    already fails loudly on every actual cookie-auth attempt afterward
+    (by design: it never loads the secret on demand), so the only
+    consequence is cookie login being unavailable, surfaced per-request
+    rather than at startup.
     """
-    auth_session.load_session_secret()
+    try:
+        auth_session.load_session_secret()
+    except auth_session.SessionSecretError as e:
+        mylog("none", [f"[api] CRITICAL: session signing secret failed to load - cookie login is unavailable until this is fixed: {e}"])
     configure_cors()
 
 

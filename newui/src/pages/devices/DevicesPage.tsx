@@ -75,7 +75,22 @@ export function DevicesPage() {
   const authQuery = useAuthToken();
   const sessionQuery = useSession();
   const [authFailed, setAuthFailed] = useState(false);
-  const token = authFailed ? undefined : authQuery.data?.apiToken;
+  // Set once a cookie login succeeds, and never unset: from that point on
+  // the Bearer token (cached with staleTime: Infinity, via useAuthToken())
+  // must never be sent again. is_authorized() checks Authorization first
+  // regardless of cookie validity, so a stale/rejected token keeps being
+  // sent and keeps being rejected - clearing or refetching the cached value
+  // doesn't help, since useAuthToken()'s own source can hand back that exact
+  // same (still-rejected) token again. A deliberate, permanent preference
+  // for the credential the user just explicitly supplied, not an attempt
+  // to resurrect the Bearer path.
+  const [preferCookieAuth, setPreferCookieAuth] = useState(false);
+  const token = (authFailed || preferCookieAuth) ? undefined : authQuery.data?.apiToken;
+
+  const handleCookieLoginSuccess = () => {
+    setPreferCookieAuth(true);
+    setAuthFailed(false);
+  };
 
   // Either credential authorizes a /server/* call: the Bearer token the PHP
   // bridge still supplies in this release, or the session cookie the login
@@ -439,7 +454,7 @@ export function DevicesPage() {
           {stringsQuery.data ? (
             <LoginForm
               strings={stringsQuery.data}
-              onSuccess={() => setAuthFailed(false)}
+              onSuccess={handleCookieLoginSuccess}
             />
           ) : (
             <p>Loading...</p>

@@ -52,7 +52,11 @@ class LocalProvider(AuthProvider):
         if not password:
             return AuthResult.fail(self.name, "Password must not be empty")
 
-        stored_hash: str = get_setting_value("SETPWD_password") or ""
+        # use_cache=False: SETPWD_password is toggleable at runtime - without
+        # it, a password change wouldn't take effect until something else
+        # happened to clear SETTINGS_SECONDARYCACHE, letting the old
+        # password keep working.
+        stored_hash: str = get_setting_value("SETPWD_password", use_cache=False) or ""
 
         if not stored_hash:
             mylog("verbose", ["[auth.local] SETPWD_password is not set"])

@@ -170,6 +170,55 @@ def test_login_still_rate_limits_without_a_bearer_token(client, password_enabled
 
 
 # ---------------------------------------------------------------------------
+# Password protection resolution: SETPWD_enable_password OR LDAP_enabled
+# ---------------------------------------------------------------------------
+
+def _settings(overrides):
+    """Return a get_setting_value()-shaped side_effect reading only *overrides*."""
+    def _get(key, default="", use_cache=True):
+        return overrides.get(key, default)
+    return _get
+
+
+def test_password_protection_disabled_with_ldap_off_skips_credential_check(client, monkeypatch):
+    """Baseline: both off - the documented password-disabled behavior, unchanged by this fix."""
+    monkeypatch.setattr(api, "get_setting_value", _settings({"SETPWD_enable_password": False, "LDAP_enabled": False}))
+    resp = login(client, json={})
+    assert resp.status_code == 200
+    assert resp.get_json()["success"] is True
+
+
+def test_ldap_enabled_forces_protection_on_even_with_setpwd_off(client, monkeypatch):
+    """LDAP_enabled must force credential checking on, matching security.php:115-118's
+    nax_WebProtection rule - SETPWD_enable_password alone is not the whole picture.
+
+    Without a real LDAP server this can't exercise a successful LDAP bind, but it
+    must not take the "no credential at all" shortcut either: an empty-body
+    request must be rejected (401, invalid credentials), not silently issued a
+    session the way the password-disabled branch does.
+    """
+    monkeypatch.setattr(api, "get_setting_value", _settings({"SETPWD_enable_password": False, "LDAP_enabled": True}))
+    resp = login(client, json={})
+    assert resp.status_code != 200, "LDAP_enabled must not let an empty-body login through unchecked"
+
+
+def test_password_protection_check_reads_both_settings_with_use_cache_false(client, monkeypatch):
+    """Both settings are toggleable at runtime - a stale cached read of
+    either would let a browser that logged in while protection was off keep
+    skipping the credential check after an operator turns it on."""
+    calls = []
+
+    def recording_get_setting_value(key, default="", use_cache=True):
+        calls.append((key, use_cache))
+        return False
+
+    monkeypatch.setattr(api, "get_setting_value", recording_get_setting_value)
+    login(client, json={})
+    assert ("SETPWD_enable_password", False) in calls
+    assert ("LDAP_enabled", False) in calls
+
+
+# ---------------------------------------------------------------------------
 # Cookie issuance and acceptance
 # ---------------------------------------------------------------------------
 
@@ -553,3 +602,32 @@ def test_session_result_contract_is_used_not_reconstructed():
         SessionStatus.EXPIRED,
         SessionStatus.INVALID,
     }
+
+
+# ---------------------------------------------------------------------------
+# Startup resilience: a bad session secret must not crash the whole backend
+# ---------------------------------------------------------------------------
+
+def test_configure_after_settings_ready_survives_a_broken_session_secret(monkeypatch):
+    """A malformed/unreadable AUTH_SESSION_SECRET must disable cookie login only,
+    not take down the API server and main loop with it.
+
+    load_session_secret() can raise SessionSecretError (a malformed secret
+    file, an unreadable one, or - the CIFS/SMB case the module itself names -
+    a filesystem without hard-link support). start_server() calls
+    _configure_after_settings_ready() with no try, so that exception used to
+    propagate into server/__main__.py's main loop, which only absorbs
+    SQLite lock errors and crashes on anything else - crash-looping the
+    whole backend (scans, notifications, the legacy UI's API too) instead of
+    just leaving cookie login unavailable.
+    """
+    monkeypatch.setattr(
+        session_mod, "load_session_secret",
+        lambda *a, **k: (_ for _ in ()).throw(session_mod.SessionSecretError("simulated: malformed secret")),
+    )
+    configure_cors_calls = []
+    monkeypatch.setattr(api, "configure_cors", lambda: configure_cors_calls.append(True))
+
+    api._configure_after_settings_ready()  # must not raise
+
+    assert configure_cors_calls == [True], "the rest of startup must still run after the secret fails to load"

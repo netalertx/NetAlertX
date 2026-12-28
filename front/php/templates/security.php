@@ -50,6 +50,13 @@ if (file_exists($configFolderPath . '/app.conf')) {
 
 define('COOKIE_SAVE_LOGIN_NAME', "NetAlertX_SaveLogin");
 
+// Must match server/auth/session.py's SESSION_COOKIE_NAME exactly - the two
+// runtimes share no import mechanism, so this name is duplicated by
+// necessity, not oversight. Defined here (ahead of the logout handler
+// below) rather than nearer its other use further down, so both the clear
+// on logout and the later bridge-check reference the same constant.
+define('NEWUI_SESSION_COOKIE_NAME', 'netalertx_session');
+
 // Utility Functions
 function getConfigLine($pattern, $config_lines) {
     $matches = preg_grep($pattern, $config_lines);
@@ -102,6 +109,23 @@ if (!empty($_REQUEST['action']) && $_REQUEST['action'] == 'logout') {
         'secure'   => $protocol === 'https://',
         'samesite' => 'Strict',
     ]);
+
+    // A browser that ever signed in through the new UI still holds
+    // netalertx_session (up to 24h, server/auth/session.py's
+    // SESSION_LIFETIME_SECONDS) - without clearing it too, the bridge below
+    // (the $_SESSION['login'] check against /api/auth/session) silently
+    // re-establishes a PHP login on the very next page load, so this
+    // logout would otherwise not survive a reload. Same attributes as
+    // COOKIE_SAVE_LOGIN_NAME above, matching session.py's own
+    // _session_cookie_kwargs() exactly - a Path/Secure/SameSite mismatch
+    // silently fails to clear a cookie in some browsers.
+    setcookie(NEWUI_SESSION_COOKIE_NAME, "", [
+        'expires'  => time() - 3600,
+        'path'     => '/',
+        'httponly'  => true,
+        'secure'   => $protocol === 'https://',
+        'samesite' => 'Strict',
+    ]);
     redirect('index.php');
 }
 
@@ -131,11 +155,6 @@ if ($gql_line !== null && isset($gql_line[1])) {
         $graphql_port = $parsed_port;
     }
 }
-
-// Must match server/auth/session.py's SESSION_COOKIE_NAME exactly - the two
-// runtimes share no import mechanism, so this name is duplicated by
-// necessity, not oversight.
-define('NEWUI_SESSION_COOKIE_NAME', 'netalertx_session');
 
 // Authentication Handling
 if ($nax_WebProtection == 'true') {

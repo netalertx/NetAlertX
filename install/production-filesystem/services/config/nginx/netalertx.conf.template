@@ -107,6 +107,23 @@ http {
         default       "UNTRUSTED"; # Blocks 'same-site' and 'cross-site'
     }
 
+    # Map 3: Preserve an outer reverse proxy's own X-Forwarded-Proto (the
+    # documented setup in docs/REVERSE_PROXY.md - an external TLS-terminating
+    # proxy in front of this bundled nginx, which only ever speaks plain HTTP
+    # to the backend). Unconditionally forwarding $scheme below would discard
+    # that outer proxy's own header and always report "http" to Flask -
+    # api_server_start.py's login Origin check and session.py's Secure
+    # cookie flag both trust this header from this nginx's own peer
+    # (server/auth/session.py's is_secure_request()), so the value this
+    # nginx itself forwards has to be the real one, not its own local
+    # connection's scheme. Falls back to $scheme (this nginx's own view) only
+    # when nothing upstream already set the header - a direct client with no
+    # intermediate proxy never sets this, so that case is unaffected.
+    map $http_x_forwarded_proto $proxy_x_forwarded_proto {
+        default $http_x_forwarded_proto;
+        ""      $scheme;
+    }
+
 	# Virtual host config
     server {
         listen ${LISTEN_ADDR}:${PORT} default_server;
@@ -142,8 +159,20 @@ http {
             # Origin check depends on.
             proxy_set_header Host $http_host;
             proxy_set_header X-Real-IP $remote_addr;
-            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-            proxy_set_header X-Forwarded-Proto $scheme;
+            # Always the real, nginx-observed peer address - never
+            # $proxy_add_x_forwarded_for, which appends to whatever X-Forwarded-For
+            # the client already sent. The backend's login rate limiter
+            # (api_server_start.py's _get_login_client_ip()) trusts the first
+            # X-Forwarded-For entry whenever its direct peer is loopback (this
+            # nginx, proxying to 127.0.0.1) - appending instead of overwriting
+            # would let any remote caller inject their own first entry and pick
+            # their own rate-limit bucket, defeating the brute-force protection
+            # entirely. nginx is the actual trust boundary here, so it must report
+            # only what it itself observed.
+            proxy_set_header X-Forwarded-For $remote_addr;
+            # $proxy_x_forwarded_proto (Map 3 above), not a bare $scheme -
+            # see that map's own comment for why.
+            proxy_set_header X-Forwarded-Proto $proxy_x_forwarded_proto;
         }
 
         # MCP's check_auth() (server/api_server/mcp_endpoint.py) accepts the
@@ -200,8 +229,10 @@ http {
             # $http_host, not $host - see the /server/ block above.
             proxy_set_header Host $http_host;
             proxy_set_header X-Real-IP $remote_addr;
-            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-            proxy_set_header X-Forwarded-Proto $scheme;
+            # $remote_addr, not $proxy_add_x_forwarded_for - see the /server/ block above.
+            proxy_set_header X-Forwarded-For $remote_addr;
+            # $proxy_x_forwarded_proto, not a bare $scheme - see Map 3 above.
+            proxy_set_header X-Forwarded-Proto $proxy_x_forwarded_proto;
         }
 
         location ^~ /server/mcp/ {
@@ -235,8 +266,10 @@ http {
             # $http_host, not $host - see the /server/ block above.
             proxy_set_header Host $http_host;
             proxy_set_header X-Real-IP $remote_addr;
-            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-            proxy_set_header X-Forwarded-Proto $scheme;
+            # $remote_addr, not $proxy_add_x_forwarded_for - see the /server/ block above.
+            proxy_set_header X-Forwarded-For $remote_addr;
+            # $proxy_x_forwarded_proto, not a bare $scheme - see Map 3 above.
+            proxy_set_header X-Forwarded-Proto $proxy_x_forwarded_proto;
         }
 
         # A client (or a misconfigured upstream proxy that didn't strip the

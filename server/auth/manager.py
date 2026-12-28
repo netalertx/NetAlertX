@@ -35,8 +35,11 @@ class AuthManager:
 
         if isinstance(provider, LdapProvider):
             ldap_cfg = provider._read_config()
-            # Check requirements
-            setpwd_enabled = get_setting_value("SETPWD_enable_password")
+            # Check requirements. use_cache=False, matching this module's own
+            # stated design (its docstring: "does NOT cache... so toggling
+            # LDAP_enabled at runtime takes effect without a server restart")
+            # - the same freshness guarantee applies to this related setting.
+            setpwd_enabled = get_setting_value("SETPWD_enable_password", use_cache=False)
             disable_local = ldap_cfg.get("disable_local_admin", False)
 
             if not setpwd_enabled and not disable_local:

@@ -28,25 +28,42 @@ def isolated_settings(monkeypatch):
 
 
 def test_parses_a_real_list_value(monkeypatch):
-    monkeypatch.setattr(cors_utils, "get_setting_value", lambda key: ["http://a.example.com", "http://b.example.com/"])
+    monkeypatch.setattr(cors_utils, "get_setting_value", lambda key, use_cache=True: ["http://a.example.com", "http://b.example.com/"])
     assert cors_utils.parse_configured_origins() == ["http://a.example.com", "http://b.example.com"]
 
 
 def test_parses_a_comma_separated_string_value(monkeypatch):
     """ccd()'s own env-override path can still arrive as a raw string."""
-    monkeypatch.setattr(cors_utils, "get_setting_value", lambda key: "http://a.example.com, http://b.example.com")
+    monkeypatch.setattr(cors_utils, "get_setting_value", lambda key, use_cache=True: "http://a.example.com, http://b.example.com")
     assert cors_utils.parse_configured_origins() == ["http://a.example.com", "http://b.example.com"]
 
 
 def test_keeps_the_wildcard_entry_itself_but_drops_malformed_ones(monkeypatch):
     """Wildcard policy belongs to each caller, not this shared parse step."""
-    monkeypatch.setattr(cors_utils, "get_setting_value", lambda key: ["*", "not-a-url", "", "http://ok.example.com"])
+    monkeypatch.setattr(cors_utils, "get_setting_value", lambda key, use_cache=True: ["*", "not-a-url", "", "http://ok.example.com"])
     assert cors_utils.parse_configured_origins() == ["*", "http://ok.example.com"]
 
 
 def test_a_non_list_non_string_value_parses_to_empty(monkeypatch):
-    monkeypatch.setattr(cors_utils, "get_setting_value", lambda key: None)
+    monkeypatch.setattr(cors_utils, "get_setting_value", lambda key, use_cache=True: None)
     assert cors_utils.parse_configured_origins() == []
+
+
+def test_reads_with_use_cache_false(monkeypatch):
+    """mcp_endpoint.py calls this on every /mcp request, not just once at
+    startup like the general CORS policy does - a stale cached read would
+    mean a Settings-UI change to CORS_ORIGINS never reaches the MCP Origin
+    check, contradicting that endpoint's own docstring claim of live updates.
+    """
+    calls = []
+
+    def fake_get_setting_value(key, use_cache=True):
+        calls.append((key, use_cache))
+        return ["*"]
+
+    monkeypatch.setattr(cors_utils, "get_setting_value", fake_get_setting_value)
+    cors_utils.parse_configured_origins()
+    assert calls == [("CORS_ORIGINS", False)]
 
 
 # ---------------------------------------------------------------------------
@@ -56,17 +73,17 @@ def test_a_non_list_non_string_value_parses_to_empty(monkeypatch):
 
 def test_an_explicitly_configured_empty_list_denies_all_cross_origin_access(monkeypatch):
     """An operator clearing the list to lock it down must not be read as "unset"."""
-    monkeypatch.setattr(cors_utils, "get_setting_value", lambda key: [])
+    monkeypatch.setattr(cors_utils, "get_setting_value", lambda key, use_cache=True: [])
     assert api_server_start._resolve_cors_origins() == []
 
 
 def test_a_malformed_entry_that_parses_to_empty_also_fails_closed(monkeypatch):
     """A scheme-less typo must not silently become the most permissive config."""
-    monkeypatch.setattr(cors_utils, "get_setting_value", lambda key: ["localhost:5173"])
+    monkeypatch.setattr(cors_utils, "get_setting_value", lambda key, use_cache=True: ["localhost:5173"])
     assert api_server_start._resolve_cors_origins() == []
 
 
 def test_the_untouched_ccd_default_still_resolves_to_the_wildcard(monkeypatch):
     """The deliberate staged-rollout default ("*", Decision B) is unaffected - it parses non-empty on its own."""
-    monkeypatch.setattr(cors_utils, "get_setting_value", lambda key: ["*"])
+    monkeypatch.setattr(cors_utils, "get_setting_value", lambda key, use_cache=True: ["*"])
     assert api_server_start._resolve_cors_origins() == ["*"]

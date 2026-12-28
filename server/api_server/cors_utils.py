@@ -26,7 +26,12 @@ def parse_configured_origins() -> list[str]:
     anything else is silently dropped. Applies no wildcard or default-value
     policy at all - that decision belongs to each caller.
     """
-    configured = get_setting_value("CORS_ORIGINS")
+    # use_cache=False: mcp_endpoint.py's own Origin check calls this on every
+    # /mcp request (not just once at startup like the general CORS policy
+    # does), and its docstring already claims a Settings-UI change to
+    # CORS_ORIGINS takes effect live - without this, SETTINGS_SECONDARYCACHE
+    # would keep serving the value from whenever this was first called.
+    configured = get_setting_value("CORS_ORIGINS", use_cache=False)
     if isinstance(configured, str):
         configured = configured.split(",")
     if not isinstance(configured, list):
