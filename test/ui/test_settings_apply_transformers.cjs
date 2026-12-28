@@ -60,7 +60,7 @@ assert.equal(ctx.applyTransformers('base64:already', ['prefix|base64']), 'base64
 // element reachable through a second path: JSON.stringify(undefined) is
 // itself undefined, not a string, so the pre-existing `.slice(1, -1)` call
 // on it throws too. A fresh context with $() stubbed to simulate the
-// missing element (val() => undefined) for every selector.
+// missing element (.val() => undefined) for every selector.
 function createMissingElementContext() {
   const context = {
     console,
@@ -78,18 +78,60 @@ function createMissingElementContext() {
   return context;
 }
 
-const missingCtx = createMissingElementContext();
+// A fresh context simulating a *present* element with a real value, to
+// confirm the missing-element guard below doesn't change behavior for the
+// ordinary, element-actually-there case.
+function createPresentElementContext(storedValue) {
+  const context = {
+    console,
+    JSON,
+    btoa: s => Buffer.from(s, 'binary').toString('base64'),
+    isBase64: s => {
+      try { return Buffer.from(s, 'base64').toString('base64') === s; } catch { return false; }
+    },
+    $: () => ({ length: 1, on: () => {}, val: () => storedValue, is: () => false, attr: () => undefined, each: () => {} }),
+    setTimeout: () => {},
+    processQuotes: s => s,
+  };
+  vm.createContext(context);
+  vm.runInContext(source, context, { filename: 'settings_utils.js' });
+  return context;
+}
+
+const stringSetType = JSON.stringify({
+  dataType: 'string',
+  elements: [{ elementType: 'input', elementOptions: [{ type: 'password' }], transformers: [] }],
+});
 const textareaSetType = JSON.stringify({
   dataType: 'string',
   elements: [{ elementType: 'textarea', elementOptions: [], transformers: [] }],
 });
-const result = missingCtx.collectSetting('GROUP', 'MISSING_TEXTAREA_SETTING', textareaSetType, []);
-assert.equal(result.dataIsValid, true);
-assert.equal(result.settingsArray.length, 1);
-const [group, key, dataType, value] = result.settingsArray[0];
-assert.equal(group, 'GROUP');
-assert.equal(key, 'MISSING_TEXTAREA_SETTING');
-assert.equal(dataType, 'string');
-assert.equal(value, undefined);
+
+// The actual data-loss case this guards: collectSetting() must not push an
+// undefined value for a setting whose own input element wasn't found - that
+// would otherwise serialize to JSON null, and util.php's saveSettings()
+// writes a null settingValue as an empty string, silently clearing whatever
+// was previously stored (a password, in the real SMTP_PASS case). Reusing
+// the existing dataIsValid:false signal routes this through
+// settingsCollectedCorrectly()'s already-tested missing-setting check
+// instead, which aborts the whole save with a visible error rather than
+// writing a blank value over real data.
+for (const [label, setType] of [['simpleValue/password', stringSetType], ['textarea', textareaSetType]]) {
+  const missingCtx = createMissingElementContext();
+  const result = missingCtx.collectSetting('GROUP', 'MISSING_SETTING', setType, []);
+  assert.equal(result.dataIsValid, false, `${label}: a missing element must fail validation, not collect undefined`);
+  assert.equal(result.failedSettingKey, 'MISSING_SETTING', label);
+  assert.equal(result.settingsArray.length, 0, `${label}: nothing should be pushed for a missing element`);
+}
+
+// Ordinary case: the element is actually present with a real stored value -
+// must still collect normally (dataIsValid:true, the real value pushed).
+for (const [label, setType, stored] of [['simpleValue/password', stringSetType, 'base64:password'], ['textarea', textareaSetType, 'hello world']]) {
+  const presentCtx = createPresentElementContext(stored);
+  const result = presentCtx.collectSetting('GROUP', 'PRESENT_SETTING', setType, []);
+  assert.equal(result.dataIsValid, true, label);
+  assert.equal(result.settingsArray.length, 1, label);
+  assert.equal(result.settingsArray[0][3], stored, label);
+}
 
 console.log('settings_utils.js applyTransformers/collectSetting undefined-value regression: ok');

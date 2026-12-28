@@ -174,10 +174,11 @@ class LoginRequest(BaseModel):
         max_length=1024,
         description=(
             "Plain-text password.  Transmitted over the internal loopback only.  "
-            "Optional: with SETPWD_enable_password disabled the endpoint issues a "
-            "session without checking any credential, so no password is submitted at all. "
-            "With password protection enabled, an empty value is rejected by the provider "
-            "as invalid credentials."
+            "Optional: with both SETPWD_enable_password and LDAP_enabled disabled, the "
+            "endpoint issues a session without checking any credential, so no password "
+            "is submitted at all. If LDAP_enabled is on, a credential is still required "
+            "regardless of SETPWD_enable_password. With password protection enabled, an "
+            "empty value is rejected by the provider as invalid credentials."
         ),
     )
 

@@ -256,18 +256,26 @@ def test_save_settings_reload_wait_tracks_cors_origins_change(driver):
     LOAD_TIMEOUT = 60
 
     def _settings_form_ready():
-        """True once initSettingsPage() has finished appending every
-        setting's own input to the DOM and hidden the loading skeleton
-        (settings.php's own completion signal, hideSettingsSkeleton() at the
-        end of that function) - document.readyState alone fires long before
-        this, and clicking Save before it finishes races collectSetting()
-        against still-being-appended inputs, confirmed live to intermittently
-        send a null value for whichever setting hadn't been appended yet."""
-        try:
-            skeleton = driver.find_element(By.ID, "settings-skeleton")
-        except WebDriverException:
+        """True once the count of rendered .setting_input elements (one per
+        setting row - initSettingsPage()'s own append() target,
+        settings.php's setHtml construction) has stopped growing across two
+        checks ~300ms apart, and is non-zero. document.readyState alone
+        fires long before this, and so - confirmed live, even under this
+        suite's own system load - does settings.php's own
+        hideSettingsSkeleton() signal: clicking Save before every setting's
+        input has actually been appended races collectSetting() against
+        still-missing elements, intermittently causing a save to correctly
+        abort with a visible error (modern behavior) rather than the
+        requiresReloadWait toast this test asserts on. A plain count
+        growing-then-stopped, not an app-internal signal, is the most
+        direct way to confirm every input this test's own save loop will
+        try to read has actually landed."""
+        first = driver.execute_script("return document.querySelectorAll('.setting_input').length;")
+        if first == 0:
             return False
-        return not skeleton.is_displayed()
+        time.sleep(0.3)
+        second = driver.execute_script("return document.querySelectorAll('.setting_input').length;")
+        return first == second
 
     driver.get(f"{BASE_URL}/settings.php")
     wait_for_page_load(driver, timeout=LOAD_TIMEOUT)

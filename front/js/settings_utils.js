@@ -1244,6 +1244,28 @@ function collectSetting(prefix, setCodeName, setType, settingsArray) {
   }
 
   const value = handlers[handlerKey]();
+
+  // value is undefined only when this setting's own input element wasn't
+  // found in the DOM at all - every handler's underlying
+  // $('#'+setCodeName).val() returns undefined from an empty jQuery
+  // selection, never from a legitimately empty string or a real stored
+  // null (those are distinct values the handlers above already produce on
+  // their own). Treating it as a collected empty value would serialize to
+  // JSON null, and util.php's saveSettings() writes a null settingValue as
+  // an empty string - silently clearing whatever this setting currently
+  // has stored (a password, in the real case this guards). Reusing the
+  // existing dataIsValid:false signal instead routes it through
+  // settingsCollectedCorrectly()'s already-tested missing-setting count
+  // check, which aborts the whole save with a visible error.
+  if (value === undefined) {
+    console.error(`[collectSetting] ${setCodeName}'s own input element was not found in the DOM - skipping it rather than saving an empty value over what's currently stored.`);
+    return {
+      "settingsArray": settingsArray,
+      "dataIsValid": false,
+      "failedSettingKey": setCodeName
+    };
+  }
+
   settingsArray.push([prefix, setCodeName, dataType, value]);
 
   return {

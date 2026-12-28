@@ -323,6 +323,61 @@ def test_bearer_requests_do_not_need_the_custom_header(client, api_token):
 
 
 # ---------------------------------------------------------------------------
+# Origin check on the cookie branch (not just /api/auth/login)
+# ---------------------------------------------------------------------------
+
+def test_cookie_authenticated_request_from_a_foreign_origin_is_rejected(client, alerts):
+    """A same-site sibling on a different port still gets the browser's
+    SameSite=Strict cookie attached (cookies aren't port-isolated) and can
+    set the fixed, no-secret-required X-NetAlertX-UI header itself - with the
+    default CORS_ORIGINS=["*"] + supports_credentials=True, Flask-CORS would
+    otherwise let that origin both send this request and read its response.
+    The cookie branch must reject it the same way /api/auth/login already
+    does, not rely on CORS (a response-readability control) as if it were an
+    authorization control. No Host override here - send_cookie() scopes the
+    cookie to domain="localhost", and the test client's own default Host
+    already matches that, so only Origin needs to vary to exercise the
+    foreign-vs-matching cases without losing the cookie to a domain mismatch.
+    """
+    send_cookie(client, valid_cookie())
+    resp = client.get(PROTECTED_ROUTE, headers={
+        **UI_HEADERS,
+        "Origin": "http://evil.example.com:8080",
+    })
+    assert resp.status_code == 403
+
+
+def test_cookie_authenticated_request_with_no_origin_header_still_works(client, alerts):
+    """Non-browser callers (and the legacy PHP relay) send no Origin at all -
+    unaffected, matching the login endpoint's own same exemption."""
+    send_cookie(client, valid_cookie())
+    resp = client.get(PROTECTED_ROUTE, headers=UI_HEADERS)
+    assert resp.status_code == 200
+
+
+def test_cookie_authenticated_request_matching_its_own_host_is_accepted(client, alerts):
+    """A same-origin browser request (the real newui/ page) is unaffected."""
+    send_cookie(client, valid_cookie())
+    resp = client.get(PROTECTED_ROUTE, headers={
+        **UI_HEADERS,
+        "Origin": "http://localhost",
+    })
+    assert resp.status_code == 200
+
+
+def test_cookie_authenticated_request_never_treats_a_wildcard_cors_entry_as_an_allowed_origin(client, monkeypatch):
+    """A wildcard CORS entry and an open cookie-origin check are not the same
+    risk tolerance - mirrors the login endpoint's own existing guarantee."""
+    monkeypatch.setattr(api, "_cors_origins", ["*"])
+    send_cookie(client, valid_cookie())
+    resp = client.get(PROTECTED_ROUTE, headers={
+        **UI_HEADERS,
+        "Origin": "https://evil.example.com",
+    })
+    assert resp.status_code == 403
+
+
+# ---------------------------------------------------------------------------
 # Logout
 # ---------------------------------------------------------------------------
 

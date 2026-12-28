@@ -570,8 +570,18 @@ test.describe('devCustomProps cell', () => {
     await page.locator('form.newui-login-form button[type="submit"]').click();
     await expect(page.locator('table.dt-table')).toBeVisible({ timeout: 10000 });
 
-    // Now let the stale (generation-0) run_plugin response finally resolve.
+    // Now let the stale (generation-0) run_plugin response finally resolve -
+    // explicitly waiting for the browser to have actually received it before
+    // asserting anything, rather than relying on the final assertions' own
+    // retry windows to happen to cover the async gap between resolving the
+    // mock route and React handling the resulting response.
+    const stalePluginRunResponse = page.waitForResponse((r) => r.url().includes('/plugin/') && r.url().includes('/run'));
     resolvePluginRun();
+    await stalePluginRunResponse;
+    // One more macrotask turn for the fetch .then()/onAuthFailure chain
+    // (already-resolved by the point above) to finish running and React to
+    // flush the resulting state update, before asserting the end state.
+    await page.waitForTimeout(250);
 
     await expect(page.locator('table.dt-table')).toBeVisible();
     await expect(page.locator('form.newui-login-form')).not.toBeVisible();

@@ -36,7 +36,7 @@ npm run lint       # eslint
 
 # Browser e2e (Playwright) - run from the repo root; see test/e2e/README.md for
 # build/deploy/browser-install prerequisites and why it needs --workers=1
-npm run test:e2e
+npm run test:e2e -- --workers=1
 
 # Full CI-equivalent run (regenerates devcontainer Dockerfile, rebuilds, runs everything)
 ./scripts/run_tests_in_docker_environment.sh
@@ -90,7 +90,7 @@ Plugins write pipe-delimited rows to `RESULT_FILE` (`/tmp/log/plugins/last_resul
 
 - **9 mandatory**: `primaryId`, `secondaryId`, `dateTime`, `watched1-4`, `extra`, `foreignKey`.
 - **13**: the 9 plus `helpVal1-4`.
-- **27**: the 13 plus 14 dedicated scan fields, passed as `scan_fields=ScanFields(...)` (`presence`, `createsDevice`, `notificationMode`, `site`, `parentMAC`, `parentPort`, `vendor`, `name`, `type`, `ssid`, `vlan`, `lastConnection`, `lastQuery`, `syncHubNode`). Each lands in its own `scan*` column (e.g. `ssid` → `scanSSID`) instead of borrowing a `watched`/`helpVal` slot via `mapped_to_column`. An omitted value serializes as `"null"`, booleans as `"1"`/`"0"`; when both a dedicated value and a legacy `mapped_to_column` slot are declared, the dedicated one wins only when the row actually supplied it (not `"null"`) - a row that left the dedicated field unset falls back to the legacy value instead. If both are supplied and disagree, the dedicated value wins and a warning is logged once per plugin/column. Prefer dedicated fields for new plugins.
+- **27**: the 13 plus 14 dedicated scan fields, passed as `scan_fields=ScanFields(...)` (`presence`, `createsDevice`, `notificationMode`, `site`, `parentMAC`, `parentPort`, `vendor`, `name`, `type`, `ssid`, `vlan`, `lastConnection`, `lastQuery`, `syncHubNode`). Each lands in its own `scan*` column (e.g. `ssid` → `scanSSID`) instead of borrowing a `watched`/`helpVal` slot via `mapped_to_column`. An omitted value serializes as `"null"`, booleans as `"1"`/`"0"`; when both a dedicated value and a legacy `mapped_to_column` slot are declared, the dedicated one wins only when the row actually supplied it (not `"null"`) - a row that left the dedicated field unset falls back to the legacy value instead. If both are supplied and disagree, the dedicated value wins and a warning is logged once per plugin/column. **Exception:** if the dedicated definition itself declares a static `mapped_to_column_data.value`, that static value is used unconditionally for the scan column - it overrides whatever the row supplied and is never skipped in favor of the legacy value, since the row's own value for that column is never consulted at all in this case. Prefer dedicated fields for new plugins.
 
 Contract rules that bite:
 - Every mapped text field is run through `sanitize_plugin_text()` (strips `<`, `>`, control chars). A column can opt out with `allow_raw_text: true`, but only on `textarea_readonly` (CI-enforced); `foreignKey` and all scan fields are always sanitized. On write, `\r`, `\n` and `|` in values are replaced with spaces (`sanitize_plugin_result_value()`).

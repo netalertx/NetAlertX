@@ -245,14 +245,24 @@ def _request_effective_origin() -> str:
     return f"{scheme}://{request.host}".rstrip("/")
 
 
-def _is_allowed_login_origin() -> bool:
-    """Validate the Origin header on the credential-free login endpoint.
+def _is_allowed_browser_origin() -> bool:
+    """Validate the Origin header on a cookie-authenticated request.
+
+    Used both by /api/auth/login and by is_authorized()'s general cookie
+    branch: CORS (supports_credentials=True + the default CORS_ORIGINS=["*"])
+    only controls whether a cross-origin response is *readable* by the
+    caller's JS, not whether the request is *authorized* - a same-site
+    sibling on a different port still gets this app's SameSite=Strict cookie
+    attached (cookies aren't port-isolated) and can set the fixed,
+    no-secret-required UI_CSRF_HEADER itself, so without this check CORS's
+    own permissiveness would stand in as an authorization control it was
+    never meant to be.
 
     A request with no Origin at all (a script, or the legacy PHP relay) is
     allowed - only a browser sets it. A present Origin must either match the
     request's own effective origin, or be a deliberately configured foreign
     origin. A literal ``"*"`` in the configured list is never read as "accept
-    anything" here: a wildcard CORS entry and an open login-origin check are
+    anything" here: a wildcard CORS entry and an open origin check are
     not the same risk tolerance.
     """
     origin = request.headers.get("Origin", "").strip().rstrip("/")
@@ -460,6 +470,15 @@ def is_authorized():
     result = auth_session.get_session_from_request(request)
 
     if result.status is SessionStatus.VALID:
+        if not _is_allowed_browser_origin():
+            # CORS permissiveness (supports_credentials=True + the default
+            # CORS_ORIGINS=["*"]) controls response readability, not request
+            # authorization - a same-site sibling origin on another port
+            # still gets this cookie attached by the browser and can set the
+            # fixed UI_CSRF_HEADER value itself, so this check is the real
+            # authorization gate CORS was never meant to be.
+            mylog("verbose", [f"[api] Cookie-authenticated request from a disallowed Origin ({sanitize_for_log(request.headers.get('Origin', ''))}). Access denied."])
+            return False
         if not _has_ui_csrf_header():
             mylog("verbose", [f"[api] Cookie-authenticated request without the required {UI_CSRF_HEADER} header. Access denied."])
             return False
@@ -2348,7 +2367,7 @@ def login(payload=None):
     Origin check and the per-IP rate limiter, both of which run before the
     potentially expensive provider call.
     """
-    if not _is_allowed_login_origin():
+    if not _is_allowed_browser_origin():
         mylog("minimal", [f"[auth] Rejected login attempt from disallowed origin {sanitize_for_log(request.headers.get('Origin', ''))}"])
         return jsonify(
             {
