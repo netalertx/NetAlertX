@@ -1,4 +1,4 @@
-cryptography<40
+cryptography>=48.0.1
 openwrt-luci-rpc
 asusrouter
 aiohttp
