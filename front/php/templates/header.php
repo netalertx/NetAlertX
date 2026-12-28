@@ -272,7 +272,7 @@
 
               <li class="user-footer">
                 <div class="pull-right">
-                  <a href="index.php?action=logout" class="btn btn-danger"><?= lang('About_Exit');?></a>
+                  <a href="index.php?action=logout&csrf_token=<?= urlencode(getCsrfToken()); ?>" class="btn btn-danger"><?= lang('About_Exit');?></a>
                 </div>
               </li>
             </ul>

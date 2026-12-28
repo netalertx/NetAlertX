@@ -18,6 +18,15 @@ from auth.base import AuthProvider, AuthResult
 from auth.local_provider import LocalProvider
 from auth.ldap_provider import LdapProvider
 
+from ldap3.core.exceptions import LDAPException
+
+# The specific, genuine LDAP infrastructure/timeout failures authenticate()
+# can raise (see ldap_provider.py's own raise sites and its worker-thread
+# re-raise) - deliberately not a bare Exception, so a real code bug (e.g. an
+# AttributeError from a future refactor) propagates as itself instead of
+# being silently relabeled "LDAP infrastructure error".
+_LDAP_INFRASTRUCTURE_ERRORS = (TimeoutError, ConnectionError, RuntimeError, LDAPException)
+
 
 class AuthManager:
     """Thin dispatcher that picks the active :class:`AuthProvider`."""
@@ -82,7 +91,7 @@ class AuthManager:
                 else:
                     mylog("verbose", [f"[auth.manager] Authentication failed for user '{sanitize_for_log(username)}' via ldap"])
                 return ldap_result
-            except Exception as e:
+            except _LDAP_INFRASTRUCTURE_ERRORS as e:
                 # Infrastructure error
                 mylog("minimal", [f"[auth.manager] LDAP infrastructure error: {e}."])
 

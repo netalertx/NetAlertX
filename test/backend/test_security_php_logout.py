@@ -59,6 +59,42 @@ def test_both_cleared_cookies_use_identical_attributes():
     )
 
 
+def test_logout_requires_a_valid_csrf_token_before_destroying_the_session():
+    """Logout is reachable via a plain GET link (header.php's own Sign Out
+    button), not a POST form, so requireCsrfToken() (which only reads
+    $_POST) doesn't apply here directly - but the handler still must check
+    some per-session CSRF token before calling session_destroy(), or a
+    cross-site GET (e.g. an <img> tag on an attacker's page) silently logs
+    the victim out (CWE-352). The check must run before session_destroy(),
+    not after - checking afterward would compare against a token that no
+    longer exists.
+    """
+    text = SECURITY_PHP.read_text()
+    logout_if_pos = text.index("$_REQUEST['action'] == 'logout'")
+    destroy_pos = text.index("session_destroy();", logout_if_pos)
+    between = text[logout_if_pos:destroy_pos]
+    assert re.search(r"hash_equals\(\s*getCsrfToken\(\)", between), (
+        "no CSRF-token check (hash_equals(getCsrfToken(), ...)) found "
+        "between the logout action check and session_destroy() - a "
+        "cross-site GET can log the victim out with no token at all"
+    )
+
+
+def test_logout_also_accepts_the_ui_csrf_header_newui_sends_instead():
+    """newui/'s dual-logout fetch() has no way to obtain the PHP-session
+    csrf_token (never exposed outside rendered PHP pages) - it sends the
+    same X-NetAlertX-UI header server/auth/session.py's own cookie-auth
+    CSRF check already accepts instead. Without this, App.tsx's legacy
+    logout call would always get the same 403 as a forged cross-site
+    request, breaking the real dual-logout flow for every newui/ sign-out.
+    """
+    block = _logout_block_text()
+    assert "X-NetAlertX-UI" in block, (
+        "logout's CSRF check only accepts the PHP csrf_token query param - "
+        "newui/'s own fetch() call has no way to supply one"
+    )
+
+
 def test_newui_session_cookie_name_constant_is_defined_before_the_logout_block():
     """NEWUI_SESSION_COOKIE_NAME must be defined before the logout handler
     uses it - PHP has no hoisting for define(), so an out-of-order define

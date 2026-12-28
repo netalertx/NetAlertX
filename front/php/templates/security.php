@@ -97,6 +97,28 @@ $sessionLogin = isset($_SESSION['login']) ? $_SESSION['login'] : 0;
 
 // Handle logout
 if (!empty($_REQUEST['action']) && $_REQUEST['action'] == 'logout') {
+    // Reachable two ways, neither a POST form, so requireCsrfToken()
+    // (which only reads $_POST) doesn't apply here: header.php's own Sign
+    // Out link (a plain GET, carrying this PHP session's own csrf_token
+    // query param) and newui/'s dual-logout fetch() (same-origin JS with
+    // no way to obtain that PHP-specific token, since it's never exposed
+    // outside rendered PHP pages - it instead sends the same custom
+    // X-NetAlertX-UI header server/auth/session.py's own cookie-auth CSRF
+    // check already requires). Either proof is accepted: a plain
+    // cross-site <img>/<a>/form - the CWE-352 vector this check exists to
+    // block - can supply neither a valid per-session token nor a custom
+    // header at all.
+    // $_SERVER, not apache_request_headers() - that function reconstructs
+    // header names with its own title-case-per-segment convention
+    // ("X-Netalertx-Ui", not "X-NetAlertX-UI"), confirmed live under this
+    // nginx+php-fpm setup; $_SERVER's HTTP_ prefix is always a reliable,
+    // unambiguous uppercase-with-underscores CGI variable regardless of SAPI.
+    $uiHeader = $_SERVER['HTTP_X_NETALERTX_UI'] ?? '';
+    if (!hash_equals(getCsrfToken(), $_REQUEST['csrf_token'] ?? '') && $uiHeader === '') {
+        http_response_code(403);
+        exit('Invalid CSRF token');
+    }
+
     session_destroy();
     
     // Determine protocol for secure cookie flag
@@ -136,7 +158,7 @@ if (!file_exists(CONFIG_PATH)) {
 $configLines = file(CONFIG_PATH);
 
 // Handle web protection and password
-$nax_WebProtection = strtolower(trim(getConfigLine('/^SETPWD_enable_password.*=/', $configLines)[1] ?? 'false'));
+$nax_WebProtection = strtolower(trim(getConfigLine('/^SETPWD_enable_password\s*=/', $configLines)[1] ?? 'false'));
 
 // Auth plugins force web protection when enabled
 if (strtolower(trim(getConfigLine('/^LDAP_enabled\s*=/', $configLines)[1] ?? 'false')) === 'true') $nax_WebProtection = 'true';

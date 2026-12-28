@@ -63,7 +63,7 @@ if ($gql_line !== null && isset($gql_line[1])) {
     }
 }
 
-$ldap_login_url = "http://127.0.0.1:{$graphql_port}/api/auth/login";
+$api_login_url = "http://127.0.0.1:{$graphql_port}/api/auth/login";
 
 /* =====================================================
    Helper Functions
@@ -184,65 +184,67 @@ if (!empty($_POST['loginpassword']) &&
     isset($_POST['csrf_token']) &&
     hash_equals($_SESSION['csrf_token'] ?? '', $_POST['csrf_token'])) {
 
-    if ($ldap_enabled) {
-        // Resolve API token if empty (may be in SQLite rather than app.conf)
-        if (empty($api_token)) {
-            try {
-                $db = SQLite3_connect();
-                if ($db) {
-                    $db_token = $db->querySingle("SELECT setValue FROM Settings WHERE setKey = 'API_TOKEN'");
-                    if (!empty($db_token) && is_string($db_token)) {
-                        $api_token = $db_token;
-                    }
+    // Both LDAP and local-password credentials are validated by relaying to
+    // the Python /api/auth/login endpoint - AuthManager already dispatches
+    // between LdapProvider/LocalProvider internally based on LDAP_enabled,
+    // so this page doesn't need its own duplicate check. This also means
+    // both login methods share the endpoint's one per-IP rate limiter
+    // (_try_reserve_login_attempt); a prior version of this branch compared
+    // the local password's hash directly in PHP with no rate limiting of
+    // its own, leaving that specific path open to unlimited guesses even
+    // though the LDAP path right next to it was already protected.
+
+    // Resolve API token if empty (may be in SQLite rather than app.conf)
+    if (empty($api_token)) {
+        try {
+            $db = SQLite3_connect();
+            if ($db) {
+                $db_token = $db->querySingle("SELECT setValue FROM Settings WHERE setKey = 'API_TOKEN'");
+                if (!empty($db_token) && is_string($db_token)) {
+                    $api_token = $db_token;
                 }
-            } catch (\Throwable $e) {
-                // Ignore connection errors if database is locked or uninitialized
             }
-        }
-
-        // LDAP path: delegate credential validation to the Python API.
-        // The API token is required so only server-side callers can reach the endpoint.
-        if (empty($api_token)) {
-            error_log('[LDAP] Authentication error: API_TOKEN is not configured');
-        } else {
-            $ldap_payload = json_encode([
-                'username' => isset($_POST['loginusername']) ? trim($_POST['loginusername']) : '',
-                'password' => $_POST['loginpassword'],
-            ]);
-            $stream_opts = [
-                'http' => [
-                    'method'        => 'POST',
-                    'header'        => "Content-Type: application/json\r\n"
-                                     . "Authorization: Bearer " . $api_token . "\r\n"
-                                     . "X-Forwarded-For: " . ($_SERVER['REMOTE_ADDR'] ?? '127.0.0.1') . "\r\n",
-                    'content'       => $ldap_payload,
-                    'timeout'       => 15,
-                    'ignore_errors' => true,
-                ]
-            ];
-            $ctx      = stream_context_create($stream_opts);
-            $raw      = @file_get_contents($ldap_login_url, false, $ctx);
-            $api_resp = ($raw !== false) ? @json_decode($raw, true) : null;
-
-            if (is_array($api_resp) && ($api_resp['success'] ?? false) === true) {
-                login_user();
-                safe_redirect(append_hash($redirectTo));
-            } else {
-                error_log('[LDAP] Auth failed from API: ' . ($raw !== false ? $raw : 'connection failed to ' . $ldap_login_url));
-            }
-        }
-        // Fall through to show the login form with an error state.
-    } else {
-        // Local path: compare SHA-256 digest against the stored hash (same as before).
-        $incomingHash = hash('sha256', $_POST['loginpassword']);
-
-        if (hash_equals($nax_Password, $incomingHash)) {
-            login_user();
-
-            // Redirect to target page, preserving deep link hash if present
-            safe_redirect(append_hash($redirectTo));
+        } catch (\Throwable $e) {
+            // Ignore connection errors if database is locked or uninitialized
         }
     }
+
+    if (empty($api_token)) {
+        error_log('[auth] Login relay error: API_TOKEN is not configured');
+    } else {
+        $login_payload = json_encode([
+            'username' => isset($_POST['loginusername']) ? trim($_POST['loginusername']) : '',
+            'password' => $_POST['loginpassword'],
+        ]);
+        $stream_opts = [
+            'http' => [
+                'method'        => 'POST',
+                // The Bearer header authenticates this server-to-server
+                // relay call for the endpoint's own logging/diagnostics -
+                // login() is deliberately reachable by any browser (it can't
+                // require the credential it exists to issue), so this
+                // header is not what gates access to it; that's the
+                // endpoint's own Origin check and rate limiter.
+                'header'        => "Content-Type: application/json\r\n"
+                                 . "Authorization: Bearer " . $api_token . "\r\n"
+                                 . "X-Forwarded-For: " . ($_SERVER['REMOTE_ADDR'] ?? '127.0.0.1') . "\r\n",
+                'content'       => $login_payload,
+                'timeout'       => 15,
+                'ignore_errors' => true,
+            ]
+        ];
+        $ctx      = stream_context_create($stream_opts);
+        $raw      = @file_get_contents($api_login_url, false, $ctx);
+        $api_resp = ($raw !== false) ? @json_decode($raw, true) : null;
+
+        if (is_array($api_resp) && ($api_resp['success'] ?? false) === true) {
+            login_user();
+            safe_redirect(append_hash($redirectTo));
+        } else {
+            error_log('[auth] Login failed from API: ' . ($raw !== false ? $raw : 'connection failed to ' . $api_login_url));
+        }
+    }
+    // Fall through to show the login form with an error state.
 }
 
 /* =====================================================

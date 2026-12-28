@@ -255,24 +255,51 @@ def test_save_settings_reload_wait_tracks_cors_origins_change(driver):
     # round trips add on top of.
     LOAD_TIMEOUT = 60
 
+    def _settings_skeleton_hidden():
+        """True once settings.php's own hideSettingsSkeleton() signal has
+        fired - called both at the end of initSettingsPage()'s render loop
+        (the success path) and from the table_settings.json fetch's error
+        handler. Using only this signal, on its own, previously let a save
+        race collectSetting() against still-appending .setting_input
+        elements (see _settings_form_ready() below for why that can't be
+        fixed by waiting on this signal alone); but *not* waiting on it at
+        all - the count-only check that replaced it for that reason - has
+        its own, worse blind spot: a genuinely failed or still-pending
+        table_settings.json fetch never produces a single .setting_input,
+        so a count-only wait has no terminal condition and spins for the
+        full timeout with zero chance of succeeding, which is exactly the
+        failure this was confirmed to reproduce under a clean, otherwise-
+        healthy full-suite run (no residual load to blame)."""
+        skeleton_visible = driver.execute_script(
+            "var el = document.getElementById('settings-skeleton');"
+            "return el ? (el.offsetParent !== null) : false;"
+        )
+        return not skeleton_visible
+
     def _settings_form_ready():
-        """True once the count of rendered .setting_input elements (one per
-        setting row - initSettingsPage()'s own append() target,
-        settings.php's setHtml construction) has stopped growing across two
-        checks ~300ms apart, and is non-zero. document.readyState alone
-        fires long before this, and so - confirmed live, even under this
-        suite's own system load - does settings.php's own
-        hideSettingsSkeleton() signal: clicking Save before every setting's
-        input has actually been appended races collectSetting() against
-        still-missing elements, intermittently causing a save to correctly
-        abort with a visible error (modern behavior) rather than the
-        requiresReloadWait toast this test asserts on. A plain count
-        growing-then-stopped, not an app-internal signal, is the most
-        direct way to confirm every input this test's own save loop will
-        try to read has actually landed."""
+        """True once the settings skeleton has been hidden (terminal on both
+        the success and the error path - see _settings_skeleton_hidden())
+        and, if the success path is the one that fired, the resulting
+        .setting_input count has also stopped growing across two checks
+        ~300ms apart. Waiting on the skeleton alone intermittently let a
+        save click land before every setting's input had actually been
+        appended, racing collectSetting() against still-missing elements;
+        waiting on the input count alone (no skeleton check) never
+        terminates at all when the page's settings fetch fails or hasn't
+        resolved yet. Combining both closes each gap without reintroducing
+        the other. This is itself polled by the single outer WebDriverWait
+        below, so it must return promptly on every call rather than
+        blocking - a second, nested wait here would compound the outer
+        timeout instead of bounding it."""
+        if not _settings_skeleton_hidden():
+            return False
         first = driver.execute_script("return document.querySelectorAll('.setting_input').length;")
         if first == 0:
-            return False
+            # Skeleton hidden with zero inputs: the error path fired, or a
+            # success-path render that has genuinely produced nothing -
+            # either way there is no further "still appending" state to
+            # wait out, so this is itself the terminal state.
+            return True
         time.sleep(0.3)
         second = driver.execute_script("return document.querySelectorAll('.setting_input').length;")
         return first == second

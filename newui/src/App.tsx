@@ -67,7 +67,13 @@ export function App() {
     try {
       const [apiRes, legacyRes] = await Promise.all([
         fetch(AUTH_LOGOUT_URL, { method: 'POST', credentials: 'same-origin', headers: authHeaders() }),
-        fetch(LEGACY_LOGOUT_URL, { credentials: 'same-origin' }),
+        // security.php's logout handler has no way to issue this browser a
+        // PHP-session CSRF token (it was never exposed to newui/ anywhere) -
+        // the same custom header authHeaders() already attaches for the
+        // cookie-auth CSRF check is accepted here too, since a plain
+        // cross-site GET/form link (the thing this check exists to block)
+        // can't set a custom header at all, same-origin or not.
+        fetch(LEGACY_LOGOUT_URL, { credentials: 'same-origin', headers: authHeaders() }),
       ]);
       apiOk = apiRes.ok;
       legacyOk = legacyRes.ok;

@@ -243,6 +243,23 @@ class TestLdapProvider:
         assert non_admin_res.error == "LDAP infrastructure error"
         mock_local.assert_not_called()
 
+    def test_real_code_bug_in_ldap_authenticate_is_not_mislabeled_as_infrastructure_error(self):
+        """AuthManager's except clause around provider.authenticate() must catch
+        only LDAP's own genuine infrastructure/timeout exceptions, not a bare
+        Exception - otherwise an unrelated code bug (e.g. an AttributeError
+        from a future refactor) gets silently relabeled 'LDAP infrastructure
+        error' and can trigger the admin local-fallback path, instead of
+        surfacing as the real, visible bug it is."""
+        cfg = self._cfg(enabled=True, disable_local_admin=False)
+        manager = AuthManager()
+        with patch("auth.manager.LdapProvider._read_config", return_value=cfg), \
+             patch("auth.manager.get_setting_value", return_value=True), \
+             patch("auth.manager.LdapProvider.authenticate", side_effect=AttributeError("boom")), \
+             patch("auth.manager.LocalProvider.authenticate") as mock_local:
+            with pytest.raises(AttributeError, match="boom"):
+                manager.authenticate("admin", "password")
+        mock_local.assert_not_called()
+
     def test_user_password_wrong(self):
         from auth.ldap_provider import LdapProvider
         provider = LdapProvider()
@@ -263,6 +280,27 @@ class TestLdapProvider:
                 "uid=alice,dc=example,dc=com", "alice", "wrong"
             )
         assert result.success is False
+
+    def test_reads_config_with_use_cache_false(self):
+        """LDAP_enabled and the rest of the LDAP config are toggleable at
+        runtime - AuthManager.get_provider() deliberately never caches the
+        provider object across requests specifically so this takes effect
+        without a restart (its own docstring), but that promise is empty if
+        the underlying setting read is itself stale."""
+        calls = []
+
+        def fake_get_setting_value(key, use_cache=True):
+            """Record every (key, use_cache) call made while reading the LDAP config."""
+            calls.append((key, use_cache))
+            return ""
+
+        with patch("auth.ldap_provider.get_setting_value", fake_get_setting_value):
+            LdapProvider()._read_config()
+
+        assert calls, "expected _read_config() to read at least one setting"
+        assert all(use_cache is False for _key, use_cache in calls), (
+            f"every LDAP setting read must pass use_cache=False, got: {calls}"
+        )
 
     def test_missing_server_config(self):
         from auth.ldap_provider import LdapProvider

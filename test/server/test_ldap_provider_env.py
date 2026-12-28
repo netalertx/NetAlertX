@@ -10,7 +10,7 @@ class TestLdapProviderEnv(unittest.TestCase):
     @patch.dict(os.environ, {}, clear=True)
     def test_read_config_no_env(self, mock_get_setting):
         """Test that settings are read from the database if no ENV is set."""
-        mock_get_setting.side_effect = lambda k: {
+        mock_get_setting.side_effect = lambda k, use_cache=True: {
             "LDAP_server": "db.example.com",
             "LDAP_port": "3890",
             "LDAP_use_ssl": "true",
@@ -39,7 +39,7 @@ class TestLdapProviderEnv(unittest.TestCase):
     }, clear=True)
     def test_read_config_with_env(self, mock_get_setting):
         """Settings always come from get_setting_value (app.conf), env vars are ignored."""
-        mock_get_setting.side_effect = lambda k: {
+        mock_get_setting.side_effect = lambda k, use_cache=True: {
             "LDAP_server": "db.example.com",
             "LDAP_port": "3890",
             "LDAP_use_ssl": "true",
