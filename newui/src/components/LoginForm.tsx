@@ -3,6 +3,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { AUTH_LOGIN_URL, authHeaders } from '../shared/auth';
 import { SESSION_QUERY_KEY } from '../hooks/useSession';
 import type { Strings } from '../hooks/useStrings';
+import type { SessionState } from '../shared/auth';
 
 /** HTTP status the login endpoint returns once the per-IP limiter has tripped. */
 const RATE_LIMITED_STATUS = 429;
@@ -42,7 +43,27 @@ export function LoginForm({ strings, onSuccess }: { strings: Strings; onSuccess:
 
       if (res.ok) {
         setPassword('');
-        await queryClient.invalidateQueries({ queryKey: SESSION_QUERY_KEY });
+        // Seed the session cache directly from this response rather than
+        // depending on a subsequent /api/auth/session refetch succeeding -
+        // invalidateQueries() alone would leave the query's `authenticated`
+        // at whatever it was *before* this login (false) until that refetch
+        // completes, and if that refetch itself fails (a transient network
+        // blip), it stays false indefinitely: onSuccess() already disables
+        // the Bearer path by this point, so DevicesPage would have neither
+        // credential and show the sign-in form right back, despite a
+        // correct password. The login endpoint's own response is the
+        // authoritative "did this succeed" signal, so use it directly.
+        const body: unknown = await res.json().catch(() => null);
+        const username = body && typeof body === 'object' && typeof (body as { username?: unknown }).username === 'string'
+          ? (body as { username: string }).username
+          : undefined;
+        const seeded: SessionState = username ? { authenticated: true, username } : { authenticated: true };
+        queryClient.setQueryData(SESSION_QUERY_KEY, seeded);
+        // Best-effort background refresh for freshness - a failure here
+        // can't undo the known-correct state just seeded above, since
+        // TanStack Query keeps a query's last-good data when a refetch
+        // fails rather than clearing it.
+        void queryClient.invalidateQueries({ queryKey: SESSION_QUERY_KEY });
         onSuccess();
         return;
       }

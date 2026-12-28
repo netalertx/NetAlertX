@@ -477,6 +477,17 @@ export function DevicesPage() {
               strings={stringsQuery.data}
               onSuccess={handleCookieLoginSuccess}
             />
+          ) : stringsQuery.isError ? (
+            // See App.tsx's identical branch - the language fetch itself is
+            // what failed here, so str()/LoginForm's own strings have
+            // nothing to render from; a hardcoded, bootstrap-safe message
+            // is the only option. Without this, exhausting stringsQuery's
+            // retries would leave this page on "Loading..." forever with
+            // no way to reach the sign-in form.
+            <>
+              <p>Could not load the sign-in page. Try again.</p>
+              <button type="button" onClick={() => stringsQuery.refetch()}>Retry</button>
+            </>
           ) : (
             <p>Loading...</p>
           )}

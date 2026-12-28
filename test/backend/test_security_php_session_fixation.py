@@ -18,6 +18,52 @@ from pathlib import Path
 SECURITY_PHP = Path(__file__).resolve().parents[2] / "front/php/templates/security.php"
 
 
+def _strip_php_comments(text: str) -> str:
+    """Remove PHP ``//``/``#`` line comments and ``/* */`` block comments from
+    *text*, respecting single/double-quoted string literals - this block
+    itself contains a ``"http://127.0.0.1:..."`` literal, and a naive
+    from-// strip would wrongly treat that as a comment start. Without this,
+    a call commented out as ``// session_regenerate_id(true);`` still
+    satisfies a plain substring check, so the test can't actually tell "the
+    call runs" from "the call is disabled".
+    """
+    result = []
+    i, n = 0, len(text)
+    in_string: str | None = None
+    while i < n:
+        ch = text[i]
+        if in_string:
+            result.append(ch)
+            if ch == "\\" and i + 1 < n:
+                result.append(text[i + 1])
+                i += 2
+                continue
+            if ch == in_string:
+                in_string = None
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            in_string = ch
+            result.append(ch)
+            i += 1
+            continue
+        if text.startswith("//", i) or ch == "#":
+            newline = text.find("\n", i)
+            if newline == -1:
+                break
+            i = newline
+            continue
+        if text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            if end == -1:
+                break
+            i = end + 2
+            continue
+        result.append(ch)
+        i += 1
+    return "".join(result)
+
+
 def _bridge_block_text() -> str:
     text = SECURITY_PHP.read_text()
     match = re.search(
@@ -26,7 +72,7 @@ def _bridge_block_text() -> str:
         re.DOTALL,
     )
     assert match is not None, "security.php's cookie-bridge success branch was not found - has it moved or been renamed?"
-    return match.group(1)
+    return _strip_php_comments(match.group(1))
 
 
 def test_bridge_regenerates_the_session_id_before_elevating_privilege():
@@ -62,6 +108,33 @@ def test_unauthenticated_path_never_calls_session_regenerate_id():
     # Slice from the start of the bridge mechanism up to (not including) the
     # success branch, to isolate the failure-path text.
     success_branch_start = text.index("if (is_array($session_resp)")
-    failure_path = text[bridge_start:success_branch_start]
+    failure_path = _strip_php_comments(text[bridge_start:success_branch_start])
     assert "session_regenerate_id(" not in failure_path
     assert "session_regenerate_id(" in bridge_block
+
+
+def test_comment_stripper_does_not_treat_a_commented_out_call_as_real():
+    """The exact failure mode a plain substring check has: replacing the real
+    call with a comment must make the check fail, not keep passing."""
+    disabled = _strip_php_comments("""
+            // session_regenerate_id(true);
+            $_SESSION['login'] = 1;
+    """)
+    assert "session_regenerate_id(" not in disabled
+
+
+def test_comment_stripper_preserves_a_url_literal_containing_slash_slash():
+    """The real bridge block's own "http://127.0.0.1:..." string must survive
+    stripping unchanged - // inside a string literal is not a comment."""
+    source = '$session_check_url = "http://127.0.0.1:{$graphql_port}/api/auth/session";'
+    assert _strip_php_comments(source) == source
+
+
+def test_comment_stripper_still_finds_a_real_uncommented_call():
+    """The positive control for the two tests above - a real, un-commented
+    call must still be detected after stripping."""
+    enabled = _strip_php_comments("""
+            session_regenerate_id(true);
+            $_SESSION['login'] = 1;
+    """)
+    assert "session_regenerate_id(" in enabled

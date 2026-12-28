@@ -570,18 +570,27 @@ test.describe('devCustomProps cell', () => {
     await page.locator('form.newui-login-form button[type="submit"]').click();
     await expect(page.locator('table.dt-table')).toBeVisible({ timeout: 10000 });
 
-    // Now let the stale (generation-0) run_plugin response finally resolve -
-    // explicitly waiting for the browser to have actually received it before
-    // asserting anything, rather than relying on the final assertions' own
-    // retry windows to happen to cover the async gap between resolving the
-    // mock route and React handling the resulting response.
+    // Now let the stale (generation-0) run_plugin response finally resolve.
+    // A fixed delay afterward can't deterministically prove the regression
+    // didn't happen - "nothing changed" has no network/DOM event to wait on,
+    // and any fixed duration is just a guess at how long React needs to
+    // process the response. Instead, force a SECOND, independent,
+    // necessarily-later interaction that can only succeed if auth.ready is
+    // still true: fill the search input again (only rendered at all while
+    // the table/search UI is showing - selector resolution itself fails
+    // outright, not just slowly, the moment the page has switched to the
+    // sign-in-only view) and wait for the devicesQuery refetch it triggers
+    // to actually complete. Both the earlier stale response and this new
+    // request/response cycle have to fully settle in the browser before
+    // this resolves, so by the time it does there is no remaining window
+    // for the stale 403's handling to still be in flight.
     const stalePluginRunResponse = page.waitForResponse((r) => r.url().includes('/plugin/') && r.url().includes('/run'));
     resolvePluginRun();
     await stalePluginRunResponse;
-    // One more macrotask turn for the fetch .then()/onAuthFailure chain
-    // (already-resolved by the point above) to finish running and React to
-    // flush the resulting state update, before asserting the end state.
-    await page.waitForTimeout(250);
+
+    const confirmationGraphqlResponse = page.waitForResponse((r) => r.url().includes('/server/graphql'), { timeout: 10000 });
+    await page.locator('input[type="search"]').fill('confirm-still-authenticated-after-stale-response', { timeout: 10000 });
+    await confirmationGraphqlResponse;
 
     await expect(page.locator('table.dt-table')).toBeVisible();
     await expect(page.locator('form.newui-login-form')).not.toBeVisible();

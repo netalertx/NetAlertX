@@ -183,6 +183,28 @@ test.describe('Signed-out visitor gets a real sign-in form', () => {
     await expect(page.locator('form.newui-login-form')).not.toBeVisible();
   });
 
+  test('the language fetch itself failing shows an error with a retry, not "Loading..." forever', async ({ page }) => {
+    // A signed-out visitor whose language fetch (en_us.json) exhausts
+    // TanStack Query's own default retries must still get an escape hatch -
+    // without it, App.tsx's `stringsQuery.data ? <LoginForm/> : <p>Loading...</p>`
+    // branch has no third state and the sign-in form becomes unreachable.
+    await mockSignedOut(page);
+    await page.route('**/server/api/auth/session*', (route) => {
+      route.fulfill({ json: { authenticated: false } });
+    });
+    await page.route('**/php/templates/language/en_us.json*', (route) => {
+      route.fulfill({ status: 500, body: 'Internal Server Error' });
+    });
+
+    await page.goto('/newui/');
+    // TanStack Query's default retry/backoff (3 retries, up to ~7s total)
+    // has to actually exhaust before isError flips true - a generous
+    // timeout, not a guess at React's own processing time.
+    await expect(page.locator('body')).toContainText('Could not load the sign-in page', { timeout: 15000 });
+    await expect(page.locator('form.newui-login-form')).not.toBeVisible();
+    await expect(page.locator('button', { hasText: 'Retry' })).toBeVisible();
+  });
+
   test('a cookie login after a stale-Bearer-token failure does not loop back to the sign-in form', async ({ page }) => {
     // useAuthToken() caches the Bearer token with staleTime: Infinity - a
     // cookie login succeeding later must not leave that stale value still
@@ -235,6 +257,63 @@ test.describe('Signed-out visitor gets a real sign-in form', () => {
     );
     expect(headersAfterLogin.length).toBeGreaterThan(0);
     headersAfterLogin.forEach((auth) => expect(auth).toBeUndefined());
+  });
+
+  test('a successful login still authenticates the page even when the immediate session refetch afterward fails', async ({ page }) => {
+    // LoginForm's onSuccess() runs right after POSTing to /api/auth/login
+    // and invalidating the session query - that invalidation triggers its
+    // own refetch to /api/auth/session. If *that* request fails (a
+    // transient blip, unrelated to whether the login itself succeeded),
+    // the fix under test must not leave the page believing authenticated
+    // is still false: the login response itself is what should have
+    // settled it, not a second network round trip.
+    // Flag-based, not a raw call count: the page can legitimately probe
+    // /api/auth/session more than once before login even happens (observed
+    // live - two calls land during initial mount alone), so counting to a
+    // fixed number and failing "whichever one happens to be #2" doesn't
+    // reliably target the one call this test actually cares about. Only the
+    // *first* session check after a successful login is made to fail;
+    // anything before login (always false) or after that one failure
+    // (true, reflecting the real state) behaves normally.
+    let staleTokenNowRejected = false;
+    let loginSucceeded = false;
+    let failedThePostLoginRefetchOnce = false;
+    await mockDevicesBackend(page, { selectedColumns: DEFAULT_SELECTED_KEYS });
+    await page.route('**/server/graphql', (route) => {
+      const headers = route.request().headers();
+      if (staleTokenNowRejected && headers.authorization === 'Bearer test-api-token') {
+        route.fulfill({ status: 403, body: 'Forbidden' });
+        return;
+      }
+      route.fulfill({ json: { data: { devices: { devices: [], count: 0, dbCount: 0 } } } });
+    });
+    await page.route('**/server/api/auth/session*', (route) => {
+      if (loginSucceeded && !failedThePostLoginRefetchOnce) {
+        // The call right after login's own invalidateQueries() - the exact
+        // one this fix must not depend on succeeding.
+        failedThePostLoginRefetchOnce = true;
+        route.fulfill({ status: 500, body: 'Internal Server Error' });
+        return;
+      }
+      route.fulfill({ json: { authenticated: loginSucceeded } });
+    });
+    await page.route('**/server/api/auth/login', (route) => {
+      loginSucceeded = true;
+      route.fulfill({ json: { success: true, username: 'admin', provider: 'local' } });
+    });
+
+    await page.goto('/newui/');
+    await page.waitForSelector('table.dt-table', { timeout: 20000 });
+
+    staleTokenNowRejected = true;
+    await page.locator('input[type="search"]').fill('trigger-a-refetch');
+    await expect(page.locator('form.newui-login-form')).toBeVisible({ timeout: 10000 });
+
+    await page.locator('form.newui-login-form input[name="password"]').fill('123456');
+    await page.locator('form.newui-login-form button[type="submit"]').click();
+
+    await expect(page.locator('table.dt-table')).toBeVisible({ timeout: 10000 });
+    await expect(page.locator('form.newui-login-form')).not.toBeVisible();
   });
 });
 

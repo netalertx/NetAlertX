@@ -103,6 +103,17 @@ export function App() {
       <main>
         {stringsQuery.data ? (
           <LoginForm strings={stringsQuery.data} onSuccess={() => settingsQuery.refetch()} />
+        ) : stringsQuery.isError ? (
+          // Deliberately not routed through str()/LoginForm's own strings -
+          // this is the language fetch itself failing, so the normal
+          // localization mechanism has nothing to offer. Without this, a
+          // visitor stuck here after the language request exhausts its
+          // retries would see "Loading..." forever with no way to reach
+          // the sign-in form at all.
+          <>
+            <p>Could not load the sign-in page. Try again.</p>
+            <button type="button" onClick={() => stringsQuery.refetch()}>Retry</button>
+          </>
         ) : (
           <p>Loading...</p>
         )}
