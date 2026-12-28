@@ -67,10 +67,8 @@ def array_key(case_id):
     return f"A_{case_id.upper()}"
 
 
-@pytest.fixture(scope="module")
-def app_conf(tmp_path_factory):
-    """Run util.php saveSettings() once for all cases and return the generated app.conf source."""
-    root = tmp_path_factory.mktemp("app_conf")
+def save_settings(root, settings):
+    """Run util.php saveSettings() for settings under root and return its output and the app.conf source."""
     config_dir = root / "config"
     api_dir = root / "api"
     session_dir = root / "session"
@@ -79,11 +77,7 @@ def app_conf(tmp_path_factory):
     (config_dir / "app.conf").write_text(SEED_APP_CONF)
 
     # UI_WAIT_FOR_SETTINGS=True keeps getReloadWaitRequired() from reading the (absent) API files.
-    settings = [["General", "UI_WAIT_FOR_SETTINGS", "boolean", True]]
-    for case_id, typed in CASES.items():
-        settings.append(["Test", scalar_key(case_id), "string", typed])
-        settings.append(["Test", array_key(case_id), "array", ["plain", typed]])
-
+    settings = [["General", "UI_WAIT_FOR_SETTINGS", "boolean", True], *settings]
     env = dict(os.environ, NETALERTX_CONFIG=str(config_dir), NETALERTX_API=str(api_dir))
     result = subprocess.run(
         [PHP_BIN, "-d", f"session.save_path={session_dir}", "-d", "display_errors=stderr", "-r", PHP_RUNNER],
@@ -94,8 +88,20 @@ def app_conf(tmp_path_factory):
         timeout=60,
         check=True,
     )
+    return result, (config_dir / "app.conf").read_text()
+
+
+@pytest.fixture(scope="module")
+def app_conf(tmp_path_factory):
+    """Run util.php saveSettings() once for all cases and return the generated app.conf source."""
+    settings = []
+    for case_id, typed in CASES.items():
+        settings.append(["Test", scalar_key(case_id), "string", typed])
+        settings.append(["Test", array_key(case_id), "array", ["plain", typed]])
+
+    result, source = save_settings(tmp_path_factory.mktemp("app_conf"), settings)
     assert json.loads(result.stdout)["success"] is True, result.stdout + result.stderr
-    return (config_dir / "app.conf").read_text()
+    return source
 
 
 def setting_line(source, key):
@@ -150,3 +156,22 @@ def test_doc_regex_exact_source(app_conf):
     assert array == r"A_DOC_REGEX=['plain','192\\.0\\.2\\..*']"
     assert parse_app_conf(scalar)["S_DOC_REGEX"] == r"192\.0\.2\..*"
     assert parse_app_conf(array)["A_DOC_REGEX"] == ["plain", r"192\.0\.2\..*"]
+
+
+@pytest.mark.parametrize("typed", ["", " ", "abc", "1.2.3", "1e", "0x1F"])
+def test_invalid_integer_is_not_saved(tmp_path, typed):
+    """A number field that is empty or not a number is refused by name and app.conf stays as it was."""
+    result, source = save_settings(tmp_path, [["Test", "PLUGINS_KEEP_HIST", "integer", typed]])
+    assert "PLUGINS_KEEP_HIST must be a number" in result.stdout
+    assert source == SEED_APP_CONF
+
+
+@pytest.mark.parametrize(("typed", "expected"), [
+    ("250", 250), (250, 250), (" 250 ", 250), ("0", 0), ("-1", -1), ("007", 7), ("-007", -7), ("0.5", 0.5), ("00.5", 0.5), (".5", 0.5), ("-.5", -0.5), ("1.", 1.0), ("1e3", 1000.0),
+    ("1.2345678901234567", 1.2345678901234567), ("100000000000000000001", 100000000000000000001),
+])
+def test_integer_round_trip(tmp_path, typed, expected):
+    """A number written by saveSettings() compiles and parses back to its value."""
+    result, source = save_settings(tmp_path, [["Test", "PLUGINS_KEEP_HIST", "integer", typed]])
+    assert json.loads(result.stdout)["success"] is True, result.stdout + result.stderr
+    assert parse_app_conf(source)["PLUGINS_KEEP_HIST"] == expected
