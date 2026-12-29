@@ -58,14 +58,17 @@ def get_entries(plugin_objects: Plugin_Objects) -> Plugin_Objects:
 
     try:
         # connect router; api-ssl (TLS, port 8729) uses a self-signed
-        # certificate on the router, so certificate verification is disabled
-        ssl_wrapper = None
+        # certificate on the router, so certificate verification is disabled.
+        # ssl_wrapper is only passed when TLS is enabled: librouteros 3.x
+        # calls kwargs["ssl_wrapper"](sock) unconditionally, so an explicit
+        # None would break the plaintext path on older installs.
+        connect_kwargs = {}
         if str(MT_USE_SSL).lower() in ("true", "1"):
             context = ssl.create_default_context()
             context.check_hostname = False
             context.verify_mode = ssl.CERT_NONE
-            ssl_wrapper = context.wrap_socket
-        api = connect(username=MT_USER, password=MT_PASS, host=MT_HOST, port=MT_PORT, ssl_wrapper=ssl_wrapper)
+            connect_kwargs["ssl_wrapper"] = context.wrap_socket
+        api = connect(username=MT_USER, password=MT_PASS, host=MT_HOST, port=MT_PORT, **connect_kwargs)
 
         # get dhcp leases
         leases = api('/ip/dhcp-server/lease/print')
