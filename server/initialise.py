@@ -12,7 +12,7 @@ import uuid
 import conf
 from const import fullConfPath, fullConfFolder, default_tz, applicationPath
 from db.db_upgrade import ensure_views
-from helper import getBuildTimeStampAndVersion, collect_lang_strings, updateSubnets, generate_random_string, read_config_file
+from helper import getBuildTimeStampAndVersion, collect_lang_strings, updateSubnets, generate_random_string, read_config_file, cors_origins_from_env
 from utils.datetime_utils import timeNowUTC, ensure_future_datetime
 from app_state import updateState
 from logger import mylog
@@ -235,17 +235,6 @@ def update_or_append(settings_list, item_tuple, key):
 # -------------------------------------------------------------------------------
 
 
-def _cors_origins_from_env():
-    """Return the origins an operator set via the CORS_ORIGINS environment variable.
-
-    Returns ``None`` when the variable is unset or contains no usable entry, so
-    a saved Settings value keeps winning in that case.
-    """
-    raw = os.environ.get("CORS_ORIGINS", "")
-    origins = [entry.strip().rstrip("/") for entry in raw.split(",") if entry.strip()]
-    return origins or None
-
-
 def register_cors_origins_setting(config_dir):
     """Register CORS_ORIGINS as a normal Settings-UI value, honouring the env var.
 
@@ -253,7 +242,7 @@ def register_cors_origins_setting(config_dir):
     ccd()'s existing overriddenByEnv path so an operator already using it keeps
     working unchanged.
     """
-    env_origins = _cors_origins_from_env()
+    env_origins = cors_origins_from_env()
     overridden = env_origins is not None
 
     return ccd(

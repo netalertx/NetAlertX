@@ -120,20 +120,35 @@ def test_capture_before_exit_still_cleans_up_a_child_after_the_parent_is_gone():
     this is what a driver fixture's teardown now does (capture, then
     driver.quit(), then kill the capture), not capture-after-quit."""
     parent_pid, child_pid = _spawn_process_tree()
-    captured = capture_process_tree(parent_pid)
-    assert len(captured) == 2
+    # Independent handles, retained before any assertion below can fail -
+    # registered so a failure partway through (e.g. the capture assertion)
+    # still kills both spawned processes in `finally`, rather than leaving
+    # them running for the rest of this test's own 60s sleep. Deliberately
+    # not routed through kill_process_tree() (the function under test):
+    # cleanup must not depend on the thing being tested actually working.
+    independent_handles = [psutil.Process(parent_pid), psutil.Process(child_pid)]
+    try:
+        captured = capture_process_tree(parent_pid)
+        assert len(captured) == 2
 
-    # Simulate driver.quit() succeeding at stopping the service process
-    # itself (the common case) while the child it managed survives, same
-    # as a stuck renderer surviving chromedriver's own shutdown.
-    psutil.Process(parent_pid).kill()
-    psutil.wait_procs([psutil.Process(parent_pid)], timeout=3)
-    assert not psutil.pid_exists(parent_pid), "test setup error: parent did not exit"
-    assert psutil.pid_exists(child_pid), "test setup error: child exited on its own"
+        # Simulate driver.quit() succeeding at stopping the service process
+        # itself (the common case) while the child it managed survives, same
+        # as a stuck renderer surviving chromedriver's own shutdown.
+        psutil.Process(parent_pid).kill()
+        psutil.wait_procs([psutil.Process(parent_pid)], timeout=3)
+        assert not psutil.pid_exists(parent_pid), "test setup error: parent did not exit"
+        assert psutil.pid_exists(child_pid), "test setup error: child exited on its own"
 
-    kill_process_tree(captured)
+        kill_process_tree(captured)
 
-    assert _is_dead_or_zombie(child_pid), "child survived kill_process_tree() despite being captured before the parent exited"
+        assert _is_dead_or_zombie(child_pid), "child survived kill_process_tree() despite being captured before the parent exited"
+    finally:
+        for p in independent_handles:
+            try:
+                p.kill()
+            except psutil.NoSuchProcess:
+                pass
+        psutil.wait_procs(independent_handles, timeout=3)
 
 
 def test_capture_process_tree_tolerates_the_parent_exiting_during_enumeration():

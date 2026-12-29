@@ -174,16 +174,17 @@ def test_login_still_rate_limits_without_a_bearer_token(client, password_enabled
 # ---------------------------------------------------------------------------
 
 def _settings(overrides):
-    """Return a get_setting_value()-shaped side_effect reading only *overrides*."""
-    def _get(key, default="", use_cache=True):
-        """Look up *key* in *overrides*, falling back to *default* like the real get_setting_value()."""
-        return overrides.get(key, default)
+    """Return a get_setting_values_fresh()-shaped side_effect reading only *overrides*."""
+    def _get(keys, defaults=None, use_cache=True):
+        """Look up each of *keys* in *overrides*, falling back to *defaults* like the real function."""
+        defaults = defaults or {}
+        return {k: overrides.get(k, defaults.get(k, "")) for k in keys}
     return _get
 
 
 def test_password_protection_disabled_with_ldap_off_skips_credential_check(client, monkeypatch):
     """Baseline: both off - the documented password-disabled behavior, unchanged by this fix."""
-    monkeypatch.setattr(api, "get_setting_value_fresh", _settings({"SETPWD_enable_password": False, "LDAP_enabled": False}))
+    monkeypatch.setattr(api, "get_setting_values_fresh", _settings({"SETPWD_enable_password": False, "LDAP_enabled": False}))
     resp = login(client, json={})
     assert resp.status_code == 200
     assert resp.get_json()["success"] is True
@@ -198,34 +199,39 @@ def test_ldap_enabled_forces_protection_on_even_with_setpwd_off(client, monkeypa
     request must be rejected (401, invalid credentials), not silently issued a
     session the way the password-disabled branch does.
     """
-    monkeypatch.setattr(api, "get_setting_value_fresh", _settings({"SETPWD_enable_password": False, "LDAP_enabled": True}))
+    monkeypatch.setattr(api, "get_setting_values_fresh", _settings({"SETPWD_enable_password": False, "LDAP_enabled": True}))
     resp = login(client, json={})
     assert resp.status_code != 200, "LDAP_enabled must not let an empty-body login through unchecked"
 
 
-def test_password_protection_check_delegates_to_get_setting_value_fresh(client, monkeypatch):
-    """_is_password_protection_enabled() must read both keys through
-    get_setting_value_fresh() - not duplicate its own app.conf read, and
-    not call get_setting_value() directly either - so it inherits that
-    shared helper's freshness and APP_CONF_OVERRIDE-awareness guarantees
-    (see test/server/test_helper_get_setting_value_fresh.py for those)
-    rather than a second, parallel copy of the same logic. use_cache=False
-    is still passed through explicitly: a stale cached read of either
-    setting would let a browser that logged in while protection was off
-    keep skipping the credential check after an operator turns it on."""
+def test_password_protection_check_delegates_to_get_setting_values_fresh(client, monkeypatch):
+    """_is_password_protection_enabled() must read both keys through a
+    single get_setting_values_fresh() call - not two independent
+    get_setting_value_fresh() calls (a TOCTOU gap: a settings save landing
+    between them could combine an old value for one key with a new value
+    for the other) and not call get_setting_value() directly either - so
+    it inherits that shared helper's freshness, APP_CONF_OVERRIDE-awareness,
+    and single-snapshot guarantees (see
+    test/server/test_helper_get_setting_value_fresh.py for those) rather
+    than a second, parallel copy of the same logic. use_cache=False is
+    still passed through explicitly: a stale cached read of either setting
+    would let a browser that logged in while protection was off keep
+    skipping the credential check after an operator turns it on."""
     calls = []
 
-    def recording(key, default="", use_cache=True):
-        """Record every (key, use_cache) call made to it, always returning False."""
-        calls.append((key, use_cache))
-        return False
+    def recording(keys, defaults=None, use_cache=True):
+        """Record every (keys, use_cache) batch call made to it, always returning False for each key."""
+        calls.append((tuple(keys), use_cache))
+        return {k: False for k in keys}
 
-    monkeypatch.setattr(api, "get_setting_value_fresh", recording)
+    monkeypatch.setattr(api, "get_setting_values_fresh", recording)
     with patch.object(api, "get_setting_value") as mock_get_setting_value:
         login(client, json={})
     mock_get_setting_value.assert_not_called()
-    assert ("SETPWD_enable_password", False) in calls
-    assert ("LDAP_enabled", False) in calls
+    assert len(calls) == 1, "expected both keys to be read in a single batch call"
+    keys, use_cache = calls[0]
+    assert set(keys) == {"SETPWD_enable_password", "LDAP_enabled"}
+    assert use_cache is False
 
 
 # ---------------------------------------------------------------------------
@@ -434,6 +440,21 @@ def test_logout_requires_the_custom_header(client):
     assert resp.status_code == 403
 
 
+def test_logout_from_a_foreign_origin_is_rejected(client, alerts):
+    """logout() must reject a same-site sibling origin the same way the
+    cookie branch of is_authorized() and /api/auth/login already do - the
+    custom header alone doesn't block it, since a same-site sibling can
+    set that header itself (see test_cookie_authenticated_request_from_a_foreign_origin_is_rejected
+    for the full reasoning). Without this, that sibling could force a
+    signed-in user's browser to sign out."""
+    send_cookie(client, valid_cookie())
+    resp = client.post("/api/auth/logout", headers={
+        **UI_HEADERS,
+        "Origin": "http://evil.example.com:8080",
+    })
+    assert resp.status_code == 403
+
+
 def test_logout_with_an_expired_cookie_still_succeeds(client):
     """An expired cookie is this endpoint's routine shape, not a reason to reject the request.
 
@@ -545,26 +566,28 @@ def test_password_state_is_read_server_side_only(client, password_enabled):
 # Password-protection staleness (the "stale disabled-protection response" finding)
 # ---------------------------------------------------------------------------
 
-def test_is_password_protection_enabled_reads_both_settings_via_get_setting_value_fresh():
-    """_is_password_protection_enabled() must answer via
-    get_setting_value_fresh() for both keys, not get_setting_value()
+def test_is_password_protection_enabled_reads_both_settings_via_get_setting_values_fresh():
+    """_is_password_protection_enabled() must answer via a single
+    get_setting_values_fresh() call for both keys, not get_setting_value()
     directly - that shared helper is what actually provides the
-    freshness guarantee against a just-saved app.conf change, and the
+    freshness guarantee against a just-saved app.conf change, the
     APP_CONF_OVERRIDE-awareness guarantee against a setting enabled only
-    through that mechanism (see test/server/test_helper_get_setting_value_fresh.py
-    for both). Mocking get_setting_value() to the *opposite* answer proves
-    the function doesn't fall through to it directly - this file (unlike
+    through that mechanism, and the single-snapshot guarantee against a
+    settings save landing between two independent reads (see
+    test/server/test_helper_get_setting_value_fresh.py for all three).
+    Mocking get_setting_value() to the *opposite* answer proves the
+    function doesn't fall through to it directly - this file (unlike
     test_auth_endpoints.py) has no autouse override of
     _is_password_protection_enabled, so this exercises the real function,
     not a test-fixture stand-in."""
-    with patch.object(api, "get_setting_value_fresh", return_value=True), \
+    with patch.object(api, "get_setting_values_fresh", return_value={"SETPWD_enable_password": True, "LDAP_enabled": False}), \
          patch.object(api, "get_setting_value", return_value=False):
         assert api._is_password_protection_enabled() is True
 
 
 def test_login_does_not_skip_credential_check_when_protection_check_reports_enabled(client):
     """The actual exploit scenario this guards against: enabling password
-    protection (by any mechanism get_setting_value_fresh() recognizes -
+    protection (by any mechanism get_setting_values_fresh() recognizes -
     a fresh app.conf write or an APP_CONF_OVERRIDE entry) must make
     login() actually check the submitted credential, not skip straight to
     issuing a session - the regression this guards against would have let
@@ -575,7 +598,7 @@ def test_login_does_not_skip_credential_check_when_protection_check_reports_enab
     _is_password_protection_enabled() itself, bypassing the exact code
     path this test exists to exercise.
     """
-    with patch.object(api, "get_setting_value_fresh", side_effect=lambda key, default="", use_cache=True: key == "SETPWD_enable_password"), \
+    with patch.object(api, "get_setting_values_fresh", return_value={"SETPWD_enable_password": True, "LDAP_enabled": False}), \
          patch.object(api, "get_setting_value", return_value=False):
         resp = login(client, json={"username": "admin", "password": "totally_wrong"})
     assert resp.status_code == 401

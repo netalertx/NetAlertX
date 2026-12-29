@@ -1,5 +1,6 @@
 """
-Regression test for get_setting_value_fresh() (server/helper.py):
+Regression test for get_setting_value_fresh()/get_setting_values_fresh()
+(server/helper.py):
 
 use_cache=False alone does not make get_setting_value() instantly reflect a
 just-written app.conf change - it only skips SETTINGS_SECONDARYCACHE, not
@@ -9,6 +10,13 @@ snapshot can lag a just-saved app.conf change by minutes under load.
 get_setting_value_fresh() reads app.conf directly instead, for settings
 where that lag is a real, security-relevant problem (SETPWD_password,
 SETPWD_enable_password, LDAP_enabled, LDAP_*, CORS_ORIGINS).
+
+Every test that doesn't itself exercise the APP_CONF_OVERRIDE precedence
+patches _read_app_conf_override() to return {} - a real app_conf_override.json
+on the machine running these tests (APP_CONF_OVERRIDE is a real, documented
+deployment mechanism, not a test-only concept) would otherwise let its
+contents silently answer these calls before either mock below is ever
+reached, independent of this file's own intent.
 
     pytest test/server/test_helper_get_setting_value_fresh.py -v
 """
@@ -26,7 +34,8 @@ def test_reads_app_conf_directly_not_the_stale_conf_mysettings_path():
     """Mocking get_setting_value() to the *opposite* answer than the
     direct file read proves this function actually uses the fresh read
     for its real decision, not the cached conf.mySettings-backed path."""
-    with patch.object(helper, "read_config_file", return_value={"SETPWD_enable_password": True}), \
+    with patch.object(helper, "_read_app_conf_override", return_value={}), \
+         patch.object(helper, "read_config_file", return_value={"SETPWD_enable_password": True}), \
          patch.object(helper, "get_setting_value", return_value=False):
         assert helper.get_setting_value_fresh("SETPWD_enable_password") is True
 
@@ -35,7 +44,8 @@ def test_falls_back_to_get_setting_value_on_file_read_failure():
     """A transient failure reading app.conf directly (e.g. saveSettings()
     briefly truncating it mid-rewrite) must fall back to
     get_setting_value(), not raise."""
-    with patch.object(helper, "read_config_file", side_effect=OSError("boom")), \
+    with patch.object(helper, "_read_app_conf_override", return_value={}), \
+         patch.object(helper, "read_config_file", side_effect=OSError("boom")), \
          patch.object(helper, "get_setting_value", return_value="fallback-value") as mock_fallback:
         assert helper.get_setting_value_fresh("SETPWD_password", default="") == "fallback-value"
     mock_fallback.assert_called_once_with("SETPWD_password", "", use_cache=True)
@@ -46,8 +56,16 @@ def test_falls_back_to_default_when_key_is_absent_from_app_conf():
     must still fall through to get_setting_value() - the direct read
     succeeding with an incomplete dict is a different case from it
     failing outright, and both must still resolve to something sensible
-    rather than returning None silently."""
-    with patch.object(helper, "read_config_file", return_value={}), \
+    rather than returning None silently. This is also the behavior that
+    protects against app.conf being observed mid-truncation during a
+    settings save (saveSettings() truncates the whole file before writing
+    its replacement): compile("") succeeds with an empty dict rather than
+    raising, so every key looks "absent", not "failed to read" - and
+    falling through to the cached value here, rather than defaulting to a
+    literal False/empty, is what keeps that transient window from reading
+    as "protection disabled"."""
+    with patch.object(helper, "_read_app_conf_override", return_value={}), \
+         patch.object(helper, "read_config_file", return_value={}), \
          patch.object(helper, "get_setting_value", return_value="from-cache") as mock_fallback:
         assert helper.get_setting_value_fresh("SOME_OTHER_KEY", default="x") == "from-cache"
     mock_fallback.assert_called_once_with("SOME_OTHER_KEY", "x", use_cache=True)
@@ -57,7 +75,8 @@ def test_use_cache_parameter_is_forwarded_to_the_fallback():
     """use_cache must still reach get_setting_value() on the fallback
     path - this function's own freshness guarantee is orthogonal to that
     flag, not a silent override of it."""
-    with patch.object(helper, "read_config_file", side_effect=OSError("boom")), \
+    with patch.object(helper, "_read_app_conf_override", return_value={}), \
+         patch.object(helper, "read_config_file", side_effect=OSError("boom")), \
          patch.object(helper, "get_setting_value", return_value=True) as mock_fallback:
         helper.get_setting_value_fresh("LDAP_enabled", use_cache=False)
     mock_fallback.assert_called_once_with("LDAP_enabled", "", use_cache=False)
@@ -72,11 +91,28 @@ def test_an_app_conf_override_value_wins_over_the_stale_app_conf_literal():
     a value an operator deliberately overrode via APP_CONF_OVERRIDE (a
     real, documented deployment mechanism - see server/plugins/auth_ldap's
     own README example enabling LDAP_enabled this way with no matching
-    app.conf line at all)."""
+    app.conf line at all). No registered setting (get_setting() returns
+    None) means no type to convert against, so the override's raw value
+    is returned as-is."""
     with patch.object(helper, "_read_app_conf_override", return_value={"LDAP_enabled": True}), \
+         patch.object(helper, "get_setting", return_value=None), \
          patch.object(helper, "read_config_file", return_value={"LDAP_enabled": False}), \
          patch.object(helper, "get_setting_value", return_value=False):
         assert helper.get_setting_value_fresh("LDAP_enabled") is True
+
+
+def test_an_app_conf_override_string_value_is_converted_through_the_settings_type():
+    """A string override value (e.g. "false", the shape APP_CONF_OVERRIDE's
+    JSON commonly carries for a boolean setting) must be converted through
+    the setting's own registered type before being returned, not handed
+    back raw - bool("false") is True in Python, which would silently
+    invert a boolean setting an operator explicitly disabled via override.
+    This is the exact conversion get_setting_value() already applies to
+    every other source (conf.mySettings, table_settings.json)."""
+    boolean_set_type = '{"dataType": "boolean", "elements": [{"elementType": "input", "elementOptions": [{"type": "checkbox"}], "transformers": []}]}'
+    with patch.object(helper, "_read_app_conf_override", return_value={"SETPWD_enable_password": "false"}), \
+         patch.object(helper, "get_setting", return_value={"setType": boolean_set_type}):
+        assert helper.get_setting_value_fresh("SETPWD_enable_password") is False
 
 
 def test_no_override_present_falls_through_to_the_direct_app_conf_read():
@@ -87,3 +123,43 @@ def test_no_override_present_falls_through_to_the_direct_app_conf_read():
          patch.object(helper, "read_config_file", return_value={"LDAP_enabled": True}), \
          patch.object(helper, "get_setting_value", return_value=False):
         assert helper.get_setting_value_fresh("LDAP_enabled") is True
+
+
+def test_get_setting_values_fresh_resolves_every_key_from_one_snapshot():
+    """get_setting_values_fresh() must read app.conf exactly once for the
+    whole batch, not once per key - the single-snapshot guarantee is the
+    entire point (see its own docstring): a settings save landing between
+    two independent per-key reads could otherwise combine an old value for
+    one key with a new value for another."""
+    with patch.object(helper, "_read_app_conf_override", return_value={}), \
+         patch.object(helper, "read_config_file", return_value={"SETPWD_enable_password": True, "LDAP_enabled": False}) as mock_read:
+        values = helper.get_setting_values_fresh(["SETPWD_enable_password", "LDAP_enabled"])
+    assert values == {"SETPWD_enable_password": True, "LDAP_enabled": False}
+    mock_read.assert_called_once()
+
+
+def test_get_setting_values_fresh_falls_back_per_key_on_read_failure():
+    """A failed direct read must fall every key in the batch back to
+    get_setting_value(), each with its own default - not just the first key
+    or a single shared default."""
+    with patch.object(helper, "_read_app_conf_override", return_value={}), \
+         patch.object(helper, "read_config_file", side_effect=OSError("boom")), \
+         patch.object(helper, "get_setting_value", side_effect=lambda key, default="", use_cache=True: f"fallback-{key}"):
+        values = helper.get_setting_values_fresh(
+            ["SETPWD_enable_password", "LDAP_enabled"],
+            defaults={"SETPWD_enable_password": False, "LDAP_enabled": False},
+        )
+    assert values == {
+        "SETPWD_enable_password": "fallback-SETPWD_enable_password",
+        "LDAP_enabled": "fallback-LDAP_enabled",
+    }
+
+
+def test_get_setting_value_fresh_delegates_to_the_batch_function():
+    """get_setting_value_fresh() is a thin single-key convenience over
+    get_setting_values_fresh() - this is what keeps the two from drifting
+    into two separate, parallel implementations of the same override/
+    direct-read/fallback logic."""
+    with patch.object(helper, "get_setting_values_fresh", return_value={"SETPWD_password": "abc123"}) as mock_batch:
+        assert helper.get_setting_value_fresh("SETPWD_password", default="", use_cache=False) == "abc123"
+    mock_batch.assert_called_once_with(["SETPWD_password"], defaults={"SETPWD_password": ""}, use_cache=False)

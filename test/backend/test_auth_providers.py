@@ -191,7 +191,10 @@ class TestLdapProvider:
         ldap3_mock, _, _ = self._make_ldap3_mock()
 
         with patch("auth.ldap_provider.ldap3", ldap3_mock), \
-             patch("auth.ldap_provider.get_setting_value_fresh", side_effect=lambda k: self._cfg().get(k.replace("LDAP_", ""), "")):
+             patch("auth.ldap_provider.get_setting_values_fresh",
+                   side_effect=lambda keys, defaults=None, use_cache=True: {
+                       k: self._cfg().get(k.replace("LDAP_", ""), "") for k in keys
+                   }):
             provider._read_config = lambda: self._cfg()
             result = provider.authenticate("alice", "password")
 
@@ -308,7 +311,7 @@ class TestLdapProvider:
             )
         assert result.success is False
 
-    def test_reads_config_via_get_setting_value_fresh(self):
+    def test_reads_config_via_get_setting_values_fresh(self):
         """LDAP_enabled and the rest of the LDAP config are toggleable at
         runtime - AuthManager.get_provider() deliberately never caches the
         provider object across requests specifically so this takes effect
@@ -316,24 +319,29 @@ class TestLdapProvider:
         if the underlying setting read is itself stale.
         get_setting_value(..., use_cache=False) didn't actually achieve
         that (it still read the possibly-stale conf.mySettings snapshot
-        underneath); get_setting_value_fresh() is the real mechanism now."""
+        underneath); get_setting_values_fresh() is the real mechanism now -
+        reading every LDAP setting from one shared snapshot in a single
+        call, rather than one get_setting_value_fresh() call per key,
+        closes the narrower TOCTOU gap a per-key read would reopen (a
+        settings save landing mid-read combining an old value for one key
+        with a new value for another)."""
         calls = []
 
-        def fake_get_setting_value_fresh(key, default="", use_cache=True):
-            """Record every setting read while reading the LDAP config."""
-            calls.append(key)
-            return ""
+        def fake_get_setting_values_fresh(keys, defaults=None, use_cache=True):
+            """Record every key requested in one batch call."""
+            calls.append(list(keys))
+            return {k: "" for k in keys}
 
-        with patch("auth.ldap_provider.get_setting_value_fresh", fake_get_setting_value_fresh):
+        with patch("auth.ldap_provider.get_setting_values_fresh", fake_get_setting_values_fresh):
             LdapProvider()._read_config()
 
-        assert calls, "expected _read_config() to read at least one setting"
-        assert "LDAP_enabled" in calls
+        assert len(calls) == 1, "expected _read_config() to read every LDAP setting in a single batch call"
+        assert "LDAP_enabled" in calls[0]
 
     def test_missing_server_config(self):
         from auth.ldap_provider import LdapProvider
         provider = LdapProvider()
-        with patch("auth.ldap_provider.get_setting_value_fresh", return_value=""):
+        with patch("auth.ldap_provider.get_setting_values_fresh", return_value={}):
             result = provider.authenticate("alice", "pw")
         assert result.success is False
 

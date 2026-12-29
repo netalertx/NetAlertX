@@ -213,6 +213,28 @@ def read_config_file(filename):
 
 
 # -------------------------------------------------------------------------------
+def cors_origins_from_env():
+    """Return the origins an operator set via the CORS_ORIGINS environment
+    variable, or None if it's unset/empty.
+
+    Moved here from initialise.py (where register_cors_origins_setting()
+    still calls it) so cors_utils.py can check the same precedence without
+    a circular import: initialise.py -> api.py -> api_server_start.py ->
+    cors_utils.py already forms a cycle, so cors_utils.py cannot import
+    initialise.py directly. This env var is a dedicated override
+    (distinct from the general-purpose APP_CONF_OVERRIDE/
+    app_conf_override.json mechanism _read_app_conf_override() handles)
+    that register_cors_origins_setting() gives outright precedence over
+    app.conf via ccd()'s forceDefault=True - like that override, it's
+    never written back into app.conf, so a direct app.conf read alone
+    would silently ignore it.
+    """
+    raw = os.environ.get("CORS_ORIGINS", "")
+    origins = [entry.strip().rstrip("/") for entry in raw.split(",") if entry.strip()]
+    return origins or None
+
+
+# -------------------------------------------------------------------------------
 def _read_app_conf_override():
     """Return app_conf_override.json's parsed contents, or {} if it's
     absent/unreadable/malformed.
@@ -239,6 +261,88 @@ def _read_app_conf_override():
 
 
 # -------------------------------------------------------------------------------
+def _fresh_value_from_snapshot(key, overrides, config_values, read_failed, default, use_cache):
+    """Resolve one *key* against an already-taken (overrides, config_values)
+    snapshot - the shared per-call-site logic behind both
+    get_setting_value_fresh() and get_setting_values_fresh(), factored out
+    so a multi-key caller resolves every key against the *same* snapshot
+    instead of each key re-reading app.conf/app_conf_override.json
+    independently (see get_setting_values_fresh()'s own docstring for why
+    that distinction is load-bearing, not just a DRY nicety).
+
+    Override precedence matches importConfigs()'s own ccd() behavior
+    (forceDefault=True - an APP_CONF_OVERRIDE entry always wins over
+    app.conf). An override's raw JSON value is converted through
+    setting_value_to_python_type() using the setting's own registered
+    setType (the same conversion get_setting_value() already applies to
+    every other source) - a plain `return overrides[key]` would hand back
+    e.g. the literal string "false" for a boolean setting, and
+    bool("false") is True in Python, silently inverting it. Falls back to
+    the raw value only if the key isn't a registered setting at all (no
+    type to convert against). skip_textarea_decode=True, matching how an
+    env-overridden value is already treated elsewhere: an override value
+    was never run through settings_utils.js's save-time JSON escaping, so
+    decoding it as if it had been would corrupt it.
+
+    Otherwise uses *config_values* (app.conf's own direct-read snapshot,
+    already correctly typed since app.conf is valid Python source) if
+    *key* is present there and the read didn't fail. Falls back to
+    get_setting_value(key, default, use_cache=use_cache) for a key genuinely
+    absent from that snapshot, or if *read_failed* - the same degraded
+    behavior a caller using use_cache=False already had before this
+    function existed, not a new risk.
+    """
+    if key in overrides:
+        raw = overrides[key]
+        setting = get_setting(key)
+        if setting is None:
+            return raw
+        raw_text = raw if isinstance(raw, str) else str(raw)
+        return setting_value_to_python_type(setting["setType"], raw_text, skip_textarea_decode=True)
+    if not read_failed and key in config_values:
+        return config_values[key]
+    return get_setting_value(key, default, use_cache=use_cache)
+
+
+# -------------------------------------------------------------------------------
+def get_setting_values_fresh(keys, defaults=None, use_cache=True):
+    """Like get_setting_value_fresh(), but resolves every key in *keys*
+    against one consistent snapshot (one app_conf_override.json read, one
+    app.conf read) instead of a separate snapshot per key.
+
+    Needed whenever multiple settings are combined into a single policy
+    decision (e.g. "is password protection enabled" = SETPWD_enable_password
+    OR LDAP_enabled): resolving them independently is a TOCTOU gap - a
+    settings save landing between the two reads can make the first read
+    see the old value and the second see the new one, producing a combined
+    answer neither the old nor the new configuration would actually give
+    (e.g. both reads land on a momentarily-false key even though every real
+    on-disk configuration, before and after the save, requires a
+    credential). Reading both from one snapshot closes that window:
+    whichever version of app.conf this call observes, every key in *keys*
+    is resolved against that same version.
+
+    *defaults* is an optional {key: default} mapping (keys not present
+    default to "", matching get_setting_value_fresh()'s own default).
+    Returns a dict of key -> value, one entry per *keys*.
+    """
+    if defaults is None:
+        defaults = {}
+    overrides = _read_app_conf_override()
+    try:
+        config_values = read_config_file(Path(fullConfPath))
+        read_failed = False
+    except (OSError, SyntaxError, ValueError) as e:
+        mylog("none", [f"[Config] Could not read app.conf directly for {list(keys)} ({e}) - falling back to the cached setting value."])
+        config_values = {}
+        read_failed = True
+    return {
+        key: _fresh_value_from_snapshot(key, overrides, config_values, read_failed, defaults.get(key, ""), use_cache)
+        for key in keys
+    }
+
+
+# -------------------------------------------------------------------------------
 def get_setting_value_fresh(key, default="", use_cache=True):
     """Like get_setting_value(), but for a setting whose change must take
     effect the instant app.conf is written, not whenever the main loop's
@@ -253,29 +357,14 @@ def get_setting_value_fresh(key, default="", use_cache=True):
     enabling password protection (or changing the password, or toggling
     LDAP) expects it to apply to the very next request, not eventually.
 
-    Checks app_conf_override.json first - an APP_CONF_OVERRIDE entry for
-    *key* always wins (matching importConfigs()'s own ccd() precedence),
-    so a deployment that enables e.g. LDAP_enabled only via that mechanism
-    (a real, documented pattern - see the auth_ldap plugin's own README)
-    isn't silently overridden back to app.conf's own literal value by the
-    direct read below. Otherwise reads app.conf directly via
-    read_config_file() (no cache of its own; its values are already
-    correctly typed, since app.conf is valid Python source). Falls back to
-    get_setting_value(key, default, use_cache=use_cache) only if that
-    direct read itself fails (e.g. a transient I/O error mid-rewrite) -
-    the same degraded behavior a caller using use_cache=False already had
-    before this function existed, not a new risk.
+    A thin single-key convenience over get_setting_values_fresh() - see
+    that function's own docstring for the override-precedence and
+    app.conf-direct-read mechanics. A caller that needs more than one
+    setting evaluated as a single policy decision (not just read
+    independently) should call get_setting_values_fresh() directly instead
+    of multiple calls to this function - see its docstring for why.
     """
-    overrides = _read_app_conf_override()
-    if key in overrides:
-        return overrides[key]
-    try:
-        config_values = read_config_file(Path(fullConfPath))
-        if key in config_values:
-            return config_values[key]
-    except (OSError, SyntaxError, ValueError) as e:
-        mylog("none", [f"[Config] Could not read app.conf directly for {key} ({e}) - falling back to the cached setting value."])
-    return get_setting_value(key, default, use_cache=use_cache)
+    return get_setting_values_fresh([key], defaults={key: default}, use_cache=use_cache)[key]
 
 
 # -------------------------------------------------------------------------------

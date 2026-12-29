@@ -34,7 +34,7 @@ import threading
 import time
 from typing import Optional
 
-from helper import get_setting_value_fresh
+from helper import get_setting_values_fresh
 from logger import mylog, sanitize_for_log
 from auth.base import AuthProvider, AuthResult
 
@@ -224,20 +224,31 @@ class LdapProvider(AuthProvider):
 
     def _read_config(self) -> dict:
         """Read LDAP plugin settings into a dict (contains ``bind_password``; never log)."""
-        def get_setting(key_name: str, default_value, type_cast):
-            """Fetch *key_name* from settings and cast it to *type_cast*, falling back to *default_value*.
+        # get_setting_values_fresh(), not one get_setting_value_fresh() call
+        # per key: every LDAP setting, including LDAP_enabled, is
+        # toggleable at runtime - AuthManager.get_provider() deliberately
+        # never caches the provider object across requests specifically so
+        # that takes effect without a restart (its own docstring).
+        # use_cache=False alone doesn't actually achieve that - it only
+        # skips SETTINGS_SECONDARYCACHE, not the conf.mySettings snapshot
+        # underneath it, which is the thing that stays stale (confirmed
+        # live to lag minutes under load). Reading every key from one
+        # shared snapshot also closes a narrower TOCTOU gap a per-key read
+        # would reopen: a settings save landing mid-read could otherwise
+        # combine an old value for one key (e.g. LDAP_use_ssl) with a new
+        # value for another (e.g. LDAP_use_start_tls) - with both landing
+        # False, the connection code below sends the bind over a plaintext
+        # socket instead of either the old or the new TLS configuration.
+        raw = get_setting_values_fresh([
+            "LDAP_enabled", "LDAP_server", "LDAP_port", "LDAP_use_ssl", "LDAP_use_start_tls",
+            "LDAP_tls_verify_cert", "LDAP_ca_cert_path", "LDAP_disable_local_admin",
+            "LDAP_direct_bind_format", "LDAP_bind_dn", "LDAP_bind_password", "LDAP_base_dn",
+            "LDAP_user_filter", "LDAP_username_attribute",
+        ])
 
-            get_setting_value_fresh(), not get_setting_value(...,
-            use_cache=False): every LDAP setting, including LDAP_enabled,
-            is toggleable at runtime - AuthManager.get_provider()
-            deliberately never caches the provider object across requests
-            specifically so that takes effect without a restart (its own
-            docstring). use_cache=False alone doesn't actually achieve
-            that - it only skips SETTINGS_SECONDARYCACHE, not the
-            conf.mySettings snapshot underneath it, which is the thing
-            that stays stale (confirmed live to lag minutes under load).
-            """
-            db_val = get_setting_value_fresh(key_name)
+        def get_setting(key_name: str, default_value, type_cast):
+            """Cast *key_name*'s already-fetched value in *raw* to *type_cast*, falling back to *default_value*."""
+            db_val = raw.get(key_name)
             if db_val is not None and db_val != "":
                 if type_cast is bool:
                     return str(db_val).lower() in ("true", "1", "yes") if isinstance(db_val, str) else bool(db_val)

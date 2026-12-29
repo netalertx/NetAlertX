@@ -23,9 +23,39 @@ from api_server import api_server_start  # noqa: E402
 
 @pytest.fixture(autouse=True)
 def isolated_settings(monkeypatch):
-    """Clear conf.mySettings/mySettingsSQLsafe so no test observes another's leftover state."""
+    """Clear conf.mySettings/mySettingsSQLsafe so no test observes another's leftover state.
+
+    Also clears a real CORS_ORIGINS env var, if this process happens to be
+    running with one set - parse_configured_origins() now checks it first
+    (see test_env_var_wins_outright_over_the_saved_setting below), so a
+    stray value here would otherwise leak into every other test in this
+    file that doesn't itself care about the env var.
+    """
     monkeypatch.setattr(conf, "mySettings", [])
     monkeypatch.setattr(conf, "mySettingsSQLsafe", [])
+    monkeypatch.delenv("CORS_ORIGINS", raising=False)
+
+
+def test_env_var_wins_outright_over_the_saved_setting(monkeypatch):
+    """register_cors_origins_setting() (server/initialise.py) gives the
+    CORS_ORIGINS environment variable outright precedence over whatever's
+    saved in Settings/app.conf - get_setting_value_fresh()'s direct
+    app.conf read can't see that precedence on its own, since the env var
+    is never written back into app.conf (same blind spot as the separate
+    APP_CONF_OVERRIDE mechanism). Setting a saved value that disagrees
+    with the env var proves the env var is actually checked first, not
+    just coincidentally equal."""
+    monkeypatch.setenv("CORS_ORIGINS", "https://env.example.com")
+    monkeypatch.setattr(cors_utils, "get_setting_value_fresh", lambda key, use_cache=True: ["https://saved.example.com"])
+    assert cors_utils.parse_configured_origins() == ["https://env.example.com"]
+
+
+def test_no_env_var_falls_through_to_the_saved_setting(monkeypatch):
+    """The common case (no CORS_ORIGINS env var set at all) must still use
+    the saved-setting path exactly as before - the env-var check is an
+    extra precedence layer, not a replacement."""
+    monkeypatch.setattr(cors_utils, "get_setting_value_fresh", lambda key, use_cache=True: ["https://saved.example.com"])
+    assert cors_utils.parse_configured_origins() == ["https://saved.example.com"]
 
 
 def test_parses_a_real_list_value(monkeypatch):

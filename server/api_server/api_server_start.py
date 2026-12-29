@@ -19,7 +19,7 @@ INSTALL_PATH = os.getenv("NETALERTX_APP", "/app")
 sys.path.extend([f"{INSTALL_PATH}/server/plugins", f"{INSTALL_PATH}/server"])
 
 from logger import mylog, sanitize_for_log  # noqa: E402 [flake8 lint suppression]
-from helper import get_setting_value, get_setting_value_fresh, get_env_setting_value, getBuildTimeStampAndVersion  # noqa: E402 [flake8 lint suppression]
+from helper import get_setting_value, get_setting_values_fresh, get_env_setting_value, getBuildTimeStampAndVersion  # noqa: E402 [flake8 lint suppression]
 from db.db_helper import get_date_from_period  # noqa: E402 [flake8 lint suppression]
 from app_state import updateState  # noqa: E402 [flake8 lint suppression]
 from utils.datetime_utils import timeNowUTC  # noqa: E402 [flake8 lint suppression]
@@ -162,33 +162,37 @@ def _is_password_protection_enabled() -> bool:
     anything the browser supplies, since this decides whether a password is
     checked at all.
 
-    Delegates to get_setting_value_fresh() for both keys rather than
-    reading app.conf directly here itself - that shared helper already
-    reads app.conf directly (no cache of its own; its values are already
-    the correct Python type, since app.conf is valid Python source),
-    falling back to the pre-existing get_setting_value() reads only if
-    that direct read itself fails (e.g. a transient I/O error mid-rewrite
-    - the same degraded behavior this function already had before this
-    fix, not a new risk). use_cache=False alone is not enough for that
-    fallback either, for the same reason get_setting_value_fresh()'s own
-    docstring explains - preserved here only as the one-shot fallback's
-    own behavior, not the primary read path.
-
-    Critically, get_setting_value_fresh() also checks app_conf_override.json
-    first: APP_CONF_OVERRIDE is a real, documented way to set either
-    setting (e.g. LDAP_enabled) without ever writing a matching line into
-    app.conf at all - reading app.conf directly without also checking that
-    file would silently ignore such a deployment's actual, intended
-    configuration. security.php has no such check and reads app.conf only,
-    so a protection setting enabled solely via APP_CONF_OVERRIDE is a
-    pre-existing gap on the PHP side this function cannot close by itself;
-    this only ensures the two already-converged checks (see this
-    function's own history) don't newly diverge from each other over it.
+    Delegates to get_setting_values_fresh() for both keys together rather
+    than two independent get_setting_value_fresh() calls (or reading
+    app.conf directly here itself) - both keys must come from the *same*
+    app.conf snapshot. Two independent reads are a TOCTOU gap: a settings
+    save landing between them could make the first read see the old value
+    of one key and the second read see the new value of the other,
+    producing a combined "both false" answer even though every real
+    on-disk configuration, before and after the save, requires a
+    credential (e.g. SETPWD_enable_password=False/LDAP_enabled=True before
+    the save, SETPWD_enable_password=True/LDAP_enabled=False after it -
+    either order of reads across that save still means "protection
+    required", but two independently-timed reads could land on the old
+    value of one and the new value of the other). get_setting_values_fresh()
+    takes one snapshot and resolves both keys against it, closing that
+    window. See its own docstring for the override-precedence and
+    app.conf-direct-read mechanics (including why app_conf_override.json
+    is checked first: APP_CONF_OVERRIDE is a real, documented way to set
+    either setting - e.g. LDAP_enabled - without ever writing a matching
+    line into app.conf at all; security.php has no such check and reads
+    app.conf only, so a protection setting enabled solely via
+    APP_CONF_OVERRIDE is a pre-existing gap on the PHP side this function
+    cannot close by itself - this only ensures the two already-converged
+    checks, see this function's own history, don't newly diverge from
+    each other over it).
     """
-    return (
-        bool(get_setting_value_fresh("SETPWD_enable_password", False, use_cache=False))
-        or bool(get_setting_value_fresh("LDAP_enabled", False, use_cache=False))
+    values = get_setting_values_fresh(
+        ["SETPWD_enable_password", "LDAP_enabled"],
+        defaults={"SETPWD_enable_password": False, "LDAP_enabled": False},
+        use_cache=False,
     )
+    return bool(values["SETPWD_enable_password"]) or bool(values["LDAP_enabled"])
 
 
 def _get_login_client_ip() -> str:
@@ -2469,14 +2473,23 @@ def logout(payload=None):
     already missing or expired is a harmless no-op, not something that needs
     a valid credential to perform, and an ordinary logged-out visitor
     clicking "sign out" (e.g. a UI race, or a second tab) must not alert.
-    Still requires the CSRF header on its own - that check guards against a
-    forged cross-site logout request, an orthogonal concern from whether the
-    credential being cleared is itself valid, so it isn't dropped along with
-    is_authorized(). Uses the same narrower-than-is_authorized() alerting
-    policy auth_session_status() already established: MISSING/EXPIRED are
-    this endpoint's routine shape and stay quiet, INVALID (a tampered
-    cookie) is still a distinguishable forgery signal worth flagging.
+    Still requires the Origin check and the CSRF header on its own - the
+    same two checks is_authorized()'s cookie branch and login() already
+    require. The default CORS_ORIGINS=["*"] with supports_credentials=True
+    means a same-site sibling origin can still get this cookie attached
+    and can set the fixed UI_CSRF_HEADER value itself, so the header alone
+    doesn't block that origin - only the Origin check does (see its own
+    comment at _is_allowed_browser_origin()'s other call sites). Both are
+    an orthogonal concern from whether the credential being cleared is
+    itself valid, so neither is dropped along with is_authorized(). Uses
+    the same narrower-than-is_authorized() alerting policy
+    auth_session_status() already established: MISSING/EXPIRED are this
+    endpoint's routine shape and stay quiet, INVALID (a tampered cookie)
+    is still a distinguishable forgery signal worth flagging.
     """
+    if not _is_allowed_browser_origin():
+        mylog("verbose", [f"[api] Logout request from a disallowed Origin ({sanitize_for_log(request.headers.get('Origin', ''))}). Access denied."])
+        return jsonify({"success": False, "message": "Disallowed origin", "error": "Forbidden"}), 403
     if not _has_ui_csrf_header():
         return jsonify({"success": False, "message": "Missing required header", "error": "Forbidden"}), 403
 

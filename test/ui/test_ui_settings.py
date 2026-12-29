@@ -283,6 +283,12 @@ def test_save_settings_reload_wait_tracks_cors_origins_change(driver):
         )
         return not skeleton_visible
 
+    # Tracks when the current page navigation started, reset immediately
+    # before each driver.get() this test performs - _settings_form_ready()
+    # needs it to tell apart front/settings.php's own two different
+    # skeleton-hide paths (see that function's own docstring for why).
+    _nav_start = [0.0]
+
     def _settings_form_ready():
         """True once the settings skeleton has been hidden (terminal on both
         the success and the error path - see _settings_skeleton_hidden())
@@ -297,20 +303,37 @@ def test_save_settings_reload_wait_tracks_cors_origins_change(driver):
         the other. This is itself polled by the single outer WebDriverWait
         below, so it must return promptly on every call rather than
         blocking - a second, nested wait here would compound the outer
-        timeout instead of bounding it."""
+        timeout instead of bounding it.
+
+        A zero-input reading needs one more distinction: front/settings.php
+        has *two* independent paths that call hideSettingsSkeleton() -
+        getData()'s own ajax success/error callbacks (genuinely terminal),
+        and a bare `setTimeout(hideSettingsSkeleton, 15000)` fallback that
+        fires unconditionally 15s after page load regardless of whether
+        checkInitialization()'s own isAppInitialized() poll loop has even
+        started calling getData() yet. If that backend-initialization poll
+        itself takes longer than 15s, the fallback hides the skeleton with
+        zero inputs rendered while the page is still waiting, not actually
+        done - treating that as terminal would let this test click Save
+        before any control exists. There's no DOM signal distinguishing
+        which path fired, so this uses timing instead: a zero-input reading
+        observed within 10s of this navigation starting cannot be the 15s
+        fallback (it hasn't had time to fire yet), so it's safely treated
+        as a genuine, fast ajax-error terminal state; one observed later
+        is ambiguous and is NOT treated as terminal, so polling continues
+        until either real inputs appear or the outer WebDriverWait's own
+        LOAD_TIMEOUT is exhausted.
+        """
         if not _settings_skeleton_hidden():
             return False
         first = driver.execute_script("return document.querySelectorAll('.setting_input').length;")
         if first == 0:
-            # Skeleton hidden with zero inputs: the error path fired, or a
-            # success-path render that has genuinely produced nothing -
-            # either way there is no further "still appending" state to
-            # wait out, so this is itself the terminal state.
-            return True
+            return (time.monotonic() - _nav_start[0]) < 10
         time.sleep(0.3)
         second = driver.execute_script("return document.querySelectorAll('.setting_input').length;")
         return first == second
 
+    _nav_start[0] = time.monotonic()
     driver.get(f"{BASE_URL}/settings.php")
     wait_for_page_load(driver, timeout=LOAD_TIMEOUT)
     WebDriverWait(driver, LOAD_TIMEOUT).until(lambda d: _settings_form_ready())
@@ -466,6 +489,7 @@ def test_save_settings_reload_wait_tracks_cors_origins_change(driver):
             if test_origin not in cors_origins_line:
                 break
             try:
+                _nav_start[0] = time.monotonic()
                 driver.get(f"{BASE_URL}/settings.php")
                 wait_for_page_load(driver, timeout=LOAD_TIMEOUT)
                 WebDriverWait(driver, LOAD_TIMEOUT).until(lambda d: _settings_form_ready())

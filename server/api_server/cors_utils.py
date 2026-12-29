@@ -12,7 +12,7 @@ fallback and its own stance on whether ``"*"`` is acceptable.
 
 from __future__ import annotations
 
-from helper import get_setting_value_fresh
+from helper import get_setting_value_fresh, cors_origins_from_env
 
 
 def parse_configured_origins() -> list[str]:
@@ -26,6 +26,14 @@ def parse_configured_origins() -> list[str]:
     anything else is silently dropped. Applies no wildcard or default-value
     policy at all - that decision belongs to each caller.
     """
+    # cors_origins_from_env() first: register_cors_origins_setting()
+    # (server/initialise.py) gives the CORS_ORIGINS *environment variable*
+    # outright precedence over app.conf via ccd()'s forceDefault=True, and
+    # - like the separate APP_CONF_OVERRIDE mechanism - that env var is
+    # never written back into app.conf, so a direct app.conf read alone
+    # would silently ignore an operator's env-var allowlist in favor of
+    # whatever's saved in Settings instead.
+    #
     # get_setting_value_fresh(), not get_setting_value(..., use_cache=False):
     # mcp_endpoint.py's own Origin check calls this on every /mcp request (not
     # just once at startup like the general CORS policy does), and its
@@ -34,7 +42,8 @@ def parse_configured_origins() -> list[str]:
     # not the conf.mySettings snapshot underneath, which can lag a just-saved
     # app.conf change by minutes under load (see get_setting_value_fresh()'s
     # own docstring).
-    configured = get_setting_value_fresh("CORS_ORIGINS")
+    env_origins = cors_origins_from_env()
+    configured = env_origins if env_origins is not None else get_setting_value_fresh("CORS_ORIGINS")
     if isinstance(configured, str):
         configured = configured.split(",")
     if not isinstance(configured, list):
