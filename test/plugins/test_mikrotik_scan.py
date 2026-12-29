@@ -80,10 +80,30 @@ def test_leases_without_mac_do_not_abort_remaining_leases():
     mikrotik.MT_PASS = None
     mikrotik.MT_HOST = "192.168.1.1"
     mikrotik.MT_PORT = 8728
+    mikrotik.MT_USE_SSL = False
 
-    with patch.object(mikrotik, "connect", return_value=api):
+    with patch.object(mikrotik, "connect", return_value=api) as connect_mock:
         result = mikrotik.get_entries(plugin_objects)
 
     assert result is plugin_objects
     assert plugin_objects.add_object.call_count == 2
     assert [call.kwargs["primaryId"] for call in plugin_objects.add_object.call_args_list] == ["aa:bb:cc:dd:ee:01", "aa:bb:cc:dd:ee:04"]
+    assert connect_mock.call_args.kwargs["ssl_wrapper"] is None
+
+
+def test_use_ssl_passes_tls_wrapper_to_connect():
+    api = MagicMock(return_value=[])
+    plugin_objects = MagicMock()
+
+    mikrotik.MT_USER = "user"
+    mikrotik.MT_PASS = None
+    mikrotik.MT_HOST = "192.168.1.1"
+    mikrotik.MT_PORT = 8729
+    mikrotik.MT_USE_SSL = True
+
+    with patch.object(mikrotik, "connect", return_value=api) as connect_mock:
+        mikrotik.get_entries(plugin_objects)
+
+    kwargs = connect_mock.call_args.kwargs
+    assert kwargs["port"] == 8729
+    assert kwargs["ssl_wrapper"] is not None
