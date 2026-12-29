@@ -357,7 +357,8 @@ class DeviceInstance:
 
     def importCSV(self, file_storage=None, json_content=None):
         """
-        Import devices from CSV.
+        Replace all devices with the ones from a CSV. If any line can't be
+        imported, nothing is changed and an error is returned.
         - json_content: base64-encoded CSV string
         - file_storage: uploaded file object
         - fallback: read from config/devices.csv
@@ -395,36 +396,60 @@ class DeviceInstance:
         # --- Clean up newlines inside quoted fields ---
         data = re.sub(r'"([^"]*)"', lambda m: m.group(0).replace("\n", " "), data)
 
-        # --- Parse CSV ---
-        lines = data.splitlines()
-        reader = csv.reader(lines)
+        # --- Parse the whole CSV before touching the database ---
+        reader = csv.reader(data.removeprefix("\ufeff").splitlines())
         try:
             header = [h.strip() for h in next(reader)]
+            rows = [[col.strip() for col in row] for row in reader]
         except StopIteration:
             return {"success": False, "error": "CSV missing header"}
+        except csv.Error as e:
+            return {"success": False, "error": f"CSV could not be read, no devices were changed: {e}"}
 
-        # --- Wipe Devices table ---
         conn = get_temp_db_connection()
         sql = conn.cursor()
-        sql.execute("DELETE FROM Devices")
+
+        def reject(reason):
+            """Undo the import and return the reason."""
+            conn.rollback()
+            conn.close()
+            mylog("none", [f"[ImportCSV] Import rejected: {reason}"])
+            return {"success": False, "error": f"No devices were changed. {reason}"}
+
+        # --- Check header ---
+        columns = {row["name"].lower() for row in sql.execute("PRAGMA table_info(Devices)")}
+        unknown = [h for h in header if h.lower() not in columns]
+        if unknown:
+            return reject(f"Unknown columns in the CSV header (columns must be separated by commas): {', '.join(unknown)[:200]}")
 
         # --- Prepare insert ---
         placeholders = ",".join(["?"] * len(header))
         insert_sql = f"INSERT INTO Devices ({', '.join(header)}) VALUES ({placeholders})"
 
+        # --- Replace all devices in one transaction ---
         row_count = 0
-        for idx, row in enumerate(reader, start=1):
-            if len(row) != len(header):
-                skipped.append(idx)
-                continue
-            try:
-                sql.execute(insert_sql, [col.strip() for col in row])
-                row_count += 1
-            except sqlite3.Error as e:
-                mylog("error", [f"[ImportCSV] SQL ERROR row {idx}: {e}"])
-                skipped.append(idx)
+        try:
+            sql.execute("BEGIN IMMEDIATE")
+            sql.execute("DELETE FROM Devices")
 
-        conn.commit()
+            for idx, row in enumerate(rows, start=1):
+                if not any(row):
+                    skipped.append(idx)
+                    continue
+                if len(row) != len(header):
+                    return reject(f"Line {idx + 1} has {len(row)} values, but the header has {len(header)} columns.")
+                try:
+                    sql.execute(insert_sql, row)
+                    row_count += 1
+                except sqlite3.Error as e:
+                    return reject(f"Line {idx + 1} could not be imported: {e}")
+
+            if row_count == 0:
+                return reject("The CSV contains no devices.")
+
+            conn.commit()
+        except sqlite3.Error as e:
+            return reject(f"Database error: {e}")
         conn.close()
 
         return {"success": True, "inserted": row_count, "skipped_lines": skipped}
