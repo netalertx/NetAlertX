@@ -12,7 +12,7 @@ import uuid
 import conf
 from const import fullConfPath, fullConfFolder, default_tz, applicationPath
 from db.db_upgrade import ensure_views
-from helper import getBuildTimeStampAndVersion, collect_lang_strings, updateSubnets, generate_random_string
+from helper import getBuildTimeStampAndVersion, collect_lang_strings, updateSubnets, generate_random_string, read_config_file
 from utils.datetime_utils import timeNowUTC, ensure_future_datetime
 from app_state import updateState
 from logger import mylog
@@ -887,19 +887,6 @@ def importConfigs(pm, db, all_plugins):
     write_notification(msg, 'info', timeNowUTC())
 
     return pm, all_plugins, True
-
-
-# -------------------------------------------------------------------------------
-def read_config_file(filename):
-    """
-    retuns dict on the config file key:value pairs
-    """
-    mylog("minimal", "[Config] reading config file")
-    # load the variables from .conf file
-    code = compile(filename.read_text(), filename.name, "exec")
-    confDict = {}  # config dictionary
-    exec(code, {"__builtins__": {}}, confDict)
-    return confDict
 
 
 # -------------------------------------------------------------------------------

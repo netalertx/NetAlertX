@@ -260,6 +260,29 @@ class TestLdapProvider:
                 manager.authenticate("admin", "password")
         mock_local.assert_not_called()
 
+    def test_malformed_ldap_hostname_falls_back_to_local_admin(self):
+        """A malformed LDAP_server value (an operator typo - a stray double
+        dot, an overly long label) is a genuine LDAP-infrastructure problem,
+        not a code bug, but it fails differently from the deliberate
+        ConnectionError/RuntimeError/TimeoutError raise sites in
+        ldap_provider.py: confirmed live that ldap3's own socket resolution
+        raises a bare UnicodeEncodeError (a UnicodeError subclass) for
+        several realistic malformed-hostname shapes, never wrapped in
+        LDAPException. Before UnicodeError was added to
+        _LDAP_INFRASTRUCTURE_ERRORS, this would propagate uncaught instead
+        of falling back to the local admin account, unlike every other
+        genuine LDAP outage."""
+        cfg = self._cfg(enabled=True, disable_local_admin=False)
+        manager = AuthManager()
+        with patch("auth.manager.LdapProvider._read_config", return_value=cfg), \
+             patch("auth.manager.get_setting_value", return_value=True), \
+             patch("auth.manager.LdapProvider.authenticate", side_effect=UnicodeEncodeError("idna", "", 0, 1, "label empty")), \
+             patch("auth.manager.LocalProvider.authenticate", return_value=AuthResult.ok("admin", "local")) as mock_local:
+            result = manager.authenticate("admin", "password")
+        assert result.success is True
+        assert result.provider == "local"
+        mock_local.assert_called_once_with("admin", "password")
+
     def test_user_password_wrong(self):
         from auth.ldap_provider import LdapProvider
         provider = LdapProvider()

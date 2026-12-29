@@ -4,18 +4,25 @@ Settings Page UI Tests
 Tests settings page load, settings groups, and configuration
 """
 
+import json
 import time
 import os
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
-from selenium.common.exceptions import WebDriverException
+from selenium.common.exceptions import TimeoutException, WebDriverException
 
 from .test_helpers import BASE_URL, wait_for_page_load
 
 #: Same path PHP's security.php reads (getenv('NETALERTX_CONFIG') ?: '/data/config'),
 #: so this test checks and cleans up the exact file PHP writes, not a hardcoded guess.
 CONFIG_PATH = os.path.join(os.getenv("NETALERTX_CONFIG", "/data/config").rstrip("/"), "app.conf")
+
+#: The exact file query_json.php?file=table_settings.json serves - the backend
+#: regenerates this on its own periodic cycle, independent of (and slower
+#: than) a settings.php save landing in app.conf, so a value written to
+#: CONFIG_PATH can take a while to show up here too.
+TABLE_SETTINGS_JSON = os.path.join(os.getenv("NETALERTX_API", "/tmp/api"), "table_settings.json")
 
 
 def test_settings_page_loads(driver):
@@ -385,6 +392,64 @@ def test_save_settings_reload_wait_tracks_cors_origins_change(driver):
 
         save_and_check_reload(expect_reload=True)
     finally:
+        def _backend_cors_origins_value():
+            """Read CORS_ORIGINS straight from the backend's own served
+            table_settings.json - the exact file query_json.php reads, and
+            the thing settings.php's rendered #CORS_ORIGINS dropdown
+            ultimately reflects. Cheaper and more direct than a full page
+            reload + browser render just to observe whether the backend's
+            periodic settings-regeneration cycle has caught up with a
+            just-written app.conf change yet - that cycle runs independent
+            of (and can take longer than) the save that wrote the file."""
+            try:
+                with open(TABLE_SETTINGS_JSON) as f:
+                    entries = json.load(f).get("data", [])
+            except (OSError, ValueError):
+                return ""
+            return next((e.get("setValue", "") for e in entries if e.get("setKey") == "CORS_ORIGINS"), "")
+
+        with open(CONFIG_PATH) as f:
+            cors_origins_line = next((line for line in f if line.startswith("CORS_ORIGINS=")), "")
+
+        if test_origin in cors_origins_line:
+            # Wait once, with a single generous budget, for the backend's
+            # own settings cache to reflect app.conf's current value before
+            # attempting the removal below - server/__main__.py's main loop
+            # calls update_api() (which regenerates table_settings.json)
+            # unconditionally on every iteration, so how long this takes
+            # tracks the backend's own current load (a scan plugin mid-run,
+            # heavy concurrent DB activity) rather than a fixed interval -
+            # confirmed live to sometimes take several minutes under heavy
+            # load. This is a separate concern from the removal retry loop
+            # below (a UI click/save race, not a backend-refresh lag), so
+            # it gets its own budget rather than being repeated inside each
+            # of that loop's attempts - multiplying both together was what
+            # made the original 3x60s retry structure still intermittently
+            # insufficient while also wasting a full page-load-and-UI-wait
+            # cycle on a value already known to not be ready yet.
+            BACKEND_REFRESH_TIMEOUT = 300
+            deadline = time.monotonic() + BACKEND_REFRESH_TIMEOUT
+            last_keepalive = time.monotonic()
+            while test_origin not in _backend_cors_origins_value():
+                if time.monotonic() > deadline:
+                    break
+                time.sleep(1)
+                # This wait touches only a local file, never the browser -
+                # confirmed live that leaving the WebDriver session fully
+                # idle for several minutes straight can let chromedriver's
+                # own connection to it go unresponsive (a ReadTimeoutError
+                # on the next driver.get(), from chromedriver itself, not
+                # this test's own logic) by the time the removal below
+                # tries to use it. A trivial execute_script() every ~15s
+                # keeps the session alive without materially shortening
+                # the budget above.
+                if time.monotonic() - last_keepalive > 15:
+                    try:
+                        driver.execute_script("return 1;")
+                    except WebDriverException:
+                        pass
+                    last_keepalive = time.monotonic()
+
         # Restore: remove the test origin and save again, leaving the live
         # instance as found (this save also requires a reload, since the
         # value is changing back - not re-asserted, already covered above).
@@ -400,20 +465,32 @@ def test_save_settings_reload_wait_tracks_cors_origins_change(driver):
                 cors_origins_line = next((line for line in f if line.startswith("CORS_ORIGINS=")), "")
             if test_origin not in cors_origins_line:
                 break
-            driver.get(f"{BASE_URL}/settings.php")
-            wait_for_page_load(driver, timeout=LOAD_TIMEOUT)
-            WebDriverWait(driver, LOAD_TIMEOUT).until(lambda d: _settings_form_ready())
-            WebDriverWait(driver, LOAD_TIMEOUT).until(
-                lambda d: test_origin in d.execute_script(
-                    "return $('#CORS_ORIGINS option').map(function(){return this.value}).get();"
+            try:
+                driver.get(f"{BASE_URL}/settings.php")
+                wait_for_page_load(driver, timeout=LOAD_TIMEOUT)
+                WebDriverWait(driver, LOAD_TIMEOUT).until(lambda d: _settings_form_ready())
+                WebDriverWait(driver, LOAD_TIMEOUT).until(
+                    lambda d: test_origin in d.execute_script(
+                        "return $('#CORS_ORIGINS option').map(function(){return this.value}).get();"
+                    )
                 )
-            )
-            remove_last_btn = driver.find_element(
-                By.CSS_SELECTOR, 'button[my-input-to="CORS_ORIGINS"][onclick="removeFromList(this)"]'
-            )
-            driver.execute_script("arguments[0].click();", remove_last_btn)
-            time.sleep(0.5)
-            save_and_check_reload(expect_reload=True)
+                remove_last_btn = driver.find_element(
+                    By.CSS_SELECTOR, 'button[my-input-to="CORS_ORIGINS"][onclick="removeFromList(this)"]'
+                )
+                driver.execute_script("arguments[0].click();", remove_last_btn)
+                time.sleep(0.5)
+                save_and_check_reload(expect_reload=True)
+            except TimeoutException:
+                # A timeout raised from inside this loop body previously
+                # propagated straight out of the whole `for` loop uncaught -
+                # the retry wrapper around it gave zero actual retry benefit,
+                # since the very first slow iteration would abort the test
+                # instead of looping back to try again. Caught here so a
+                # single slow attempt costs one iteration, not the whole
+                # test - the backend-freshness wait above already removed
+                # the most common cause of a slow iteration, so this now
+                # mainly guards against a genuine UI click/save race.
+                continue
 
         with open(CONFIG_PATH) as f:
             cors_origins_line = next((line for line in f if line.startswith("CORS_ORIGINS=")), "")

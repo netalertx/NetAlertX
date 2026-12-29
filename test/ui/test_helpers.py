@@ -4,6 +4,7 @@ Shared test utilities and configuration
 """
 
 import os
+import psutil
 import requests
 from selenium import webdriver
 from selenium.webdriver.chrome.options import Options
@@ -107,6 +108,45 @@ def get_driver(download_dir=None):
         import traceback
         traceback.print_exc()
         return None
+
+
+def get_driver_service_pid(driver):
+    """Return the PID of *driver*'s underlying chromedriver service process,
+    or None if it can't be determined - used by the driver fixture's
+    teardown to verify (and if necessary force-clean) the whole process
+    tree after driver.quit(), since that PID is no longer reachable once
+    the driver object itself has been quit."""
+    service = getattr(driver, "service", None)
+    process = getattr(service, "process", None)
+    return process.pid if process is not None else None
+
+
+def force_kill_process_tree(pid, timeout=3):
+    """Kill *pid* and every still-alive descendant of it.
+
+    get_driver() spawns a brand-new chromedriver service (and the chrome
+    process it manages, which in turn spawns renderer/GPU/crashpad
+    children) for every single test - driver.quit() asks that whole tree to
+    exit, but chromedriver/chrome's own shutdown sequence doesn't guarantee
+    every descendant actually does (a stuck renderer, a crashpad handler
+    still writing a report). Across a suite with hundreds of fresh
+    chromedriver+chrome launches, even an occasional leaked process
+    compounds into progressive resource exhaustion by the end of a long
+    run - confirmed to intermittently break real CI runs, not just a
+    repeatedly-rerun local devcontainer. Silently returns if *pid* is
+    already gone; never raises on a process that exits between being
+    listed and being killed (a normal race, not an error)."""
+    try:
+        proc = psutil.Process(pid)
+    except psutil.NoSuchProcess:
+        return
+    procs = proc.children(recursive=True) + [proc]
+    for p in procs:
+        try:
+            p.kill()
+        except psutil.NoSuchProcess:
+            pass
+    psutil.wait_procs(procs, timeout=timeout)
 
 
 def api_get(endpoint, api_token, timeout=5):

@@ -24,8 +24,13 @@ from ldap3.core.exceptions import LDAPException
 # can raise (see ldap_provider.py's own raise sites and its worker-thread
 # re-raise) - deliberately not a bare Exception, so a real code bug (e.g. an
 # AttributeError from a future refactor) propagates as itself instead of
-# being silently relabeled "LDAP infrastructure error".
-_LDAP_INFRASTRUCTURE_ERRORS = (TimeoutError, ConnectionError, RuntimeError, LDAPException)
+# being silently relabeled "LDAP infrastructure error". UnicodeError (e.g.
+# UnicodeEncodeError) is included because ldap3's own socket resolution
+# raises it bare, never wrapped in LDAPException, for a malformed
+# LDAP_server value (a stray double dot, an overly long label) - a genuine
+# operator misconfiguration, not a code bug, confirmed live against the
+# real ldap3 resolution path.
+_LDAP_INFRASTRUCTURE_ERRORS = (TimeoutError, ConnectionError, RuntimeError, UnicodeError, LDAPException)
 
 
 class AuthManager:

@@ -59,24 +59,49 @@ def test_both_cleared_cookies_use_identical_attributes():
     )
 
 
+def _logout_rejection_block() -> str:
+    """The specific if-block that 403s/exits the logout handler, isolated
+    from the rest of it - everything the two tests below need to verify
+    lives inside this one block (the condition expression, the
+    $hasValidToken/$uiHeader assignments feeding it, and the exit itself)."""
+    block = _logout_block_text()
+    match = re.search(r"if \(!\$hasValidToken && \$uiHeader === ''\) \{(.*?)\n    \}", block, re.DOTALL)
+    assert match is not None, "logout's CSRF rejection if-block was not found - has its condition changed shape?"
+    return block[:match.start()] + match.group(0)
+
+
 def test_logout_requires_a_valid_csrf_token_before_destroying_the_session():
     """Logout is reachable via a plain GET link (header.php's own Sign Out
     button), not a POST form, so requireCsrfToken() (which only reads
     $_POST) doesn't apply here directly - but the handler still must check
     some per-session CSRF token before calling session_destroy(), or a
     cross-site GET (e.g. an <img> tag on an attacker's page) silently logs
-    the victim out (CWE-352). The check must run before session_destroy(),
-    not after - checking afterward would compare against a token that no
-    longer exists.
+    the victim out (CWE-352). This checks the actual control flow, not
+    just that a hash_equals() call is textually present somewhere - the
+    rejection block must assign $hasValidToken from both is_string() and
+    hash_equals(getCsrfToken(), ...) (a token comparison call alone,
+    disconnected from the if-condition, would do nothing), and the if-block
+    that checks it must both 403 and exit, and must appear before
+    session_destroy() - checking afterward would compare against a
+    session token that no longer exists.
     """
+    rejection_block = _logout_rejection_block()
+    assert re.search(r"\$hasValidToken\s*=\s*is_string\(.*?\)\s*&&\s*hash_equals\(\s*getCsrfToken\(\)", rejection_block, re.DOTALL), (
+        "$hasValidToken is not assigned from both is_string(...) and "
+        "hash_equals(getCsrfToken(), ...) - a forged or malformed token "
+        "could reach session_destroy() unchecked"
+    )
+    assert "http_response_code(403)" in rejection_block and "exit(" in rejection_block, (
+        "the CSRF-rejection if-block doesn't actually halt the request "
+        "(403 + exit) - checking the token without enforcing it is a no-op"
+    )
+
     text = SECURITY_PHP.read_text()
     logout_if_pos = text.index("$_REQUEST['action'] == 'logout'")
+    rejection_pos = text.index("if (!$hasValidToken && $uiHeader === '')", logout_if_pos)
     destroy_pos = text.index("session_destroy();", logout_if_pos)
-    between = text[logout_if_pos:destroy_pos]
-    assert re.search(r"hash_equals\(\s*getCsrfToken\(\)", between), (
-        "no CSRF-token check (hash_equals(getCsrfToken(), ...)) found "
-        "between the logout action check and session_destroy() - a "
-        "cross-site GET can log the victim out with no token at all"
+    assert logout_if_pos < rejection_pos < destroy_pos, (
+        "the CSRF rejection check must run before session_destroy(), not after"
     )
 
 
@@ -87,11 +112,22 @@ def test_logout_also_accepts_the_ui_csrf_header_newui_sends_instead():
     CSRF check already accepts instead. Without this, App.tsx's legacy
     logout call would always get the same 403 as a forged cross-site
     request, breaking the real dual-logout flow for every newui/ sign-out.
+    This checks the actual $uiHeader assignment and its use in the
+    rejection condition, not just that the string "X-NetAlertX-UI" appears
+    somewhere - a comment mentioning the header, with the real lookup
+    deleted or replaced by a hardcoded empty string, would satisfy a plain
+    substring check but accept nothing.
     """
-    block = _logout_block_text()
-    assert "X-NetAlertX-UI" in block, (
-        "logout's CSRF check only accepts the PHP csrf_token query param - "
-        "newui/'s own fetch() call has no way to supply one"
+    rejection_block = _logout_rejection_block()
+    assert re.search(r"\$uiHeader\s*=\s*\$_SERVER\['HTTP_X_NETALERTX_UI'\]\s*\?\?\s*''", rejection_block), (
+        "$uiHeader is not assigned from $_SERVER['HTTP_X_NETALERTX_UI'] - "
+        "newui/'s own fetch() call (which can supply this header but has "
+        "no way to obtain the PHP-session csrf_token) would always be "
+        "rejected as if it were a forged cross-site request"
+    )
+    assert "$uiHeader === ''" in rejection_block, (
+        "the rejection condition doesn't actually check $uiHeader - the "
+        "lookup above would be dead code"
     )
 
 

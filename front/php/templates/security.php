@@ -114,7 +114,14 @@ if (!empty($_REQUEST['action']) && $_REQUEST['action'] == 'logout') {
     // nginx+php-fpm setup; $_SERVER's HTTP_ prefix is always a reliable,
     // unambiguous uppercase-with-underscores CGI variable regardless of SAPI.
     $uiHeader = $_SERVER['HTTP_X_NETALERTX_UI'] ?? '';
-    if (!hash_equals(getCsrfToken(), $_REQUEST['csrf_token'] ?? '') && $uiHeader === '') {
+    $submittedLogoutToken = $_REQUEST['csrf_token'] ?? '';
+    // is_string() first, matching requireCsrfToken()'s own guard a few
+    // lines above - hash_equals() requires both arguments to be strings
+    // and throws a TypeError otherwise, so a caller sending csrf_token as
+    // an array (csrf_token[]=x via query string) would hit an uncaught
+    // fatal error instead of the intended 403.
+    $hasValidToken = is_string($submittedLogoutToken) && hash_equals(getCsrfToken(), $submittedLogoutToken);
+    if (!$hasValidToken && $uiHeader === '') {
         http_response_code(403);
         exit('Invalid CSRF token');
     }
@@ -169,7 +176,7 @@ $api_token = getConfigValue('/^API_TOKEN\s*=/', $configLines, "'");
 $expectedToken = 'Bearer ' . $api_token;
 
 // Format in app.conf is a bare integer - GRAPHQL_PORT=20212 (no quotes).
-$gql_line = getConfigLine('/^GRAPHQL_PORT.*=/', $configLines);
+$gql_line = getConfigLine('/^GRAPHQL_PORT\s*=/', $configLines);
 $graphql_port = 20212;
 if ($gql_line !== null && isset($gql_line[1])) {
     $parsed_port = (int) preg_replace('/[^0-9]/', '', $gql_line[1]);

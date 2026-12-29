@@ -54,7 +54,7 @@ if (empty($api_token)) {
  * Derive the Python API port from the GRAPHQL_PORT setting in app.conf.
  * Falls back to 20212 (the default) when not set.
  */
-$gql_line = getConfigLine('/^GRAPHQL_PORT.*=/', $configLines);
+$gql_line = getConfigLine('/^GRAPHQL_PORT\s*=/', $configLines);
 $graphql_port = 20212;
 if ($gql_line !== null && isset($gql_line[1])) {
     $parsed_port = (int) preg_replace('/[^0-9]/', '', $gql_line[1]);

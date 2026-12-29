@@ -181,16 +181,26 @@ def _settings(overrides):
     return _get
 
 
+def _conf_file(overrides):
+    """Return a read_config_file()-shaped stand-in, a dict of the app.conf
+    values the real function would have returned - the primary mechanism
+    _is_password_protection_enabled() now reads from (see its own
+    docstring for why get_setting_value() alone isn't fresh enough)."""
+    def _read(path):
+        return dict(overrides)
+    return _read
+
+
 def test_password_protection_disabled_with_ldap_off_skips_credential_check(client, monkeypatch):
     """Baseline: both off - the documented password-disabled behavior, unchanged by this fix."""
-    monkeypatch.setattr(api, "get_setting_value", _settings({"SETPWD_enable_password": False, "LDAP_enabled": False}))
+    monkeypatch.setattr(api, "read_config_file", _conf_file({"SETPWD_enable_password": False, "LDAP_enabled": False}))
     resp = login(client, json={})
     assert resp.status_code == 200
     assert resp.get_json()["success"] is True
 
 
 def test_ldap_enabled_forces_protection_on_even_with_setpwd_off(client, monkeypatch):
-    """LDAP_enabled must force credential checking on, matching security.php:115-118's
+    """LDAP_enabled must force credential checking on, matching security.php:160-164's
     nax_WebProtection rule - SETPWD_enable_password alone is not the whole picture.
 
     Without a real LDAP server this can't exercise a successful LDAP bind, but it
@@ -198,15 +208,28 @@ def test_ldap_enabled_forces_protection_on_even_with_setpwd_off(client, monkeypa
     request must be rejected (401, invalid credentials), not silently issued a
     session the way the password-disabled branch does.
     """
-    monkeypatch.setattr(api, "get_setting_value", _settings({"SETPWD_enable_password": False, "LDAP_enabled": True}))
+    monkeypatch.setattr(api, "read_config_file", _conf_file({"SETPWD_enable_password": False, "LDAP_enabled": True}))
     resp = login(client, json={})
     assert resp.status_code != 200, "LDAP_enabled must not let an empty-body login through unchecked"
 
 
-def test_password_protection_check_reads_both_settings_with_use_cache_false(client, monkeypatch):
-    """Both settings are toggleable at runtime - a stale cached read of
-    either would let a browser that logged in while protection was off keep
-    skipping the credential check after an operator turns it on."""
+def test_password_protection_check_reads_app_conf_directly_not_get_setting_value(client, monkeypatch):
+    """The happy path must read app.conf directly (see
+    _is_password_protection_enabled()'s own docstring for why
+    get_setting_value()'s cached view isn't fresh enough) - get_setting_value()
+    is only a fallback for when that direct read itself fails, so it must
+    not be called at all when the direct read succeeds."""
+    monkeypatch.setattr(api, "read_config_file", _conf_file({"SETPWD_enable_password": False, "LDAP_enabled": False}))
+    with patch.object(api, "get_setting_value") as mock_get_setting_value:
+        login(client, json={})
+    mock_get_setting_value.assert_not_called()
+
+
+def test_password_protection_check_falls_back_to_both_settings_with_use_cache_false(client, monkeypatch):
+    """If the direct app.conf read itself fails, the fallback must still
+    read both settings with use_cache=False - a stale cached read of
+    either would let a browser that logged in while protection was off
+    keep skipping the credential check after an operator turns it on."""
     calls = []
 
     def recording_get_setting_value(key, default="", use_cache=True):
@@ -214,6 +237,10 @@ def test_password_protection_check_reads_both_settings_with_use_cache_false(clie
         calls.append((key, use_cache))
         return False
 
+    def _failing_read(path):
+        raise OSError("boom")
+
+    monkeypatch.setattr(api, "read_config_file", _failing_read)
     monkeypatch.setattr(api, "get_setting_value", recording_get_setting_value)
     login(client, json={})
     assert ("SETPWD_enable_password", False) in calls
@@ -531,6 +558,63 @@ def test_password_state_is_read_server_side_only(client, password_enabled):
         "SETPWD_enable_password": False,
     })
     assert resp.status_code == 401
+
+
+# ---------------------------------------------------------------------------
+# Password-protection staleness (the "stale disabled-protection response" finding)
+# ---------------------------------------------------------------------------
+
+def test_is_password_protection_enabled_reads_app_conf_directly_not_a_stale_setting_cache():
+    """_is_password_protection_enabled() must answer from a direct,
+    uncached app.conf read - get_setting_value()'s own underlying
+    conf.mySettings snapshot is refreshed only by the main loop's periodic
+    importConfigs() cycle, not on every request, and use_cache=False alone
+    doesn't bypass that snapshot (it only skips a second, unrelated cache
+    layer in front of it). Confirmed live that this cycle can lag a
+    just-saved app.conf change by minutes under load, not the ~20s assumed
+    when use_cache=False was added. Mocking get_setting_value() to the
+    *opposite* answer than the direct file read proves the function
+    actually uses the fresh read for its real decision, not the cached
+    path - this file (unlike test_auth_endpoints.py) has no autouse
+    override of _is_password_protection_enabled, so this exercises the
+    real function, not a test-fixture stand-in."""
+    with patch.object(api, "read_config_file", return_value={"SETPWD_enable_password": True, "LDAP_enabled": False}), \
+         patch.object(api, "get_setting_value", return_value=False):
+        assert api._is_password_protection_enabled() is True
+
+
+def test_is_password_protection_enabled_falls_back_to_cached_value_on_file_read_failure():
+    """A transient failure reading app.conf directly (e.g. saveSettings()
+    briefly truncating it mid-rewrite) must fall back to the pre-existing
+    get_setting_value() reads, not raise - the same behavior this
+    function already had before the direct-read fix, not a new risk."""
+    with patch.object(api, "read_config_file", side_effect=OSError("boom")), \
+         patch.object(api, "get_setting_value", return_value=True):
+        assert api._is_password_protection_enabled() is True
+
+
+def test_login_does_not_skip_credential_check_when_app_conf_enables_protection_but_cached_setting_is_stale(client):
+    """The actual exploit scenario: enabling password protection writes
+    app.conf immediately, but the backend's own cached settings snapshot
+    can still say "disabled" for a real, measured window. Before reading
+    app.conf directly, login() would see that stale "disabled" value, skip
+    AuthManager entirely, and return success:true for *any* submitted
+    password - letting front/index.php create a fully authenticated PHP
+    session with no credential ever checked, for as long as that window
+    lasted. This simulates exactly that staleness (app.conf says enabled,
+    the cached setting path says disabled, deliberately not using the
+    password_enabled/password_disabled fixtures since those monkeypatch
+    _is_password_protection_enabled() itself, bypassing the exact code
+    path this test exists to exercise) and asserts the wrong password is
+    still rejected rather than silently accepted.
+    """
+    with patch.object(api, "read_config_file", return_value={"SETPWD_enable_password": True, "LDAP_enabled": False}), \
+         patch.object(api, "get_setting_value", return_value=False):
+        resp = login(client, json={"username": "admin", "password": "totally_wrong"})
+    assert resp.status_code == 401
+    body = resp.get_json()
+    assert body is not None
+    assert body.get("success") is False
 
 
 def test_password_disabled_cookie_reaches_protected_routes_with_no_api_token(client, password_disabled):

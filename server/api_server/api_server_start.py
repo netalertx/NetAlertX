@@ -5,6 +5,7 @@ import os
 import re
 import logging
 from datetime import timedelta
+from pathlib import Path
 
 # flake8: noqa: E402
 
@@ -19,7 +20,8 @@ INSTALL_PATH = os.getenv("NETALERTX_APP", "/app")
 sys.path.extend([f"{INSTALL_PATH}/server/plugins", f"{INSTALL_PATH}/server"])
 
 from logger import mylog, sanitize_for_log  # noqa: E402 [flake8 lint suppression]
-from helper import get_setting_value, get_env_setting_value, getBuildTimeStampAndVersion  # noqa: E402 [flake8 lint suppression]
+from helper import get_setting_value, get_env_setting_value, getBuildTimeStampAndVersion, read_config_file  # noqa: E402 [flake8 lint suppression]
+from const import fullConfPath  # noqa: E402 [flake8 lint suppression]
 from db.db_helper import get_date_from_period  # noqa: E402 [flake8 lint suppression]
 from app_state import updateState  # noqa: E402 [flake8 lint suppression]
 from utils.datetime_utils import timeNowUTC  # noqa: E402 [flake8 lint suppression]
@@ -151,7 +153,7 @@ def _is_password_protection_enabled() -> bool:
     """Return whether a credential must be checked before issuing a session.
 
     True when either SETPWD_enable_password or LDAP_enabled is true -
-    matching front/php/templates/security.php:115-118's nax_WebProtection
+    matching front/php/templates/security.php:168-171's nax_WebProtection
     rule exactly. LDAP_enabled must force this on regardless of
     SETPWD_enable_password: AuthManager.authenticate() already dispatches to
     LdapProvider whenever LDAP_enabled is true, independent of that other
@@ -160,17 +162,48 @@ def _is_password_protection_enabled() -> bool:
     skip all credential checking and issue an admin session to anyone, with
     no LDAP bind ever attempted. Read from settings only - never from
     anything the browser supplies, since this decides whether a password is
-    checked at all. ``use_cache=False`` on both reads: this setting is
-    toggleable at runtime (get_setting_value()'s own docstring requires it
-    for exactly that case) - without it, a browser that logged in once
-    while protection was disabled would keep skipping the credential check
-    after an operator turned it on, until something else happened to clear
-    SETTINGS_SECONDARYCACHE.
+    checked at all.
+
+    Reads app.conf directly via read_config_file() rather than
+    get_setting_value() - use_cache=False alone isn't enough here.
+    get_setting_value() reads conf.mySettings first, and that's a
+    process-wide snapshot refreshed only by the main loop's own periodic
+    importConfigs() cycle, not on every request; use_cache=False only skips
+    a second, unrelated cache layer in front of that same stale snapshot.
+    Confirmed live that this cycle can lag a just-saved app.conf change by
+    several minutes under load, not the ~20s assumed when that flag was
+    added. security.php reads app.conf fresh on every single request, so a
+    visitor can see the login form (PHP's own, always-fresh view) while
+    this function still answered "disabled" from the stale snapshot -
+    front/index.php's single shared /api/auth/login relay (both the local
+    and LDAP cases merged into one call) would then skip the credential
+    check entirely and issue a fully authenticated session for any
+    submitted value, including an empty or wrong one, for as long as that
+    lag lasts. read_config_file() parses app.conf directly (no cache of its
+    own) exactly the way importConfigs() does - the values it returns are
+    already the correct Python type (app.conf is valid Python source,
+    executed via exec()), not strings needing further parsing. Falls back
+    to the pre-existing get_setting_value() reads only if the direct file
+    read itself fails (e.g. a transient I/O error) - that's the same
+    behavior this function already had before this fix, not a new risk.
     """
-    return (
-        bool(get_setting_value("SETPWD_enable_password", use_cache=False))
-        or bool(get_setting_value("LDAP_enabled", use_cache=False))
-    )
+    try:
+        config_values = read_config_file(Path(fullConfPath))
+        return bool(config_values.get("SETPWD_enable_password", False)) or bool(config_values.get("LDAP_enabled", False))
+    except (OSError, SyntaxError, ValueError) as e:
+        # OSError: the file is briefly missing/unreadable (e.g. mid-rewrite -
+        # saveSettings() replaces the whole file, not an atomic rename).
+        # SyntaxError: exec() rejects a transiently-truncated partial write
+        # for the same reason. ValueError: the narrowest type a malformed
+        # literal inside it would raise. None of these should be possible
+        # under normal operation; this is a one-shot fallback to the
+        # pre-existing (cached, possibly stale) read, not a retry loop - the
+        # exact same behavior this function already had before this fix.
+        mylog("none", [f"[api] Could not read app.conf directly for the password-protection check ({e}) - falling back to the cached setting value."])
+        return (
+            bool(get_setting_value("SETPWD_enable_password", use_cache=False))
+            or bool(get_setting_value("LDAP_enabled", use_cache=False))
+        )
 
 
 def _get_login_client_ip() -> str:

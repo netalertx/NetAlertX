@@ -196,6 +196,22 @@ def get_setting(key):
 
 
 # -------------------------------------------------------------------------------
+def read_config_file(filename):
+    """Parse app.conf (valid Python source, one assignment per setting) and
+    return its key:value pairs as a dict, with values already in their real
+    Python type - no caching of its own, so every call re-reads and re-execs
+    the file fresh. Moved here from initialise.py so api_server_start.py can
+    import it too (importing it from initialise.py directly would be
+    circular: initialise.py -> api.py -> api_server_start.py).
+    """
+    mylog("minimal", "[Config] reading config file")
+    code = compile(filename.read_text(), filename.name, "exec")
+    confDict = {}  # config dictionary
+    exec(code, {"__builtins__": {}}, confDict)
+    return confDict
+
+
+# -------------------------------------------------------------------------------
 #  Return setting value
 def get_setting_value(key, default="", use_cache=True):
     """
