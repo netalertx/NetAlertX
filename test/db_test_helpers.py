@@ -543,6 +543,18 @@ def insert_device_from_dict(conn: sqlite3.Connection, device: dict) -> None:
     conn.commit()
 
 
+def insert_pending_event(conn: sqlite3.Connection, mac: str, event_type: str, minutes_old: int) -> None:
+    """Insert an Events row that still waits to be reported, dated *minutes_old* minutes ago (UTC)."""
+    conn.execute(
+        """
+        INSERT INTO Events (eveMac, eveDateTime, eveEventType, evePendingAlertEmail)
+        VALUES (?, ?, ?, 1)
+        """,
+        (mac, minutes_ago(minutes_old), event_type),
+    )
+    conn.commit()
+
+
 def make_current_scan_dict(mac: str = "aa:bb:cc:dd:ee:ff", **overrides) -> dict:
     """
     Return a CurrentScan row dict with safe defaults matching the real

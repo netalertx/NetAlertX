@@ -28,6 +28,7 @@ from db_test_helpers import (  # noqa: E402
     make_db,
     insert_device,
     insert_device_from_dict,
+    insert_pending_event,
     make_device_dict,
     minutes_ago,
     DummyDB,
@@ -72,17 +73,6 @@ def _make_db():
     conn.execute(CREATE_PLUGINS_EVENTS)
     conn.commit()
     return conn
-
-
-def _insert_down_event(conn, mac, minutes_old):
-    """Insert a pending 'Device Down' Events row *minutes_old* minutes ago (UTC)."""
-    conn.execute(
-        """
-        INSERT INTO Events (eveMac, eveDateTime, eveEventType, evePendingAlertEmail)
-        VALUES (?, ?, 'Device Down', 1)
-        """,
-        (mac, minutes_ago(minutes_old)),
-    )
 
 
 def _get_flag(conn, mac):
@@ -141,7 +131,7 @@ class TestClearPendingEmailFlagTimezone(unittest.TestCase):
         conn = _make_db()
         mac = "aa:bb:cc:dd:ee:01"
         insert_device(conn, mac, alert_down=1)
-        _insert_down_event(conn, mac, minutes_old=10)
+        insert_pending_event(conn, mac, "Device Down", minutes_old=10)
         conn.commit()
 
         _clear_with_tz(conn, alert_down_minutes=5, tz_name="America/Los_Angeles")
@@ -159,7 +149,7 @@ class TestClearPendingEmailFlagTimezone(unittest.TestCase):
         conn = _make_db()
         mac = "aa:bb:cc:dd:ee:02"
         insert_device(conn, mac, alert_down=1)
-        _insert_down_event(conn, mac, minutes_old=2)
+        insert_pending_event(conn, mac, "Device Down", minutes_old=2)
         conn.commit()
 
         _clear_with_tz(conn, alert_down_minutes=5, tz_name="America/Los_Angeles")
@@ -182,7 +172,7 @@ class TestClearPendingEmailFlagTimezone(unittest.TestCase):
         conn = _make_db()
         mac = "aa:bb:cc:dd:ee:03"
         insert_device(conn, mac, alert_down=1)
-        _insert_down_event(conn, mac, minutes_old=1)
+        insert_pending_event(conn, mac, "Device Down", minutes_old=1)
         conn.commit()
 
         _clear_with_tz(conn, alert_down_minutes=5, tz_name="Asia/Kolkata")
@@ -209,7 +199,7 @@ class TestClearPendingEmailFlagSelectionCutoff(unittest.TestCase):
         conn = _make_db()
         mac = "aa:bb:cc:dd:ee:04"
         insert_device(conn, mac, alert_down=1)
-        _insert_down_event(conn, mac, minutes_old=4)
+        insert_pending_event(conn, mac, "Device Down", minutes_old=4)
         conn.commit()
 
         _clear_with_tz(
@@ -231,7 +221,7 @@ class TestClearPendingEmailFlagSelectionCutoff(unittest.TestCase):
         conn = _make_db()
         mac = "aa:bb:cc:dd:ee:05"
         insert_device(conn, mac, alert_down=1)
-        _insert_down_event(conn, mac, minutes_old=10)
+        insert_pending_event(conn, mac, "Device Down", minutes_old=10)
         conn.commit()
 
         _clear_with_tz(
@@ -296,16 +286,6 @@ class TestClearPendingEmailFlagLastNotification(unittest.TestCase):
         for mac in (self.DOWN_MAC, self.OTHER_MAC):
             insert_device_from_dict(self.conn, make_device_dict(mac, devSkipRepeated=1))
 
-    def _insert_event(self, mac, event_type="Connected", minutes_old=3):
-        """Insert a pending Events row of the given type for the given MAC."""
-        self.conn.execute(
-            """
-            INSERT INTO Events (eveMac, eveDateTime, eveEventType, evePendingAlertEmail)
-            VALUES (?, ?, ?, 1)
-            """,
-            (mac, minutes_ago(minutes_old), event_type),
-        )
-
     def _last_notification(self, mac):
         """Return devLastNotification of the given MAC."""
         return self.conn.execute(
@@ -339,8 +319,8 @@ class TestClearPendingEmailFlagLastNotification(unittest.TestCase):
     def test_down_event_inside_delay_survives_report_about_other_device(self):
         """A report about another device must not start the skip window of a
         device whose down alert is still waiting for the delay."""
-        _insert_down_event(self.conn, self.DOWN_MAC, minutes_old=2)
-        self._insert_event(self.OTHER_MAC)
+        insert_pending_event(self.conn, self.DOWN_MAC, "Device Down", minutes_old=2)
+        insert_pending_event(self.conn, self.OTHER_MAC, "Connected", minutes_old=3)
 
         self._report_and_clear()
 
@@ -358,7 +338,7 @@ class TestClearPendingEmailFlagLastNotification(unittest.TestCase):
     def test_reported_down_event_stamps_device(self):
         """A down event past the delay was in the report, so its device is
         stamped."""
-        _insert_down_event(self.conn, self.DOWN_MAC, minutes_old=10)
+        insert_pending_event(self.conn, self.DOWN_MAC, "Device Down", minutes_old=10)
 
         self._report_and_clear()
 
@@ -367,8 +347,8 @@ class TestClearPendingEmailFlagLastNotification(unittest.TestCase):
     def test_other_reported_event_of_same_device_stamps_device(self):
         """A down event inside the delay does not stop another reported event
         of the same device from stamping it."""
-        self._insert_event(self.DOWN_MAC)
-        _insert_down_event(self.conn, self.DOWN_MAC, minutes_old=2)
+        insert_pending_event(self.conn, self.DOWN_MAC, "Connected", minutes_old=3)
+        insert_pending_event(self.conn, self.DOWN_MAC, "Device Down", minutes_old=2)
 
         self._report_and_clear()
 
@@ -387,8 +367,8 @@ class TestClearPendingEmailFlagLastNotification(unittest.TestCase):
         for excluded_event, included_section, reported_event in cases:
             with self.subTest(excluded_event=excluded_event):
                 self.setUp()
-                self._insert_event(self.DOWN_MAC, excluded_event, minutes_old=10)
-                self._insert_event(self.OTHER_MAC, reported_event)
+                insert_pending_event(self.conn, self.DOWN_MAC, excluded_event, minutes_old=10)
+                insert_pending_event(self.conn, self.OTHER_MAC, reported_event, minutes_old=3)
 
                 self._report_and_clear(sections=[included_section])
 
@@ -399,8 +379,8 @@ class TestClearPendingEmailFlagLastNotification(unittest.TestCase):
     def test_event_removed_by_filter_does_not_stamp_device(self):
         """An event that NTFPRCS_event_condition keeps out of the report does
         not stamp its device."""
-        self._insert_event(self.DOWN_MAC)
-        self._insert_event(self.OTHER_MAC, "IP Changed")
+        insert_pending_event(self.conn, self.DOWN_MAC, "Connected", minutes_old=3)
+        insert_pending_event(self.conn, self.OTHER_MAC, "IP Changed", minutes_old=3)
 
         self._report_and_clear(event_condition="AND eveEventType = 'IP Changed'")
 
@@ -411,11 +391,11 @@ class TestClearPendingEmailFlagLastNotification(unittest.TestCase):
         """With the events section excluded, a 'Connected' event must not make
         its device lose the down alert that comes next."""
         sections = ["new_devices", "down_devices"]
-        self._insert_event(self.DOWN_MAC, minutes_old=20)
-        self._insert_event(self.OTHER_MAC, "New Device")
+        insert_pending_event(self.conn, self.DOWN_MAC, "Connected", minutes_old=20)
+        insert_pending_event(self.conn, self.OTHER_MAC, "New Device", minutes_old=3)
         self._report_and_clear(sections)
 
-        _insert_down_event(self.conn, self.DOWN_MAC, minutes_old=10)
+        insert_pending_event(self.conn, self.DOWN_MAC, "Device Down", minutes_old=10)
         skip_repeated_notifications(DummyDB(self.conn))
         report = self._get_report(sections)
 
