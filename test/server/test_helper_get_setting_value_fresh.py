@@ -141,17 +141,23 @@ def test_get_setting_values_fresh_resolves_every_key_from_one_snapshot():
 def test_get_setting_values_fresh_falls_back_per_key_on_read_failure():
     """A failed direct read must fall every key in the batch back to
     get_setting_value(), each with its own default - not just the first key
-    or a single shared default."""
+    or a single shared default. Uses two different defaults and has the
+    mock echo the default it actually received, rather than a fixed
+    "fallback-{key}" string independent of it - the earlier version of
+    this test used the same default (False) for both keys and never
+    inspected what the mock was called with, so it would have passed even
+    if the real function discarded every supplied default and fell back
+    to a single hardcoded one instead."""
     with patch.object(helper, "_read_app_conf_override", return_value={}), \
          patch.object(helper, "read_config_file", side_effect=OSError("boom")), \
-         patch.object(helper, "get_setting_value", side_effect=lambda key, default="", use_cache=True: f"fallback-{key}"):
+         patch.object(helper, "get_setting_value", side_effect=lambda key, default="", use_cache=True: f"fallback-{key}-{default}"):
         values = helper.get_setting_values_fresh(
             ["SETPWD_enable_password", "LDAP_enabled"],
-            defaults={"SETPWD_enable_password": False, "LDAP_enabled": False},
+            defaults={"SETPWD_enable_password": False, "LDAP_enabled": "ldap-default"},
         )
     assert values == {
-        "SETPWD_enable_password": "fallback-SETPWD_enable_password",
-        "LDAP_enabled": "fallback-LDAP_enabled",
+        "SETPWD_enable_password": "fallback-SETPWD_enable_password-False",
+        "LDAP_enabled": "fallback-LDAP_enabled-ldap-default",
     }
 
 

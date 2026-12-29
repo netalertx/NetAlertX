@@ -32,9 +32,30 @@ Run through this before creating or editing any file under `test/`:
 2. Load the `testing-workflow` skill — any test additions or changes must follow it.
 3. Load any domain-specific skill relevant to the files being changed (e.g. `database-patterns` for DB writes).
 
+## Fetching Unresolved PR Comments Without `gh` Auth
+
+This environment typically has no `gh auth login` and no `GH_TOKEN` - `gh pr view`/`gh api` fail outright, and the GraphQL API (the only place a thread's `isResolved` flag lives) requires auth even for a public repo. The REST API's comments endpoint works unauthenticated for a public repo and is enough to work from:
+
+```bash
+curl -s "https://api.github.com/repos/<owner>/<repo>/pulls/<number>/comments?per_page=100" > /tmp/pr_comments.json
+```
+
+Group into threads by `in_reply_to_id` (a root comment has it `null`/absent). Treat a thread as still open if it has no reply at all, or if the last reply (bot or human) doesn't say the finding was addressed - but don't assume "zero replies" always means "untriaged": a thread resolved purely via the GitHub UI's own resolve-conversation button (no reply posted) looks identical to a never-touched one through this API. If the user says a thread is resolved, trust that over the absence of a reply.
+
+To find only what's new since a previous fetch, diff the comment `id` sets between two fetches rather than re-triaging every thread from scratch each time.
+
 ## Verifying a Claim About Generated Code
 
 A finding that claims a specific SQL/code expansion result (an alias collision, a macro substitution, an interpolation outcome) can't be verified by checking the caller's own internal consistency alone - the caller can be perfectly self-consistent and still collide with something the callee does internally that isn't visible at the call site. Open and read the callee's actual definition before accepting or rejecting the claim, and if it's a runtime-behavior claim (not just syntax), run a minimal repro to confirm rather than reasoning about it in the abstract. A real case: a finding claimed two same-named aliases collided across a caller/helper boundary; checking only that the caller used its alias consistently looked like it disproved the finding, but the helper had its own same-named internal alias that was never inspected - the finding was correct.
+
+## Verifying a Finding Isn't Stale, Already Fixed, or a False Positive
+
+A finding (from CodeRabbit or any automated reviewer) is a claim about the code as of whatever commit it was computed against - not necessarily the one currently checked out, and not necessarily correct even when the reviewer says it rechecked.
+
+1. **Read the file at the line the finding cites, right now.** Not from memory of an earlier round, not from the finding's own quoted snippet (which can itself be stale). A finding worded "the current code does X" is still just a claim to verify.
+2. **If a finding claims a test is too weak to catch a real bug** (a substring check a comment could satisfy, a mock that discards an argument it claims to pass through), prove it the way the reviewer would have to: make the described-as-undetectable change for real (revert the fix, comment out the real call, hardcode the ignored argument), rerun the test, and confirm it actually goes red. If it doesn't, the finding is wrong, not the code - restore the real version and move on without "fixing" a test that was already sufficient. A real case: a finding claimed a session-fixation test could be fooled by commenting out `session_regenerate_id(true)`; doing exactly that and rerunning showed the test correctly failing - the finding, even on its own second re-check insisting it still applied, was simply wrong.
+3. **A reviewer's "I rechecked and it still applies" is a repeated claim, not new evidence.** Re-verify against current code every time, especially on a second or third round of the same thread - don't let persistence substitute for a fresh check.
+4. **A finding from an earlier round is routinely already fixed by a later one**, especially across several commits in one session - check whether the exact mechanism it describes still exists before spending effort on it again.
 
 ## Comment Classification
 

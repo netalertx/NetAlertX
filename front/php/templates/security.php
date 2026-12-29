@@ -189,6 +189,7 @@ if ($gql_line !== null && isset($gql_line[1])) {
 if ($nax_WebProtection == 'true') {
     if (!empty($api_token) && $authHeader === $expectedToken) {
         $_SESSION['login'] = 1; // User authenticated with bearer token
+        $_SESSION['policy_fingerprint'] = $nax_WebProtection;
     } elseif (!empty($authHeader)) {
         echo "[Security] Incorrect Bearer Token";
     }
@@ -224,6 +225,25 @@ if ($nax_WebProtection == 'true') {
             // file too, so the fixed ID can't be replayed afterwards either.
             session_regenerate_id(true);
             $_SESSION['login'] = 1; // User authenticated via the new direct-login session cookie
+            $_SESSION['policy_fingerprint'] = $nax_WebProtection;
+        }
+    }
+
+    // A session authenticated under a different protection policy than the
+    // one currently in effect must not continue to be honored - otherwise
+    // enabling/disabling SETPWD_enable_password or LDAP_enabled after a
+    // session was already issued would have no effect on that
+    // already-signed-in visitor for the rest of this PHP session's
+    // lifetime (see server/auth/session.py's create_session()/
+    // validate_session() for the equivalent fix on the Flask-session
+    // side). Unlike that side, a PHP session with no policy_fingerprint at
+    // all (one that predates this check) is treated as stale here, not
+    // grace-passed - this session's lifetime isn't bounded the clean way a
+    // signed cookie's own exp is, so closing the gap immediately is worth
+    // a few already-active sessions needing to re-authenticate once.
+    if (isset($_SESSION['login']) && $_SESSION['login'] == 1) {
+        if (!isset($_SESSION['policy_fingerprint']) || $_SESSION['policy_fingerprint'] !== $nax_WebProtection) {
+            unset($_SESSION['login']);
         }
     }
 

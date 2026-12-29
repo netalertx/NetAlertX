@@ -55,6 +55,8 @@ By default, NetAlertX does **not** require login. Before exposing the UI in any 
 
 3. Default password (if not changed): 123456 — change it ASAP!
 
+4. Toggling this setting (on or off) immediately invalidates any session already in use — both the browser session and any legacy-UI login it may have bridged into. Anyone currently signed in has to sign in again.
+
 
 > To disable authenticated login, set `SETPWD_enable_password=false` in `app.conf`
 

@@ -259,8 +259,12 @@ def test_save_settings_reload_wait_tracks_cors_origins_change(driver):
     # long button#save/CORS_ORIGINS_in take to appear) tracks live backend
     # load, not a fixed cost - the shorter timeouts the sibling tests in this
     # file use were observed to flake under load this test's own extra
-    # round trips add on top of.
-    LOAD_TIMEOUT = 60
+    # round trips add on top of. Raised from 60 to 120 after a real timeout
+    # on this exact wait while arp_scan was actively running (confirmed live
+    # - the backend's settings-regeneration cycle can take minutes under
+    # real scan load, same root cause the later BACKEND_REFRESH_TIMEOUT
+    # below was already given a much larger budget for).
+    LOAD_TIMEOUT = 120
 
     def _settings_skeleton_hidden():
         """True once settings.php's own hideSettingsSkeleton() signal has

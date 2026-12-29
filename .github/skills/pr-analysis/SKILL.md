@@ -36,6 +36,15 @@ Run through this before creating or editing any file under `test/`:
 
 A finding that claims a specific SQL/code expansion result (an alias collision, a macro substitution, an interpolation outcome) can't be verified by checking the caller's own internal consistency alone - the caller can be perfectly self-consistent and still collide with something the callee does internally that isn't visible at the call site. Open and read the callee's actual definition before accepting or rejecting the claim, and if it's a runtime-behavior claim (not just syntax), run a minimal repro to confirm rather than reasoning about it in the abstract. A real case: a finding claimed two same-named aliases collided across a caller/helper boundary; checking only that the caller used its alias consistently looked like it disproved the finding, but the helper had its own same-named internal alias that was never inspected - the finding was correct.
 
+## Verifying a Finding Isn't Stale, Already Fixed, or a False Positive
+
+A finding (from CodeRabbit or any automated reviewer) is a claim about the code as of whatever commit it was computed against - not necessarily the one currently checked out, and not necessarily correct even when the reviewer says it rechecked.
+
+1. **Read the file at the line the finding cites, right now.** Not from memory of an earlier round, not from the finding's own quoted snippet (which can itself be stale). A finding worded "the current code does X" is still just a claim to verify.
+2. **If a finding claims a test is too weak to catch a real bug** (a substring check a comment could satisfy, a mock that discards an argument it claims to pass through), prove it the way the reviewer would have to: make the described-as-undetectable change for real (revert the fix, comment out the real call, hardcode the ignored argument), rerun the test, and confirm it actually goes red. If it doesn't, the finding is wrong, not the code - restore the real version and move on without "fixing" a test that was already sufficient. A real case: a finding claimed a session-fixation test could be fooled by commenting out `session_regenerate_id(true)`; doing exactly that and rerunning showed the test correctly failing - the finding, even on its own second re-check insisting it still applied, was simply wrong.
+3. **A reviewer's "I rechecked and it still applies" is a repeated claim, not new evidence.** Re-verify against current code every time, especially on a second or third round of the same thread - don't let persistence substitute for a fresh check.
+4. **A finding from an earlier round is routinely already fixed by a later one**, especially across several commits in one session - check whether the exact mechanism it describes still exists before spending effort on it again.
+
 ## Comment Classification
 
 For each comment, determine:
