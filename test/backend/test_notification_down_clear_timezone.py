@@ -60,6 +60,7 @@ from models.notification_instance import NotificationInstance  # noqa: E402
 if _json2table_was_stubbed:
     sys.modules.pop("json2table", None)
 
+from messaging.notification_sections import SECTION_ORDER  # noqa: E402
 from messaging.reporting import get_notifications, skip_repeated_notifications  # noqa: E402
 from utils.datetime_utils import timeNowUTC, DATETIME_PATTERN  # noqa: E402
 
@@ -91,13 +92,15 @@ def _get_flag(conn, mac):
     return row[0] if row else None
 
 
-def _clear_with_tz(conn, alert_down_minutes, tz_name, selection_cutoff=None):
+def _clear_with_tz(conn, alert_down_minutes, tz_name, selection_cutoff=None, report=None):
     """Instantiate NotificationInstance without running its real __init__
     (which needs a live settings DB/Logger) and call clearPendingEmailFlag()
     with conf.tz set to tz_name and conf.down_alert_cutoff set to
     selection_cutoff (the cutoff get_notifications() would have recorded),
     restoring both afterward. When selection_cutoff is None the cutoff is
-    derived from alert_down_minutes, as get_notifications() would have."""
+    derived from alert_down_minutes, as get_notifications() would have.
+    report is the get_notifications() result that was sent; None stands for
+    a report that lists no device."""
     original_tz = getattr(conf, "tz", None)
     had_cutoff = hasattr(conf, "down_alert_cutoff")
     original_cutoff = getattr(conf, "down_alert_cutoff", None)
@@ -108,6 +111,7 @@ def _clear_with_tz(conn, alert_down_minutes, tz_name, selection_cutoff=None):
     try:
         ni = NotificationInstance.__new__(NotificationInstance)
         ni.db = DummyDB(conn)
+        ni.JSON = report or {}
         with patch(
             "models.notification_instance.get_setting_value",
             return_value=str(alert_down_minutes),
@@ -279,9 +283,8 @@ class TestClearPendingEmailFlagSelectionCutoff(unittest.TestCase):
 
 class TestClearPendingEmailFlagLastNotification(unittest.TestCase):
     """devLastNotification starts the devSkipRepeated window, so it must only
-    be stamped on devices whose events were eligible for the report that was
-    just sent. A 'Device Down' event still inside NTFPRCS_alert_down_time was
-    not, and stamping its device makes the next scan drop the alert."""
+    be stamped on devices listed in the report that was just sent. Stamping a
+    device the report does not list makes the next scan drop its alerts."""
 
     DOWN_MAC = "aa:bb:cc:dd:ee:06"
     OTHER_MAC = "aa:bb:cc:dd:ee:07"
@@ -293,14 +296,14 @@ class TestClearPendingEmailFlagLastNotification(unittest.TestCase):
         for mac in (self.DOWN_MAC, self.OTHER_MAC):
             insert_device_from_dict(self.conn, make_device_dict(mac, devSkipRepeated=1))
 
-    def _insert_connected_event(self, mac):
-        """Insert a pending 'Connected' Events row for the given MAC."""
+    def _insert_event(self, mac, event_type="Connected", minutes_old=3):
+        """Insert a pending Events row of the given type for the given MAC."""
         self.conn.execute(
             """
             INSERT INTO Events (eveMac, eveDateTime, eveEventType, evePendingAlertEmail)
-            VALUES (?, ?, 'Connected', 1)
+            VALUES (?, ?, ?, 1)
             """,
-            (mac, minutes_ago(3)),
+            (mac, minutes_ago(minutes_old), event_type),
         )
 
     def _last_notification(self, mac):
@@ -309,13 +312,37 @@ class TestClearPendingEmailFlagLastNotification(unittest.TestCase):
             "SELECT devLastNotification FROM Devices WHERE devMac = ?", (mac,)
         ).fetchone()[0]
 
+    def _get_report(self, sections=SECTION_ORDER, event_condition=""):
+        """Return the get_notifications() report for the given included
+        sections and events filter, with a 5 minute alert delay."""
+        settings = {
+            "NTFPRCS_INCLUDED_SECTIONS": sections,
+            "NTFPRCS_event_condition": event_condition,
+            "NTFPRCS_alert_down_time": 5,
+        }
+        with (
+            patch.object(conf, "tz", ZoneInfo("UTC")),
+            patch.object(conf, "down_alert_cutoff", ""),
+            patch(
+                "messaging.reporting.get_setting_value",
+                side_effect=lambda key: settings.get(key, ""),
+            ),
+        ):
+            return get_notifications(DummyDB(self.conn))
+
+    def _report_and_clear(self, *args, **kwargs):
+        """Build a report with _get_report() and run the clear step for it, as
+        the main loop does once a report is sent."""
+        report = self._get_report(*args, **kwargs)
+        _clear_with_tz(self.conn, alert_down_minutes=5, tz_name=None, report=report)
+
     def test_down_event_inside_delay_survives_report_about_other_device(self):
         """A report about another device must not start the skip window of a
         device whose down alert is still waiting for the delay."""
         _insert_down_event(self.conn, self.DOWN_MAC, minutes_old=2)
-        self._insert_connected_event(self.OTHER_MAC)
+        self._insert_event(self.OTHER_MAC)
 
-        _clear_with_tz(self.conn, alert_down_minutes=5, tz_name=None)
+        self._report_and_clear()
 
         self.assertEqual(self._last_notification(self.DOWN_MAC), "")
         self.assertNotEqual(self._last_notification(self.OTHER_MAC), "")
@@ -333,19 +360,68 @@ class TestClearPendingEmailFlagLastNotification(unittest.TestCase):
         stamped."""
         _insert_down_event(self.conn, self.DOWN_MAC, minutes_old=10)
 
-        _clear_with_tz(self.conn, alert_down_minutes=5, tz_name=None)
+        self._report_and_clear()
 
         self.assertNotEqual(self._last_notification(self.DOWN_MAC), "")
 
     def test_other_reported_event_of_same_device_stamps_device(self):
         """A down event inside the delay does not stop another reported event
         of the same device from stamping it."""
-        self._insert_connected_event(self.DOWN_MAC)
+        self._insert_event(self.DOWN_MAC)
         _insert_down_event(self.conn, self.DOWN_MAC, minutes_old=2)
 
-        _clear_with_tz(self.conn, alert_down_minutes=5, tz_name=None)
+        self._report_and_clear()
 
         self.assertNotEqual(self._last_notification(self.DOWN_MAC), "")
+
+    def test_event_of_excluded_section_does_not_stamp_device(self):
+        """An event whose section is not in NTFPRCS_INCLUDED_SECTIONS is
+        cleared, but it does not stamp its device."""
+        cases = [
+            # excluded event, included section, reported event of OTHER_MAC
+            ("New Device", "events", "Connected"),
+            ("Device Down", "events", "Connected"),
+            ("Down Reconnected", "new_devices", "New Device"),
+            ("Connected", "new_devices", "New Device"),
+        ]
+        for excluded_event, included_section, reported_event in cases:
+            with self.subTest(excluded_event=excluded_event):
+                self.setUp()
+                self._insert_event(self.DOWN_MAC, excluded_event, minutes_old=10)
+                self._insert_event(self.OTHER_MAC, reported_event)
+
+                self._report_and_clear(sections=[included_section])
+
+                self.assertEqual(self._last_notification(self.DOWN_MAC), "")
+                self.assertNotEqual(self._last_notification(self.OTHER_MAC), "")
+                self.assertEqual(_get_flag(self.conn, self.DOWN_MAC), 0)
+
+    def test_event_removed_by_filter_does_not_stamp_device(self):
+        """An event that NTFPRCS_event_condition keeps out of the report does
+        not stamp its device."""
+        self._insert_event(self.DOWN_MAC)
+        self._insert_event(self.OTHER_MAC, "IP Changed")
+
+        self._report_and_clear(event_condition="AND eveEventType = 'IP Changed'")
+
+        self.assertEqual(self._last_notification(self.DOWN_MAC), "")
+        self.assertNotEqual(self._last_notification(self.OTHER_MAC), "")
+
+    def test_down_alert_is_reported_after_event_of_excluded_section(self):
+        """With the events section excluded, a 'Connected' event must not make
+        its device lose the down alert that comes next."""
+        sections = ["new_devices", "down_devices"]
+        self._insert_event(self.DOWN_MAC, minutes_old=20)
+        self._insert_event(self.OTHER_MAC, "New Device")
+        self._report_and_clear(sections)
+
+        _insert_down_event(self.conn, self.DOWN_MAC, minutes_old=10)
+        skip_repeated_notifications(DummyDB(self.conn))
+        report = self._get_report(sections)
+
+        self.assertEqual(
+            [row["eveMac"] for row in report["down_devices"]], [self.DOWN_MAC]
+        )
 
 
 class TestAlertDownTimeBounds(unittest.TestCase):
