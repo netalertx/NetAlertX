@@ -6,7 +6,7 @@ from server.auth.ldap_provider import LdapProvider
 
 
 class TestLdapProviderEnv(unittest.TestCase):
-    @patch("server.auth.ldap_provider.get_setting_value")
+    @patch("server.auth.ldap_provider.get_setting_value_fresh")
     @patch.dict(os.environ, {}, clear=True)
     def test_read_config_no_env(self, mock_get_setting):
         """Test that settings are read from the database if no ENV is set."""
@@ -27,7 +27,7 @@ class TestLdapProviderEnv(unittest.TestCase):
         self.assertEqual(cfg["tls_verify_cert"], True)
         self.assertEqual(cfg["disable_local_admin"], False)
 
-    @patch("server.auth.ldap_provider.get_setting_value")
+    @patch("server.auth.ldap_provider.get_setting_value_fresh")
     @patch.dict(os.environ, {
         "LDAP_SERVER": "env.example.com",
         "LDAP_PORT": "6360",
@@ -38,7 +38,7 @@ class TestLdapProviderEnv(unittest.TestCase):
         "LDAP_BIND_PASSWORD": "envpassword"
     }, clear=True)
     def test_read_config_with_env(self, mock_get_setting):
-        """Settings always come from get_setting_value (app.conf), env vars are ignored."""
+        """Settings always come from get_setting_value_fresh() (app.conf), env vars are ignored."""
         mock_get_setting.side_effect = lambda k, use_cache=True: {
             "LDAP_server": "db.example.com",
             "LDAP_port": "3890",
@@ -58,7 +58,7 @@ class TestLdapProviderEnv(unittest.TestCase):
         self.assertEqual(cfg["tls_verify_cert"], True)
         self.assertEqual(cfg["disable_local_admin"], False)
         self.assertEqual(cfg["bind_dn"], "cn=dbadmin,dc=db,dc=com")
-        # bind_password now reads from get_setting_value, not env vars
+        # bind_password now reads from get_setting_value_fresh(), not env vars
         self.assertEqual(cfg["bind_password"], "dbpassword")
 
 

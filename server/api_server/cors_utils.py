@@ -12,7 +12,7 @@ fallback and its own stance on whether ``"*"`` is acceptable.
 
 from __future__ import annotations
 
-from helper import get_setting_value
+from helper import get_setting_value_fresh
 
 
 def parse_configured_origins() -> list[str]:
@@ -26,12 +26,15 @@ def parse_configured_origins() -> list[str]:
     anything else is silently dropped. Applies no wildcard or default-value
     policy at all - that decision belongs to each caller.
     """
-    # use_cache=False: mcp_endpoint.py's own Origin check calls this on every
-    # /mcp request (not just once at startup like the general CORS policy
-    # does), and its docstring already claims a Settings-UI change to
-    # CORS_ORIGINS takes effect live - without this, SETTINGS_SECONDARYCACHE
-    # would keep serving the value from whenever this was first called.
-    configured = get_setting_value("CORS_ORIGINS", use_cache=False)
+    # get_setting_value_fresh(), not get_setting_value(..., use_cache=False):
+    # mcp_endpoint.py's own Origin check calls this on every /mcp request (not
+    # just once at startup like the general CORS policy does), and its
+    # docstring already claims a Settings-UI change to CORS_ORIGINS takes
+    # effect live - use_cache=False alone only bypasses SETTINGS_SECONDARYCACHE,
+    # not the conf.mySettings snapshot underneath, which can lag a just-saved
+    # app.conf change by minutes under load (see get_setting_value_fresh()'s
+    # own docstring).
+    configured = get_setting_value_fresh("CORS_ORIGINS")
     if isinstance(configured, str):
         configured = configured.split(",")
     if not isinstance(configured, list):

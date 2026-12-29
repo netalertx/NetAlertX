@@ -121,8 +121,43 @@ def get_driver_service_pid(driver):
     return process.pid if process is not None else None
 
 
-def force_kill_process_tree(pid, timeout=3):
-    """Kill *pid* and every still-alive descendant of it.
+def capture_process_tree(pid):
+    """Return psutil.Process handles for *pid* and its current descendants,
+    captured now while they're confirmed running.
+
+    Must be captured BEFORE driver.quit() runs, not after: quit() stops
+    the chromedriver service process, and any child that survives it gets
+    reparented the moment its parent exits - a lookup by this same *pid*
+    afterward finds nothing (psutil.Process(pid) raises NoSuchProcess
+    immediately, or .children() simply can't see processes no longer
+    parented under it), so the surviving descendants this whole mechanism
+    exists to clean up become unreachable through this PID. Capturing
+    psutil.Process handles here (rather than just the bare pid) also means
+    a later kill_process_tree() call is safe even if this PID gets reused
+    by an unrelated process in between - psutil binds each handle to the
+    process's creation time at construction and refuses to signal a
+    different process that happens to share the same PID later.
+
+    Tolerates the process or a descendant having already exited during
+    enumeration (a normal race, not an error, and confirmed reproducible:
+    psutil's own children() can raise NoSuchProcess if the parent exits
+    between this function's own existence check and the enumeration
+    call) - returns whatever was captured, possibly []."""
+    try:
+        proc = psutil.Process(pid)
+    except psutil.NoSuchProcess:
+        return []
+    try:
+        descendants = proc.children(recursive=True)
+    except psutil.NoSuchProcess:
+        descendants = []
+    return descendants + [proc]
+
+
+def kill_process_tree(procs, timeout=3):
+    """Kill every process in *procs* (as captured by capture_process_tree(),
+    ideally before whatever normal shutdown - e.g. driver.quit() - already
+    ran) and wait for them to exit.
 
     get_driver() spawns a brand-new chromedriver service (and the chrome
     process it manages, which in turn spawns renderer/GPU/crashpad
@@ -133,20 +168,29 @@ def force_kill_process_tree(pid, timeout=3):
     chromedriver+chrome launches, even an occasional leaked process
     compounds into progressive resource exhaustion by the end of a long
     run - confirmed to intermittently break real CI runs, not just a
-    repeatedly-rerun local devcontainer. Silently returns if *pid* is
-    already gone; never raises on a process that exits between being
-    listed and being killed (a normal race, not an error)."""
-    try:
-        proc = psutil.Process(pid)
-    except psutil.NoSuchProcess:
-        return
-    procs = proc.children(recursive=True) + [proc]
+    repeatedly-rerun local devcontainer. Never raises on a process that
+    exits between being captured and being killed (a normal race, not an
+    error)."""
     for p in procs:
         try:
             p.kill()
         except psutil.NoSuchProcess:
             pass
-    psutil.wait_procs(procs, timeout=timeout)
+    if procs:
+        psutil.wait_procs(procs, timeout=timeout)
+
+
+def force_kill_process_tree(pid, timeout=3):
+    """Kill *pid* and every still-alive descendant of it, looked up right now.
+
+    A convenience wrapper combining capture_process_tree()+kill_process_tree()
+    for direct, PID-based cleanup after the fact. See capture_process_tree()'s
+    own docstring for why a driver-fixture teardown specifically should call
+    capture_process_tree() *before* driver.quit() instead of calling this
+    function afterward - this one can only find whatever is still part of
+    *pid*'s tree at the moment it's called, which for a chromedriver PID
+    that already quit is nothing."""
+    kill_process_tree(capture_process_tree(pid), timeout=timeout)
 
 
 def api_get(endpoint, api_token, timeout=5):

@@ -12,7 +12,7 @@ The manager does NOT cache the provider across requests so that toggling
 
 from __future__ import annotations
 
-from helper import get_setting_value
+from helper import get_setting_value_fresh
 from logger import mylog, sanitize_for_log
 from auth.base import AuthProvider, AuthResult
 from auth.local_provider import LocalProvider
@@ -49,11 +49,13 @@ class AuthManager:
 
         if isinstance(provider, LdapProvider):
             ldap_cfg = provider._read_config()
-            # Check requirements. use_cache=False, matching this module's own
-            # stated design (its docstring: "does NOT cache... so toggling
-            # LDAP_enabled at runtime takes effect without a server restart")
-            # - the same freshness guarantee applies to this related setting.
-            setpwd_enabled = get_setting_value("SETPWD_enable_password", use_cache=False)
+            # get_setting_value_fresh(), not get_setting_value(..., use_cache=False):
+            # use_cache=False alone doesn't bypass the conf.mySettings snapshot
+            # underneath, which can lag a just-saved app.conf change by minutes
+            # under load (see get_setting_value_fresh()'s own docstring) - the
+            # same freshness guarantee this module's own docstring already
+            # claims for LDAP_enabled applies to this related setting too.
+            setpwd_enabled = get_setting_value_fresh("SETPWD_enable_password")
             disable_local = ldap_cfg.get("disable_local_admin", False)
 
             if not setpwd_enabled and not disable_local:

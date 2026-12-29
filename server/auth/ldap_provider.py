@@ -34,7 +34,7 @@ import threading
 import time
 from typing import Optional
 
-from helper import get_setting_value
+from helper import get_setting_value_fresh
 from logger import mylog, sanitize_for_log
 from auth.base import AuthProvider, AuthResult
 
@@ -227,13 +227,17 @@ class LdapProvider(AuthProvider):
         def get_setting(key_name: str, default_value, type_cast):
             """Fetch *key_name* from settings and cast it to *type_cast*, falling back to *default_value*.
 
-            use_cache=False: every LDAP setting, including LDAP_enabled, is
-            toggleable at runtime - AuthManager.get_provider() deliberately
-            never caches the provider object across requests specifically so
-            that takes effect without a restart (its own docstring), which
-            is meaningless if the setting value underneath it is stale.
+            get_setting_value_fresh(), not get_setting_value(...,
+            use_cache=False): every LDAP setting, including LDAP_enabled,
+            is toggleable at runtime - AuthManager.get_provider()
+            deliberately never caches the provider object across requests
+            specifically so that takes effect without a restart (its own
+            docstring). use_cache=False alone doesn't actually achieve
+            that - it only skips SETTINGS_SECONDARYCACHE, not the
+            conf.mySettings snapshot underneath it, which is the thing
+            that stays stale (confirmed live to lag minutes under load).
             """
-            db_val = get_setting_value(key_name, use_cache=False)
+            db_val = get_setting_value_fresh(key_name)
             if db_val is not None and db_val != "":
                 if type_cast is bool:
                     return str(db_val).lower() in ("true", "1", "yes") if isinstance(db_val, str) else bool(db_val)

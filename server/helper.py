@@ -14,9 +14,10 @@ import hashlib
 import random
 import string
 import ipaddress
+from pathlib import Path
 
 import conf
-from const import applicationPath, fullConfPath, fullDbPath, dbPath, confPath, apiPath
+from const import applicationPath, fullConfPath, fullConfFolder, fullDbPath, dbPath, confPath, apiPath
 from logger import mylog
 
 # Register NetAlertX directories using runtime configuration
@@ -209,6 +210,72 @@ def read_config_file(filename):
     confDict = {}  # config dictionary
     exec(code, {"__builtins__": {}}, confDict)
     return confDict
+
+
+# -------------------------------------------------------------------------------
+def _read_app_conf_override():
+    """Return app_conf_override.json's parsed contents, or {} if it's
+    absent/unreadable/malformed.
+
+    entrypoint.d/35-apply-conf-override.sh writes this file from the
+    APP_CONF_OVERRIDE env var; importConfigs() (server/initialise.py)
+    applies its entries via ccd() with forceDefault=True on every import
+    cycle, which always wins over whatever app.conf itself contains for
+    that key - confirmed by reading that handling directly. Unlike
+    app.conf, this file is static for the container's lifetime (derived
+    once from an env var at startup), so there's no freshness concern in
+    reading it - only a correctness one if it's skipped entirely.
+    """
+    override_path = os.path.join(fullConfFolder, "app_conf_override.json")
+    try:
+        with open(override_path, "r") as f:
+            overrides = json.load(f)
+    except FileNotFoundError:
+        return {}
+    except (OSError, json.JSONDecodeError) as e:
+        mylog("none", [f"[Config] Could not read {override_path} ({e}) - ignoring overrides for this read."])
+        return {}
+    return overrides if isinstance(overrides, dict) else {}
+
+
+# -------------------------------------------------------------------------------
+def get_setting_value_fresh(key, default="", use_cache=True):
+    """Like get_setting_value(), but for a setting whose change must take
+    effect the instant app.conf is written, not whenever the main loop's
+    own periodic importConfigs() cycle next happens to run.
+
+    use_cache=False alone does NOT achieve that - see get_setting_value()'s
+    own docstring: it only skips SETTINGS_SECONDARYCACHE, not the
+    conf.mySettings snapshot underneath it, which is the actual thing that
+    stays stale. Confirmed live that this snapshot can lag a just-saved
+    app.conf change by minutes under load, not the handful of seconds a
+    caller might assume - a real, security-relevant case: an operator
+    enabling password protection (or changing the password, or toggling
+    LDAP) expects it to apply to the very next request, not eventually.
+
+    Checks app_conf_override.json first - an APP_CONF_OVERRIDE entry for
+    *key* always wins (matching importConfigs()'s own ccd() precedence),
+    so a deployment that enables e.g. LDAP_enabled only via that mechanism
+    (a real, documented pattern - see the auth_ldap plugin's own README)
+    isn't silently overridden back to app.conf's own literal value by the
+    direct read below. Otherwise reads app.conf directly via
+    read_config_file() (no cache of its own; its values are already
+    correctly typed, since app.conf is valid Python source). Falls back to
+    get_setting_value(key, default, use_cache=use_cache) only if that
+    direct read itself fails (e.g. a transient I/O error mid-rewrite) -
+    the same degraded behavior a caller using use_cache=False already had
+    before this function existed, not a new risk.
+    """
+    overrides = _read_app_conf_override()
+    if key in overrides:
+        return overrides[key]
+    try:
+        config_values = read_config_file(Path(fullConfPath))
+        if key in config_values:
+            return config_values[key]
+    except (OSError, SyntaxError, ValueError) as e:
+        mylog("none", [f"[Config] Could not read app.conf directly for {key} ({e}) - falling back to the cached setting value."])
+    return get_setting_value(key, default, use_cache=use_cache)
 
 
 # -------------------------------------------------------------------------------

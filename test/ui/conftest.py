@@ -15,7 +15,8 @@ from test_helpers import (  # noqa: E402 [flake8 lint suppression]
     get_driver,
     get_api_token,
     get_driver_service_pid,
-    force_kill_process_tree,
+    capture_process_tree,
+    kill_process_tree,
     BASE_URL,
     API_BASE_URL,
 )
@@ -30,8 +31,13 @@ def driver():
     hundreds of these, even an occasional process that survives
     driver.quit() (a stuck renderer, a crashpad handler still running)
     compounds into progressive resource exhaustion by the end of a long
-    run. force_kill_process_tree() is a belt-and-suspenders safety net on
-    top of quit()'s own shutdown sequence, not a replacement for it.
+    run. The process tree is captured *before* driver.quit() runs, not
+    after: quit() stops the chromedriver service, and any child that
+    survives it is reparented the moment it does, becoming unreachable
+    through this same PID afterward - capturing first is what makes the
+    following kill_process_tree() call a real belt-and-suspenders safety
+    net on top of quit()'s own shutdown sequence, not a no-op most of the
+    time.
     """
     driver_instance = get_driver()
     if not driver_instance:
@@ -40,12 +46,12 @@ def driver():
     yield driver_instance
 
     service_pid = get_driver_service_pid(driver_instance)
+    captured_procs = capture_process_tree(service_pid) if service_pid is not None else []
     try:
         driver_instance.quit()
     except Exception:
         pass
-    if service_pid is not None:
-        force_kill_process_tree(service_pid)
+    kill_process_tree(captured_procs)
 
 
 @pytest.fixture(scope="session")

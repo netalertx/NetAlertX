@@ -10,11 +10,12 @@ CI runs, not just a repeatedly-rerun local devcontainer.
 import subprocess
 import sys
 import time
+from unittest.mock import patch
 
 import psutil
 import pytest
 
-from .test_helpers import force_kill_process_tree
+from .test_helpers import capture_process_tree, force_kill_process_tree, kill_process_tree
 
 
 def _spawn_process_tree():
@@ -106,6 +107,51 @@ def test_force_kill_process_tree_respects_timeout_without_hanging():
     force_kill_process_tree(parent_pid, timeout=3)
     elapsed = time.time() - start
     assert elapsed < 10, f"force_kill_process_tree() took {elapsed:.1f}s, expected well under its own timeout budget"
+
+
+def test_capture_before_exit_still_cleans_up_a_child_after_the_parent_is_gone():
+    """The exact bug a stale, post-quit() PID lookup hits: once the parent
+    (the chromedriver service) has already exited, a lookup by its old PID
+    can't discover children that survived it - they're reparented the
+    moment the parent is gone, invisible to psutil.Process(old_pid).children().
+    Capturing the tree while the parent is still running, then killing the
+    captured handles afterward, must still reach the child even though the
+    parent is already dead by the time kill_process_tree() actually runs -
+    this is what a driver fixture's teardown now does (capture, then
+    driver.quit(), then kill the capture), not capture-after-quit."""
+    parent_pid, child_pid = _spawn_process_tree()
+    captured = capture_process_tree(parent_pid)
+    assert len(captured) == 2
+
+    # Simulate driver.quit() succeeding at stopping the service process
+    # itself (the common case) while the child it managed survives, same
+    # as a stuck renderer surviving chromedriver's own shutdown.
+    psutil.Process(parent_pid).kill()
+    psutil.wait_procs([psutil.Process(parent_pid)], timeout=3)
+    assert not psutil.pid_exists(parent_pid), "test setup error: parent did not exit"
+    assert psutil.pid_exists(child_pid), "test setup error: child exited on its own"
+
+    kill_process_tree(captured)
+
+    assert _is_dead_or_zombie(child_pid), "child survived kill_process_tree() despite being captured before the parent exited"
+
+
+def test_capture_process_tree_tolerates_the_parent_exiting_during_enumeration():
+    """children() can raise NoSuchProcess if the parent exits after
+    psutil.Process(pid) succeeds but before children() returns - confirmed
+    reproducible (psutil's own children() calls Process(self.pid).create_time()
+    internally before its NoSuchProcess handling). capture_process_tree()
+    runs from fixture teardown and must not let that escape and mask the
+    real test result."""
+    parent = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        with patch.object(psutil.Process, "children", side_effect=psutil.NoSuchProcess(parent.pid)):
+            result = capture_process_tree(parent.pid)
+        assert len(result) == 1, "the already-captured parent handle itself must still be returned"
+        assert result[0].pid == parent.pid
+    finally:
+        parent.kill()
+        parent.wait()
 
 
 if __name__ == '__main__':

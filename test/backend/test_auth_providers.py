@@ -72,7 +72,7 @@ class TestLocalProvider:
     def test_correct_password(self):
         from auth.local_provider import LocalProvider
         pw = "correct_horse"
-        with patch("auth.local_provider.get_setting_value", return_value=_sha256(pw)):
+        with patch("auth.local_provider.get_setting_value_fresh", return_value=_sha256(pw)):
             result = LocalProvider().authenticate("admin", pw)
         assert result.success is True
         assert result.provider == "local"
@@ -81,20 +81,20 @@ class TestLocalProvider:
     def test_wrong_password(self):
         from auth.local_provider import LocalProvider
         pw = "correct_horse"
-        with patch("auth.local_provider.get_setting_value", return_value=_sha256(pw)):
+        with patch("auth.local_provider.get_setting_value_fresh", return_value=_sha256(pw)):
             result = LocalProvider().authenticate("admin", "wrong_password")
         assert result.success is False
         assert result.provider == "local"
 
     def test_empty_password_rejected(self):
         from auth.local_provider import LocalProvider
-        with patch("auth.local_provider.get_setting_value", return_value=_sha256("abc")):
+        with patch("auth.local_provider.get_setting_value_fresh", return_value=_sha256("abc")):
             result = LocalProvider().authenticate("admin", "")
         assert result.success is False
 
     def test_missing_stored_hash(self):
         from auth.local_provider import LocalProvider
-        with patch("auth.local_provider.get_setting_value", return_value=""), \
+        with patch("auth.local_provider.get_setting_value_fresh", return_value=""), \
              patch("auth.local_provider.mylog"):
             result = LocalProvider().authenticate("admin", "anything")
         assert result.success is False
@@ -103,7 +103,7 @@ class TestLocalProvider:
         """The shipped default password '123456' must authenticate correctly."""
         from auth.local_provider import LocalProvider
         default_hash = "8d969eef6ecad3c29a3a629280e686cf0c3f5d5a86aff3ca12020c923adc6c92"
-        with patch("auth.local_provider.get_setting_value", return_value=default_hash):
+        with patch("auth.local_provider.get_setting_value_fresh", return_value=default_hash):
             result = LocalProvider().authenticate("admin", "123456")
         assert result.success is True
 
@@ -111,24 +111,28 @@ class TestLocalProvider:
         """Local provider does not validate username — any value should work."""
         from auth.local_provider import LocalProvider
         pw = "secret"
-        with patch("auth.local_provider.get_setting_value", return_value=_sha256(pw)):
+        with patch("auth.local_provider.get_setting_value_fresh", return_value=_sha256(pw)):
             result = LocalProvider().authenticate("anyone", pw)
         assert result.success is True
         assert result.username == "anyone"
 
-    def test_reads_setpwd_password_with_use_cache_false(self):
-        """SETPWD_password is toggleable at runtime - a stale cached read
-        would let an old password keep working after it's changed."""
+    def test_reads_setpwd_password_via_get_setting_value_fresh(self):
+        """SETPWD_password must reflect a just-saved app.conf change on the
+        very next request - get_setting_value(..., use_cache=False) alone
+        doesn't achieve that (it still reads the possibly-stale
+        conf.mySettings snapshot underneath; confirmed live this exact gap
+        let a wrong password through right after a CI test enabled
+        protection). get_setting_value_fresh() is the real mechanism now."""
         calls = []
 
-        def fake_get_setting_value(key, use_cache=True):
-            """Record every (key, use_cache) call, always returning the correct_horse hash."""
-            calls.append((key, use_cache))
+        def fake_get_setting_value_fresh(key, default="", use_cache=True):
+            """Record every call, always returning the correct_horse hash."""
+            calls.append(key)
             return _sha256("correct_horse")
 
-        with patch("auth.local_provider.get_setting_value", fake_get_setting_value):
+        with patch("auth.local_provider.get_setting_value_fresh", fake_get_setting_value_fresh):
             LocalProvider().authenticate("admin", "correct_horse")
-        assert calls == [("SETPWD_password", False)]
+        assert calls == ["SETPWD_password"]
 
 
 # ===========================================================================
@@ -187,7 +191,7 @@ class TestLdapProvider:
         ldap3_mock, _, _ = self._make_ldap3_mock()
 
         with patch("auth.ldap_provider.ldap3", ldap3_mock), \
-             patch("auth.ldap_provider.get_setting_value", side_effect=lambda k: self._cfg().get(k.replace("LDAP_", ""), "")):
+             patch("auth.ldap_provider.get_setting_value_fresh", side_effect=lambda k: self._cfg().get(k.replace("LDAP_", ""), "")):
             provider._read_config = lambda: self._cfg()
             result = provider.authenticate("alice", "password")
 
@@ -235,7 +239,7 @@ class TestLdapProvider:
         manager = AuthManager()
         with patch("auth.ldap_provider.ldap3", ldap3_mock2), \
              patch("auth.manager.LdapProvider._read_config", return_value=cfg), \
-             patch("auth.manager.get_setting_value", return_value=True), \
+             patch("auth.manager.get_setting_value_fresh", return_value=True), \
              patch("auth.manager.LocalProvider.authenticate") as mock_local:
             non_admin_res = manager.authenticate("alice", "password")
 
@@ -253,7 +257,7 @@ class TestLdapProvider:
         cfg = self._cfg(enabled=True, disable_local_admin=False)
         manager = AuthManager()
         with patch("auth.manager.LdapProvider._read_config", return_value=cfg), \
-             patch("auth.manager.get_setting_value", return_value=True), \
+             patch("auth.manager.get_setting_value_fresh", return_value=True), \
              patch("auth.manager.LdapProvider.authenticate", side_effect=AttributeError("boom")), \
              patch("auth.manager.LocalProvider.authenticate") as mock_local:
             with pytest.raises(AttributeError, match="boom"):
@@ -275,7 +279,7 @@ class TestLdapProvider:
         cfg = self._cfg(enabled=True, disable_local_admin=False)
         manager = AuthManager()
         with patch("auth.manager.LdapProvider._read_config", return_value=cfg), \
-             patch("auth.manager.get_setting_value", return_value=True), \
+             patch("auth.manager.get_setting_value_fresh", return_value=True), \
              patch("auth.manager.LdapProvider.authenticate", side_effect=UnicodeEncodeError("idna", "", 0, 1, "label empty")), \
              patch("auth.manager.LocalProvider.authenticate", return_value=AuthResult.ok("admin", "local")) as mock_local:
             result = manager.authenticate("admin", "password")
@@ -304,31 +308,32 @@ class TestLdapProvider:
             )
         assert result.success is False
 
-    def test_reads_config_with_use_cache_false(self):
+    def test_reads_config_via_get_setting_value_fresh(self):
         """LDAP_enabled and the rest of the LDAP config are toggleable at
         runtime - AuthManager.get_provider() deliberately never caches the
         provider object across requests specifically so this takes effect
-        without a restart (its own docstring), but that promise is empty if
-        the underlying setting read is itself stale."""
+        without a restart (its own docstring), but that promise is empty
+        if the underlying setting read is itself stale.
+        get_setting_value(..., use_cache=False) didn't actually achieve
+        that (it still read the possibly-stale conf.mySettings snapshot
+        underneath); get_setting_value_fresh() is the real mechanism now."""
         calls = []
 
-        def fake_get_setting_value(key, use_cache=True):
-            """Record every (key, use_cache) call made while reading the LDAP config."""
-            calls.append((key, use_cache))
+        def fake_get_setting_value_fresh(key, default="", use_cache=True):
+            """Record every setting read while reading the LDAP config."""
+            calls.append(key)
             return ""
 
-        with patch("auth.ldap_provider.get_setting_value", fake_get_setting_value):
+        with patch("auth.ldap_provider.get_setting_value_fresh", fake_get_setting_value_fresh):
             LdapProvider()._read_config()
 
         assert calls, "expected _read_config() to read at least one setting"
-        assert all(use_cache is False for _key, use_cache in calls), (
-            f"every LDAP setting read must pass use_cache=False, got: {calls}"
-        )
+        assert "LDAP_enabled" in calls
 
     def test_missing_server_config(self):
         from auth.ldap_provider import LdapProvider
         provider = LdapProvider()
-        with patch("auth.ldap_provider.get_setting_value", return_value=""):
+        with patch("auth.ldap_provider.get_setting_value_fresh", return_value=""):
             result = provider.authenticate("alice", "pw")
         assert result.success is False
 
@@ -426,7 +431,7 @@ class TestLdapProvider:
         with patch("auth.ldap_provider.ldap3", ldap3_mock2), \
              patch("auth.ldap_provider.time.monotonic", side_effect=fake_monotonic), \
              patch("auth.manager.LdapProvider._read_config", return_value=cfg), \
-             patch("auth.manager.get_setting_value", return_value=True), \
+             patch("auth.manager.get_setting_value_fresh", return_value=True), \
              patch("auth.manager.LocalProvider.authenticate", return_value=AuthResult.ok("admin", "local")) as mock_local:
             result = manager.authenticate("admin", "secret")
 
@@ -463,7 +468,7 @@ class TestLdapProvider:
             start = time.monotonic()
             with patch("auth.ldap_provider.ldap3", ldap3_mock2), \
                  patch("auth.manager.LdapProvider._read_config", return_value=cfg), \
-                 patch("auth.manager.get_setting_value", return_value=True), \
+                 patch("auth.manager.get_setting_value_fresh", return_value=True), \
                  patch("auth.manager.LocalProvider.authenticate", return_value=AuthResult.ok("admin", "local")) as mock_local:
                 result = manager.authenticate("admin", "secret")
             elapsed = time.monotonic() - start
@@ -510,7 +515,7 @@ class TestLdapProvider:
                 manager = AuthManager()
                 start = time.monotonic()
                 with patch("auth.manager.LdapProvider._read_config", return_value=cfg), \
-                     patch("auth.manager.get_setting_value", return_value=True), \
+                     patch("auth.manager.get_setting_value_fresh", return_value=True), \
                      patch("auth.manager.LocalProvider.authenticate", return_value=AuthResult.ok("admin", "local")) as mock_local:
                     result = manager.authenticate("admin", "secret")
                 assert result.success is True
@@ -534,7 +539,7 @@ class TestLdapProvider:
 class TestAuthManager:
     def test_uses_local_when_ldap_disabled(self):
         from auth.manager import AuthManager
-        with patch("auth.manager.get_setting_value", return_value=False):
+        with patch("auth.manager.get_setting_value_fresh", return_value=False):
             manager = AuthManager()
             provider = manager.get_provider()
         assert provider.name == "local"
@@ -551,7 +556,7 @@ class TestAuthManager:
         from auth.base import AuthResult
         
         manager = AuthManager()
-        with patch("auth.manager.get_setting_value", return_value=False), \
+        with patch("auth.manager.get_setting_value_fresh", return_value=False), \
              patch("auth.manager.LocalProvider.authenticate", return_value=AuthResult.ok("admin", "local")) as mock_auth:
             result = manager.authenticate("admin", "pass")
             
@@ -570,7 +575,7 @@ class TestAuthManager:
 
         manager = AuthManager()
         with patch("auth.manager.LdapProvider._read_config", return_value={"enabled": True, "disable_local_admin": True}), \
-             patch("auth.manager.get_setting_value", side_effect=mock_settings), \
+             patch("auth.manager.get_setting_value_fresh", side_effect=mock_settings), \
              patch("auth.manager.LdapProvider.authenticate", return_value=AuthResult.ok("admin", "ldap")) as mock_auth:
             result = manager.authenticate("admin", "pass")
             
@@ -594,7 +599,7 @@ class TestAuthManager:
 
         manager = AuthManager()
         with patch("auth.manager.LdapProvider._read_config", return_value={"enabled": True, "disable_local_admin": False}), \
-             patch("auth.manager.get_setting_value", side_effect=mock_settings), \
+             patch("auth.manager.get_setting_value_fresh", side_effect=mock_settings), \
              patch("auth.manager.LdapProvider.authenticate", return_value=AuthResult.fail("ldap", LdapProvider.USER_NOT_FOUND)), \
              patch("auth.manager.LocalProvider.authenticate", return_value=AuthResult.ok("admin", "local")) as mock_local_auth:
             result = manager.authenticate("admin", "pass")
@@ -603,26 +608,29 @@ class TestAuthManager:
         assert result.success is True
         assert result.provider == "local"
 
-    def test_reads_setpwd_enable_password_with_use_cache_false(self):
+    def test_reads_setpwd_enable_password_via_get_setting_value_fresh(self):
         """This module's own docstring already promises toggling LDAP_enabled
         takes effect without a restart - the same freshness guarantee must
-        hold for this related setting's read, not just the provider choice."""
+        hold for this related setting's read, not just the provider choice.
+        use_cache=False alone isn't sufficient for that (see
+        get_setting_value_fresh()'s own docstring), so this must go through
+        get_setting_value_fresh(), not a plain get_setting_value() call."""
         calls = []
 
-        def mock_settings(key, use_cache=True):
-            """Record every (key, use_cache) call; SETPWD_enable_password reads True, everything else False."""
-            calls.append((key, use_cache))
+        def mock_settings(key, **kwargs):
+            """Record every key read; SETPWD_enable_password reads True, everything else False."""
+            calls.append(key)
             if key == "SETPWD_enable_password":
                 return True
             return False
 
         manager = AuthManager()
         with patch("auth.manager.LdapProvider._read_config", return_value={"enabled": True, "disable_local_admin": True}), \
-             patch("auth.manager.get_setting_value", side_effect=mock_settings), \
+             patch("auth.manager.get_setting_value_fresh", side_effect=mock_settings), \
              patch("auth.manager.LdapProvider.authenticate", return_value=AuthResult.ok("admin", "ldap")):
             manager.authenticate("admin", "pass")
 
-        assert ("SETPWD_enable_password", False) in calls
+        assert "SETPWD_enable_password" in calls
 
     def test_authenticate_delegates_provider_selection_to_get_provider(self):
         """authenticate() must use get_provider() as the single source of truth (DRY)."""
