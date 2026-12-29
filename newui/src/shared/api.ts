@@ -12,3 +12,11 @@ export const API_BASE = '/server';
 export const APP_CONFIG_PHP_URL = '/php/server/app_config.php';
 export const QUERY_JSON_PHP_URL = '/php/server/query_json.php';
 export const LANGUAGE_DIR_URL = '/php/templates/language';
+
+// Not under php/server/ like the three above - this is the legacy page
+// itself (front/index.php), not a bridge endpoint under php/server/.
+// Signing out of the new UI must also end the PHP session security.php's
+// cookie bridge may have established ($_SESSION['login'] = 1) - Python's
+// /api/auth/logout has no way to reach into PHP's own session store, so
+// the browser calls both independently on sign-out.
+export const LEGACY_LOGOUT_URL = '/index.php?action=logout';

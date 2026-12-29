@@ -13,7 +13,7 @@ Explain how to locate, validate, rotate, and troubleshoot API tokens and related
 2. Verify the `API_TOKEN` setting can be read with Python (see below).
 3. If a token-related error occurs, gather logs (`/tmp/log/app.log`, nginx logs) before changing secrets.
 
-## Retrieve the API token (Python — preferred) 🐍
+## Retrieve the API token (Python - preferred) 🐍
 Always use Python helpers to read secrets to avoid accidental exposure in shells or logs:
 
 ```python
@@ -34,27 +34,31 @@ docker exec <CONTAINER_ID> grep API_TOKEN /data/config/app.conf
 ```
 
 ## Rotate / Generate a new token 🔁
-- Preferred: Use the web UI (Settings / System) and click **Generate** for the `API_TOKEN` field — this updates the value safely and immediately.
+- Preferred: Use the web UI (Settings / System) and click **Generate** for the `API_TOKEN` field - this updates the value safely and immediately.
 - Manual: Edit `/data/config/app.conf` and restart the backend if required (use the existing devcontainer service tasks).
 - After rotation: verify the value with `get_setting_value('API_TOKEN')` and update any clients or sync nodes to use the new token.
 
+## Session-cookie auth (the `newui/` browser path) 🍪
+A second, independent credential exists alongside the Bearer token: `/api/auth/login` issues a signed, stateless session cookie (`server/auth/session.py`), verified on every `/server/*` call by `is_authorized()` (`api_server_start.py`) whenever no `Authorization` header is present. A cookie-authenticated request also needs the `X-NetAlertX-UI` header (any value) - without it, `is_authorized()` rejects it even with a valid cookie. `/api/auth/logout` clears the cookie; `/api/auth/session` (GET) reports whether the current cookie is valid, for a signed-in-or-not UI check. Password protection (`SETPWD_enable_password`) gates whether `/api/auth/login` checks a real credential at all - when disabled, it issues a session to anyone who reaches it.
+
 ## Troubleshooting 401 / 403 Errors 🔍
 1. Confirm backend is running and reachable.
-2. Confirm `get_setting_value('API_TOKEN')` returns a non-empty value.
-3. Ensure client requests send the header exactly: `Authorization: Bearer <API_TOKEN>`.
-4. Check `/tmp/log/app.log` and plugin logs (e.g., sync plugin) for "Incorrect API Token" messages.
-5. If using multiple nodes, ensure the token matches across nodes for sync operations.
-6. If token appears missing or incorrect, rotate via UI or update `app.conf` and re-verify.
+2. Identify which credential the failing request is actually using - an `Authorization` header present at all always takes that branch, cookie or not.
+3. **Bearer path:** confirm `get_setting_value('API_TOKEN')` returns a non-empty value, and that the client sends the header exactly: `Authorization: Bearer <API_TOKEN>`.
+4. **Session-cookie path:** confirm the `X-NetAlertX-UI` header is present on the request, and that the cookie hasn't expired (`/api/auth/session` reports this without triggering an alert) or been rejected as tampered (which does alert, same as a bad Bearer token).
+5. Check `/tmp/log/app.log` and plugin logs (e.g., sync plugin) for "Incorrect API Token" or "Unauthorized access attempt" messages.
+6. If using multiple nodes, ensure the token matches across nodes for sync operations (sync nodes always use the Bearer path, never the session cookie).
+7. If token appears missing or incorrect, rotate via UI or update `app.conf` and re-verify.
 
 ## Best Practices & Security 🔐
 - Never commit tokens to source control or paste them in public issues. Redact tokens when sharing logs.
 - Rotate tokens when a secret leak is suspected or per your security policy.
-- Use `get_setting_value()` in tests and scripts — do not hardcode secrets.
+- Use `get_setting_value()` in tests and scripts - do not hardcode secrets.
 
 ## Related Skills & Docs 📚
-- `testing-workflow` — how to use `API_TOKEN` in tests
-- `settings-management` — where settings live and how they are managed
+- `testing-workflow` - how to use `API_TOKEN` in tests
+- `settings-management` - where settings live and how they are managed
 - Docs: `docs/API.md`, `docs/API_OLD.md`, `docs/API_SSE.md`
 
 ---
-_Last updated: 2026-01-23_
+_Last updated: 2026-12-27_

@@ -477,6 +477,125 @@ test.describe('devCustomProps cell', () => {
     expect(getDeviceDeleteCalls()[0].mac).toBe('aa:bb:cc:dd:ee:01');
   });
 
+  test('run_plugin returning 403 returns to the sign-in form instead of showing a raw error toast', async ({ page }) => {
+    const props = buildCustomProps([
+      { CUSTPROP_show: true, CUSTPROP_type: 'run_plugin', CUSTPROP_name: 'Run NMAPDEV', CUSTPROP_args: 'NMAPDEV', CUSTPROP_icon: VALID_ICON_B64 },
+    ]);
+    await mockDevicesBackend(page, {
+      devices: [device({ devCustomProps: props })],
+      selectedColumns,
+      pluginRunStatus: 403,
+      pluginRunResponse: { success: false, error: 'Forbidden' },
+    });
+    const reactPage = createReactDevicesPage(page);
+    await reactPage.open();
+
+    await page.locator('.devicePropAction').click();
+    await expect(page.locator('form.newui-login-form')).toBeVisible();
+    await expect(page.locator('.newui-toast')).toHaveCount(0);
+  });
+
+  test('delete_dev returning 403 returns to the sign-in form instead of showing a raw error toast', async ({ page }) => {
+    const props = buildCustomProps([
+      { CUSTPROP_show: true, CUSTPROP_type: 'delete_dev', CUSTPROP_name: 'Delete', CUSTPROP_args: '', CUSTPROP_icon: VALID_ICON_B64 },
+    ]);
+    await mockDevicesBackend(page, {
+      devices: [device({ devMac: 'aa:bb:cc:dd:ee:01', devCustomProps: props })],
+      selectedColumns,
+      deviceDeleteStatus: 403,
+      deviceDeleteResponse: { success: false, error: 'Forbidden' },
+    });
+    const reactPage = createReactDevicesPage(page);
+    await reactPage.open();
+
+    await page.locator('.devicePropAction').click();
+    await page.locator('.newui-dialog').getByRole('button', { name: 'Delete', exact: false }).click();
+    await expect(page.locator('form.newui-login-form')).toBeVisible();
+  });
+
+  test('a stale run_plugin auth-failure response from before a cookie re-login does not bounce the now-logged-in user back to sign-in', async ({ page }) => {
+    // run_plugin is dispatched under the page's FIRST auth generation and
+    // its response is held open (pluginRunGate) until released below - long
+    // enough for a Bearer-token failure elsewhere to show the sign-in form,
+    // a cookie login to succeed, and the table to come back, all while that
+    // first request is still in flight. Only once all of that has already
+    // happened does the original request's 403 finally arrive - it must be
+    // ignored as superseded, not treated as "the user is logged out again".
+    const props = buildCustomProps([
+      { CUSTPROP_show: true, CUSTPROP_type: 'run_plugin', CUSTPROP_name: 'Run NMAPDEV', CUSTPROP_args: 'NMAPDEV', CUSTPROP_icon: VALID_ICON_B64 },
+    ]);
+    let resolvePluginRun;
+    const pluginRunGate = new Promise((resolve) => { resolvePluginRun = resolve; });
+    let staleTokenNowRejected = false;
+    let cookieAuthenticated = false;
+
+    await mockDevicesBackend(page, { devices: [device({ devCustomProps: props })], selectedColumns });
+    await page.unroute('**/plugin/*/run');
+    await page.route('**/plugin/*/run', async (route) => {
+      await pluginRunGate;
+      route.fulfill({ status: 403, json: { success: false, error: 'Forbidden' } });
+    });
+    await page.unroute('**/server/graphql');
+    await page.route('**/server/graphql', (route) => {
+      const headers = route.request().headers();
+      if (staleTokenNowRejected && headers.authorization === 'Bearer test-api-token') {
+        route.fulfill({ status: 403, body: 'Forbidden' });
+        return;
+      }
+      route.fulfill({
+        json: { data: { devices: { devices: [device({ devCustomProps: props })], count: 1, dbCount: 1 } } },
+      });
+    });
+    await page.route('**/server/api/auth/session*', (route) => {
+      route.fulfill({ json: { authenticated: cookieAuthenticated } });
+    });
+    await page.route('**/server/api/auth/login', (route) => {
+      cookieAuthenticated = true;
+      route.fulfill({ json: { success: true, username: 'admin', provider: 'local' } });
+    });
+
+    const reactPage = createReactDevicesPage(page);
+    await reactPage.open();
+
+    // Dispatched under generation 0 - its response won't resolve until
+    // resolvePluginRun() is called, below.
+    await page.locator('.devicePropAction').click();
+
+    // The Bearer token is superseded and the visitor re-authenticates via
+    // the cookie form - this must bump the auth generation to 1.
+    staleTokenNowRejected = true;
+    await page.locator('input[type="search"]').fill('trigger-a-refetch');
+    await expect(page.locator('form.newui-login-form')).toBeVisible({ timeout: 10000 });
+    await page.locator('form.newui-login-form input[name="password"]').fill('123456');
+    await page.locator('form.newui-login-form button[type="submit"]').click();
+    await expect(page.locator('table.dt-table')).toBeVisible({ timeout: 10000 });
+
+    // Now let the stale (generation-0) run_plugin response finally resolve.
+    // A fixed delay afterward can't deterministically prove the regression
+    // didn't happen - "nothing changed" has no network/DOM event to wait on,
+    // and any fixed duration is just a guess at how long React needs to
+    // process the response. Instead, force a SECOND, independent,
+    // necessarily-later interaction that can only succeed if auth.ready is
+    // still true: fill the search input again (only rendered at all while
+    // the table/search UI is showing - selector resolution itself fails
+    // outright, not just slowly, the moment the page has switched to the
+    // sign-in-only view) and wait for the devicesQuery refetch it triggers
+    // to actually complete. Both the earlier stale response and this new
+    // request/response cycle have to fully settle in the browser before
+    // this resolves, so by the time it does there is no remaining window
+    // for the stale 403's handling to still be in flight.
+    const stalePluginRunResponse = page.waitForResponse((r) => r.url().includes('/plugin/') && r.url().includes('/run'));
+    resolvePluginRun();
+    await stalePluginRunResponse;
+
+    const confirmationGraphqlResponse = page.waitForResponse((r) => r.url().includes('/server/graphql'), { timeout: 10000 });
+    await page.locator('input[type="search"]').fill('confirm-still-authenticated-after-stale-response', { timeout: 10000 });
+    await confirmationGraphqlResponse;
+
+    await expect(page.locator('table.dt-table')).toBeVisible();
+    await expect(page.locator('form.newui-login-form')).not.toBeVisible();
+  });
+
   test('show_notes displays the name/notes and dismisses on OK', async ({ page }) => {
     const props = buildCustomProps([
       { CUSTPROP_show: true, CUSTPROP_type: 'show_notes', CUSTPROP_name: 'Server Notes', CUSTPROP_args: '', CUSTPROP_notes: 'Rack 3, unit 12', CUSTPROP_icon: VALID_ICON_B64 },
@@ -595,5 +714,30 @@ test.describe('SSE scan-ETA', () => {
     void reactPage;
 
     await expect.poll(() => appStateFetchCount, { timeout: 20000, intervals: [500] }).toBeGreaterThanOrEqual(2);
+  });
+
+  test('a 403 from the SSE connection returns to the sign-in form immediately, without retrying', async ({ page }) => {
+    let sseAttempts = 0;
+    await mockDevicesBackend(page, {
+      devices: [device({})],
+      selectedColumns: DEFAULT_SELECTED_KEYS,
+    });
+    await page.route('**/php/server/query_json.php?file=plugins.json*', (route) => {
+      route.fulfill({ json: { data: [{ plugin_type: 'device_scanner', unique_prefix: 'ARPSCAN' }] } });
+    });
+    await page.route('**/sse/state*', (route) => {
+      sseAttempts += 1;
+      route.fulfill({ status: 403, json: { error: 'Forbidden' } });
+    });
+    // Not createReactDevicesPage(page).open() - that helper waits for the
+    // table's first render, which never happens here: the auth failure
+    // fires at mount time, before the table ever settles.
+    await page.goto('/newui/');
+
+    // SSE_RETRY_DELAY_MS is 5s - a fix that correctly treats 403 as an auth
+    // failure (not a transport error worth retrying) reaches the sign-in
+    // form well before that, and never attempts a second connection.
+    await expect(page.locator('form.newui-login-form')).toBeVisible({ timeout: 2000 });
+    expect(sseAttempts).toBe(1);
   });
 });

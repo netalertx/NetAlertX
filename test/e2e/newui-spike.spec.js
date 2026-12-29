@@ -10,13 +10,13 @@ const { createReactDevicesPage } = require('./devices-page');
 const { mockDevicesBackend, DEFAULT_SELECTED_KEYS, buildSettingsFixture } = require('./devices-fixtures');
 
 test.describe('Test 5: auth gating', () => {
-  test('a non-JSON app_config.php response shows "not signed in" and issues no /server/graphql request', async ({ page }) => {
+  test('a non-JSON app_config.php response shows the sign-in form and issues no /server/graphql request', async ({ page }) => {
     const graphqlCalls = [];
     // Settings must resolve (and UI_ENABLE_NEWUI must be on) for the page to
     // get past App.tsx's rollout gate at all and reach DevicesPage's own
-    // "Not signed in" branch - without this mock, table_settings.json is
-    // unmocked and the gate defaults closed, so the assertion below times
-    // out waiting for text a disabled-gate page never shows.
+    // sign-in branch - without this mock, table_settings.json is unmocked
+    // and the gate defaults closed, so the assertion below times out
+    // waiting for a form a disabled-gate page never shows.
     await page.route('**/php/server/query_json.php?file=table_settings.json*', (route) => {
       route.fulfill({ json: { data: buildSettingsFixture({ selectedColumns: DEFAULT_SELECTED_KEYS }) } });
     });
@@ -30,7 +30,7 @@ test.describe('Test 5: auth gating', () => {
       route.fulfill({ json: { data: { devices: { devices: [], count: 0, dbCount: 0 } } } });
     });
     await page.goto('/newui/');
-    await expect(page.locator('body')).toContainText('Not signed in');
+    await expect(page.locator('form.newui-login-form')).toBeVisible();
     expect(graphqlCalls.length).toBe(0);
   });
 
@@ -162,9 +162,9 @@ test.describe('Test 9: cache headers', () => {
 test.describe('Test 10: query behavior', () => {
   test('the token query does not retry on a non-JSON response', async ({ page }) => {
     let appConfigCalls = 0;
-    // Same gate requirement as Test 5's "not signed in" case above - without
-    // this, table_settings.json is unmocked, the rollout gate defaults
-    // closed, and the "Not signed in" assertion below times out.
+    // Same gate requirement as Test 5's sign-in case above - without this,
+    // table_settings.json is unmocked, the rollout gate defaults closed,
+    // and the sign-in-form assertion below times out.
     await page.route('**/php/server/query_json.php?file=table_settings.json*', (route) => {
       route.fulfill({ json: { data: buildSettingsFixture({ selectedColumns: DEFAULT_SELECTED_KEYS }) } });
     });
@@ -173,7 +173,7 @@ test.describe('Test 10: query behavior', () => {
       route.fulfill({ status: 200, contentType: 'text/html', body: '<html>not json</html>' });
     });
     await page.goto('/newui/');
-    await expect(page.locator('body')).toContainText('Not signed in');
+    await expect(page.locator('form.newui-login-form')).toBeVisible();
     await page.waitForTimeout(1500); // library-default retry/backoff would still be mid-flight here if it were retrying
     expect(appConfigCalls).toBe(1);
   });
@@ -238,6 +238,17 @@ test.describe('Test 13: Bearer header and ordering', () => {
       requestLog.push({ time: Date.now(), auth: route.request().headers().authorization });
       route.fulfill({ json: { data: { devices: { devices: [], count: 0, dbCount: 0 } } } });
     });
+    // Not this test's concern, but left unmocked it falls through to the
+    // real backend, which genuinely rejects an unauthenticated SSE request -
+    // and since DevicesPage correctly treats that as an auth failure now,
+    // it would otherwise flip to the sign-in form before the table ever
+    // renders, for a reason unrelated to what this test checks.
+    await page.route('**/server/api/auth/session*', (route) => {
+      route.fulfill({ json: { authenticated: false } });
+    });
+    await page.route('**/sse/state*', (route) => {
+      route.fulfill({ status: 200, contentType: 'text/event-stream', body: '' });
+    });
 
     const reactPage = createReactDevicesPage(page);
     await page.goto('/newui/');
@@ -252,7 +263,7 @@ test.describe('Test 13: Bearer header and ordering', () => {
 
 test.describe('Test 14: auth failure recovery', () => {
   for (const status of [401, 403]) {
-    test(`a ${status} from /server/graphql clears the token, stops further requests, and shows the signed-out message`, async ({ page }) => {
+    test(`a ${status} from /server/graphql clears the token, stops further requests, and shows the sign-in form`, async ({ page }) => {
       let devicesCallCount = 0;
       await mockDevicesBackend(page, { selectedColumns: DEFAULT_SELECTED_KEYS });
       // Override the graphql route registered by mockDevicesBackend with one
@@ -264,12 +275,12 @@ test.describe('Test 14: auth failure recovery', () => {
 
       const reactPage = createReactDevicesPage(page);
       await page.goto('/newui/');
-      await expect(page.locator('body')).toContainText('Not signed in', { timeout: 10000 });
+      await expect(page.locator('form.newui-login-form')).toBeVisible({ timeout: 10000 });
       const countAfterFailure = devicesCallCount;
       expect(countAfterFailure).toBeGreaterThan(0);
 
       // Pagination/sort clicks must not re-trigger a GraphQL request - the
-      // table itself is gone (signed-out message shown instead), so this
+      // table itself is gone (sign-in form shown instead), so this
       // just asserts no further network activity happens on a wait.
       await page.waitForTimeout(500);
       expect(devicesCallCount).toBe(countAfterFailure);
@@ -301,6 +312,15 @@ test.describe('Test 15: settings are read-only', () => {
     });
     await page.route('**/server/graphql', (route) => {
       route.fulfill({ json: { data: { devices: { devices: [], count: 0, dbCount: 0 } } } });
+    });
+    // See the identical comment in Test 13 above - unrelated to this test,
+    // but left unmocked it falls through to the real backend's genuine
+    // auth rejection and flips the page to the sign-in form instead.
+    await page.route('**/server/api/auth/session*', (route) => {
+      route.fulfill({ json: { authenticated: false } });
+    });
+    await page.route('**/sse/state*', (route) => {
+      route.fulfill({ status: 200, contentType: 'text/event-stream', body: '' });
     });
 
     const errors = [];

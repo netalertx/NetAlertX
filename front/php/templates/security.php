@@ -50,6 +50,13 @@ if (file_exists($configFolderPath . '/app.conf')) {
 
 define('COOKIE_SAVE_LOGIN_NAME', "NetAlertX_SaveLogin");
 
+// Must match server/auth/session.py's SESSION_COOKIE_NAME exactly - the two
+// runtimes share no import mechanism, so this name is duplicated by
+// necessity, not oversight. Defined here (ahead of the logout handler
+// below) rather than nearer its other use further down, so both the clear
+// on logout and the later bridge-check reference the same constant.
+define('NEWUI_SESSION_COOKIE_NAME', 'netalertx_session');
+
 // Utility Functions
 function getConfigLine($pattern, $config_lines) {
     $matches = preg_grep($pattern, $config_lines);
@@ -90,12 +97,58 @@ $sessionLogin = isset($_SESSION['login']) ? $_SESSION['login'] : 0;
 
 // Handle logout
 if (!empty($_REQUEST['action']) && $_REQUEST['action'] == 'logout') {
+    // Reachable two ways, neither a POST form, so requireCsrfToken()
+    // (which only reads $_POST) doesn't apply here: header.php's own Sign
+    // Out link (a plain GET, carrying this PHP session's own csrf_token
+    // query param) and newui/'s dual-logout fetch() (same-origin JS with
+    // no way to obtain that PHP-specific token, since it's never exposed
+    // outside rendered PHP pages - it instead sends the same custom
+    // X-NetAlertX-UI header server/auth/session.py's own cookie-auth CSRF
+    // check already requires). Either proof is accepted: a plain
+    // cross-site <img>/<a>/form - the CWE-352 vector this check exists to
+    // block - can supply neither a valid per-session token nor a custom
+    // header at all.
+    // $_SERVER, not apache_request_headers() - that function reconstructs
+    // header names with its own title-case-per-segment convention
+    // ("X-Netalertx-Ui", not "X-NetAlertX-UI"), confirmed live under this
+    // nginx+php-fpm setup; $_SERVER's HTTP_ prefix is always a reliable,
+    // unambiguous uppercase-with-underscores CGI variable regardless of SAPI.
+    $uiHeader = $_SERVER['HTTP_X_NETALERTX_UI'] ?? '';
+    $submittedLogoutToken = $_REQUEST['csrf_token'] ?? '';
+    // is_string() first, matching requireCsrfToken()'s own guard a few
+    // lines above - hash_equals() requires both arguments to be strings
+    // and throws a TypeError otherwise, so a caller sending csrf_token as
+    // an array (csrf_token[]=x via query string) would hit an uncaught
+    // fatal error instead of the intended 403.
+    $hasValidToken = is_string($submittedLogoutToken) && hash_equals(getCsrfToken(), $submittedLogoutToken);
+    if (!$hasValidToken && $uiHeader === '') {
+        http_response_code(403);
+        exit('Invalid CSRF token');
+    }
+
     session_destroy();
     
     // Determine protocol for secure cookie flag
     $protocol = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https://' : 'http://';
     
     setcookie(COOKIE_SAVE_LOGIN_NAME, "", [
+        'expires'  => time() - 3600,
+        'path'     => '/',
+        'httponly'  => true,
+        'secure'   => $protocol === 'https://',
+        'samesite' => 'Strict',
+    ]);
+
+    // A browser that ever signed in through the new UI still holds
+    // netalertx_session (up to 24h, server/auth/session.py's
+    // SESSION_LIFETIME_SECONDS) - without clearing it too, the bridge below
+    // (the $_SESSION['login'] check against /api/auth/session) silently
+    // re-establishes a PHP login on the very next page load, so this
+    // logout would otherwise not survive a reload. Same attributes as
+    // COOKIE_SAVE_LOGIN_NAME above, matching session.py's own
+    // _session_cookie_kwargs() exactly - a Path/Secure/SameSite mismatch
+    // silently fails to clear a cookie in some browsers.
+    setcookie(NEWUI_SESSION_COOKIE_NAME, "", [
         'expires'  => time() - 3600,
         'path'     => '/',
         'httponly'  => true,
@@ -112,7 +165,7 @@ if (!file_exists(CONFIG_PATH)) {
 $configLines = file(CONFIG_PATH);
 
 // Handle web protection and password
-$nax_WebProtection = strtolower(trim(getConfigLine('/^SETPWD_enable_password.*=/', $configLines)[1] ?? 'false'));
+$nax_WebProtection = strtolower(trim(getConfigLine('/^SETPWD_enable_password\s*=/', $configLines)[1] ?? 'false'));
 
 // Auth plugins force web protection when enabled
 if (strtolower(trim(getConfigLine('/^LDAP_enabled\s*=/', $configLines)[1] ?? 'false')) === 'true') $nax_WebProtection = 'true';
@@ -122,12 +175,56 @@ $api_token = getConfigValue('/^API_TOKEN\s*=/', $configLines, "'");
 
 $expectedToken = 'Bearer ' . $api_token;
 
+// Format in app.conf is a bare integer - GRAPHQL_PORT=20212 (no quotes).
+$gql_line = getConfigLine('/^GRAPHQL_PORT\s*=/', $configLines);
+$graphql_port = 20212;
+if ($gql_line !== null && isset($gql_line[1])) {
+    $parsed_port = (int) preg_replace('/[^0-9]/', '', $gql_line[1]);
+    if ($parsed_port >= 1 && $parsed_port <= 65535) {
+        $graphql_port = $parsed_port;
+    }
+}
+
 // Authentication Handling
 if ($nax_WebProtection == 'true') {
     if (!empty($api_token) && $authHeader === $expectedToken) {
         $_SESSION['login'] = 1; // User authenticated with bearer token
     } elseif (!empty($authHeader)) {
         echo "[Security] Incorrect Bearer Token";
+    }
+
+    // The new UI's direct-to-backend login (POST /api/auth/login) issues a
+    // signed session cookie that only server/auth/session.py can verify -
+    // the signing secret is a file that code alone reads, never exposed to
+    // PHP - so this delegates the check to the same backend that issued the
+    // cookie, the same pattern front/index.php's own LDAP delegation already
+    // uses for a different credential. Only attempted when the Bearer check
+    // above didn't already establish a session and the cookie is actually
+    // present, so a Bearer-authenticated or already-PHP-logged-in request
+    // never pays this extra round trip.
+    if ((!isset($_SESSION['login']) || $_SESSION['login'] != 1) && !empty($_COOKIE[NEWUI_SESSION_COOKIE_NAME] ?? '')) {
+        $session_check_url = "http://127.0.0.1:{$graphql_port}/api/auth/session";
+        $stream_opts = [
+            'http' => [
+                'method'        => 'GET',
+                'header'        => 'Cookie: ' . NEWUI_SESSION_COOKIE_NAME . '=' . $_COOKIE[NEWUI_SESSION_COOKIE_NAME] . "\r\n",
+                'timeout'       => 5,
+                'ignore_errors' => true,
+            ],
+        ];
+        $ctx = stream_context_create($stream_opts);
+        $raw = @file_get_contents($session_check_url, false, $ctx);
+        $session_resp = ($raw !== false) ? @json_decode($raw, true) : null;
+
+        if (is_array($session_resp) && ($session_resp['authenticated'] ?? false) === true) {
+            // Regenerate the PHP session ID before elevating privilege - an
+            // attacker who fixed this PHPSESSID in the victim's browser
+            // before the bridge ran would otherwise inherit the newly
+            // authenticated session (CWE-384). true deletes the old session
+            // file too, so the fixed ID can't be replayed afterwards either.
+            session_regenerate_id(true);
+            $_SESSION['login'] = 1; // User authenticated via the new direct-login session cookie
+        }
     }
 
     // Safely check if the session login exists before checking its value

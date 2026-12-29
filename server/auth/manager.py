@@ -12,11 +12,25 @@ The manager does NOT cache the provider across requests so that toggling
 
 from __future__ import annotations
 
-from helper import get_setting_value
+from helper import get_setting_value_fresh
 from logger import mylog, sanitize_for_log
 from auth.base import AuthProvider, AuthResult
 from auth.local_provider import LocalProvider
 from auth.ldap_provider import LdapProvider
+
+from ldap3.core.exceptions import LDAPException
+
+# The specific, genuine LDAP infrastructure/timeout failures authenticate()
+# can raise (see ldap_provider.py's own raise sites and its worker-thread
+# re-raise) - deliberately not a bare Exception, so a real code bug (e.g. an
+# AttributeError from a future refactor) propagates as itself instead of
+# being silently relabeled "LDAP infrastructure error". UnicodeError (e.g.
+# UnicodeEncodeError) is included because ldap3's own socket resolution
+# raises it bare, never wrapped in LDAPException, for a malformed
+# LDAP_server value (a stray double dot, an overly long label) - a genuine
+# operator misconfiguration, not a code bug, confirmed live against the
+# real ldap3 resolution path.
+_LDAP_INFRASTRUCTURE_ERRORS = (TimeoutError, ConnectionError, RuntimeError, UnicodeError, LDAPException)
 
 
 class AuthManager:
@@ -35,8 +49,13 @@ class AuthManager:
 
         if isinstance(provider, LdapProvider):
             ldap_cfg = provider._read_config()
-            # Check requirements
-            setpwd_enabled = get_setting_value("SETPWD_enable_password")
+            # get_setting_value_fresh(), not get_setting_value(..., use_cache=False):
+            # use_cache=False alone doesn't bypass the conf.mySettings snapshot
+            # underneath, which can lag a just-saved app.conf change by minutes
+            # under load (see get_setting_value_fresh()'s own docstring) - the
+            # same freshness guarantee this module's own docstring already
+            # claims for LDAP_enabled applies to this related setting too.
+            setpwd_enabled = get_setting_value_fresh("SETPWD_enable_password")
             disable_local = ldap_cfg.get("disable_local_admin", False)
 
             if not setpwd_enabled and not disable_local:
@@ -79,7 +98,7 @@ class AuthManager:
                 else:
                     mylog("verbose", [f"[auth.manager] Authentication failed for user '{sanitize_for_log(username)}' via ldap"])
                 return ldap_result
-            except Exception as e:
+            except _LDAP_INFRASTRUCTURE_ERRORS as e:
                 # Infrastructure error
                 mylog("minimal", [f"[auth.manager] LDAP infrastructure error: {e}."])
 

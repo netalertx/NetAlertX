@@ -1,6 +1,6 @@
 ---
 name: phased-migration
-description: 'Read before running any multi-step, multi-unit migration in this repo (a frontend rewrite, a multi-stage dependency upgrade, a schema migration touching several call sites) that spans more than one PR or more than a few days. Covers the tracking apparatus that catches "looks done" silently meaning "mostly done": a status tracker, one doc per migration unit, a cross-unit parity matrix, and a three-stage Plan/Review/Acceptance gate where the reviewer is never the implementer.'
+description: 'Read before running any multi-step, multi-unit migration in this repo (a frontend rewrite, a multi-stage dependency upgrade, a schema migration touching several call sites) that spans more than one PR or more than a few days. Covers the tracking apparatus that catches "looks done" silently meaning "mostly done": a status tracker, one doc per migration unit, a cross-unit parity matrix, a three-stage Plan/Review/Acceptance gate where the reviewer is never the implementer, and a per-dimension review flow (Parity, Settings, DRY, Code standards, Readability) run by separate skill-loading agents and tracked in a Y/F/- grid.'
 ---
 
 # Phased Migration Methodology
@@ -51,3 +51,38 @@ If a later phase in the same migration will replace a shared layer new component
 
 This complements item 7 from the other direction: item 7 catches a skip justified by a false claim about what's actually skippable; this item catches building something now whose cost will mostly be thrown away later, because nobody weighed the upcoming replacement before starting.
 
+## 10. Review each unit one dimension at a time, each pass by a separate agent that loads its own skills, tracked in a pure grid
+
+Item 4 says the reviewer is never the implementer; this item says what the reviewer actually checks and how the result is recorded, so "reviewed" can't quietly mean "someone skimmed the diff." This is the top tier of the review scale in `CLAUDE.md`'s Code conventions (small change: self-check; non-trivial PR: one fresh subagent; migration unit: this full per-dimension flow) - use it for a migration unit or ported page, not for every change.
+
+**Five dimensions, in this order** (highest-value first, so a pass that runs out of budget has still covered the ones that matter most):
+
+1. **Parity** - does the new unit preserve every contract the unit's doc lists (item 5), including edge cases and persisted state, not just the happy path.
+2. **Settings** - every setting/config value the unit reads: is the new code honoring its real definition (type, enum or freeform, default, scope), not a hardcoded subset (item 7).
+3. **DRY** - duplicated logic/values, audited per whole concept, not per field (`dry-review` skill).
+4. **Code standards** - the repo's own conventions (`CLAUDE.md`'s Code conventions, plus whichever domain skills apply to the files touched).
+5. **Readability** - nested ternaries, dense blocks, unclear names, functions doing several jobs. A passing test suite says nothing about this one, so it needs its own pass rather than being assumed covered by the other four.
+
+**One agent per dimension, and it loads its own skills.** A subagent does not inherit the implementer's context or the skills the implementer happened to have read, so the prompt must name the files to read first - otherwise the pass silently reviews against whatever the agent already believes. Give each pass: the unit's plan doc and the exact file list/diff, the single dimension it owns, and the skill files to read before starting:
+
+| Dimension | Tell the agent to read first |
+|---|---|
+| Parity | This skill (items 3, 5), the unit's preserved-contracts section, the legacy source being replaced |
+| Settings | This skill (item 7), the real `config.json`/schema definition of every setting the unit touches |
+| DRY | `dry-review`, plus a grep sweep of the touched tree |
+| Code standards | `CLAUDE.md` Code conventions, plus the domain skills that match the files touched (e.g. `ux-design-patterns` for UI, `plugin-development` for plugins, `database-patterns` for DB access, `testing-workflow` for tests) |
+| Readability | `CLAUDE.md` (docstring, file-size and no-inline-style rules); the agent reads the code cold, which is the point |
+
+Each agent reports findings with file/line and a severity, states its own limits (what it did not check), and does not fix anything - the implementer fixes, then the same dimension is re-run on the fixed code, not trusted from the fix's own description. For a unit large enough to justify it, `/code-review ultra` can stand in for running the five passes by hand, but the grid below still gets filled in per dimension.
+
+**Record it in a pure grid, separate from the changelog prose.** Rows are dimensions, columns are units, one letter per cell, no narrative (the narrative goes in the changelog and the Acceptance doc):
+
+| Dimension      | 01 | 02 | 03 |
+|----------------|----|----|----|
+| Parity         | Y  | Y  | -  |
+| Settings       | Y  | F  | -  |
+| DRY            | Y  | F  | -  |
+| Code standards | Y  | F  | -  |
+| Readability    | -  | Y  | -  |
+
+`Y` = checked, clean. `F` = found an issue, fixed, re-verified. `-` = not checked yet. `.` = unit not started. `n/a` = dimension doesn't apply to this unit (consistent with CLAUDE.md's own review-grid legend). A `-` is not a `Y`, and `n/a` is not `-`: any dimension still `-` when a unit is accepted must be listed by name in the Acceptance doc's limits section, not silently counted as clean. A real case: one unit shipped with Parity and Settings still `-`, because the review rounds that did run were general code-quality passes - the grid made that gap visible, where a prose "reviewed" would have hidden it.

@@ -170,10 +170,16 @@ class LoginRequest(BaseModel):
         description="Login name.  For LDAP this is the value matched by LDAP_user_filter.",
     )
     password: str = Field(
-        ...,
-        min_length=1,
+        "",
         max_length=1024,
-        description="Plain-text password.  Transmitted over the internal loopback only.",
+        description=(
+            "Plain-text password.  Transmitted over the internal loopback only.  "
+            "Optional: with both SETPWD_enable_password and LDAP_enabled disabled, the "
+            "endpoint issues a session without checking any credential, so no password "
+            "is submitted at all. If LDAP_enabled is on, a credential is still required "
+            "regardless of SETPWD_enable_password. With password protection enabled, an "
+            "empty value is rejected by the provider as invalid credentials."
+        ),
     )
 
 
@@ -188,6 +194,29 @@ class LoginResponse(BaseResponse):
         }
     )
 
+    username: Optional[str] = Field(None, description="Authenticated username (always 'admin' today)")
+    provider: Optional[Literal["local", "ldap"]] = Field(
+        None, description="Provider that authenticated the user"
+    )
+
+
+class SessionStatusResponse(BaseResponse):
+    """Response returned by GET /api/auth/session.
+
+    success reflects whether the check itself ran - true even when
+    authenticated is false, since finding "not signed in" is still a
+    successfully completed check, not a failed operation.
+    """
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {"success": True, "authenticated": True, "username": "admin"},
+                {"success": True, "authenticated": False},
+            ]
+        }
+    )
+
+    authenticated: bool = Field(..., description="Whether the request carries a valid session cookie")
     username: Optional[str] = Field(None, description="Authenticated username")
     provider: Optional[Literal["local", "ldap"]] = Field(
         None, description="Provider that authenticated the user"

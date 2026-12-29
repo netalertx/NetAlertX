@@ -12,6 +12,8 @@ INSTALL_PATH = os.getenv("NETALERTX_APP", "/app")
 sys.path.extend([f"{INSTALL_PATH}/server/plugins", f"{INSTALL_PATH}/server"])
 
 from helper import get_setting_value  # noqa: E402
+from auth import session as session_mod  # noqa: E402
+from api_server import api_server_start as api  # noqa: E402
 from api_server.api_server_start import (  # noqa: E402
     app,
     _failed_logins,
@@ -23,6 +25,33 @@ from api_server.api_server_start import (  # noqa: E402
     _MAX_FAILED_ATTEMPTS,
     _LOCKOUT_WINDOW_SECONDS,
 )
+
+
+@pytest.fixture(scope="module", autouse=True)
+def session_secret(tmp_path_factory):
+    """Load a throwaway session signing secret so a successful login can issue a cookie.
+
+    Production loads this once at API-server startup; a bare test client never
+    runs that step, and issuing a cookie without a secret is a hard failure by
+    design rather than something the request path papers over.
+    """
+    secret_path = tmp_path_factory.mktemp("session") / "auth_session_secret"
+    session_mod.load_session_secret(path=str(secret_path), force_reload=True)
+    yield secret_path
+    session_mod._session_secret = None
+
+
+@pytest.fixture(autouse=True)
+def password_protection_enabled(monkeypatch):
+    """Pin the password-protected configuration for this module.
+
+    Every credential-validation and rate-limiting case below presupposes a
+    password is actually checked; with SETPWD_enable_password off the endpoint
+    deliberately issues a session with no credential at all, which those cases
+    are not about. Pinning it also makes them independent of whatever the
+    surrounding environment's own setting happens to be.
+    """
+    monkeypatch.setattr(api, "_is_password_protection_enabled", lambda: True)
 
 
 @pytest.fixture(autouse=True)
@@ -99,8 +128,8 @@ _DEFAULT_PW_HASH = hashlib.sha256(_DEFAULT_PW.encode()).hexdigest()
 
 def test_login_valid_local_credentials(client, api_token):
     """POST /api/auth/login with correct local password returns 200."""
-    with patch("auth.local_provider.get_setting_value", return_value=_DEFAULT_PW_HASH), \
-         patch("auth.manager.get_setting_value", return_value=False):
+    with patch("auth.local_provider.get_setting_value_fresh", return_value=_DEFAULT_PW_HASH), \
+         patch("auth.manager.get_setting_value_fresh", return_value=False):
         resp = client.post(
             "/api/auth/login",
             headers=auth_headers(api_token),
@@ -116,8 +145,8 @@ def test_login_valid_local_credentials(client, api_token):
 
 def test_login_wrong_local_password(client, api_token):
     """POST /api/auth/login with incorrect password returns 401."""
-    with patch("auth.local_provider.get_setting_value", return_value=_DEFAULT_PW_HASH), \
-         patch("auth.manager.get_setting_value", return_value=False):
+    with patch("auth.local_provider.get_setting_value_fresh", return_value=_DEFAULT_PW_HASH), \
+         patch("auth.manager.get_setting_value_fresh", return_value=False):
         resp = client.post(
             "/api/auth/login",
             headers=auth_headers(api_token),
@@ -130,16 +159,25 @@ def test_login_wrong_local_password(client, api_token):
 
 
 def test_login_missing_password_field(client, api_token):
-    """POST /api/auth/login without password returns 422 validation error."""
-    resp = client.post("/api/auth/login", headers=auth_headers(api_token), json={"username": "admin"})
-    assert resp.status_code == 422
+    """POST /api/auth/login without a password is rejected as invalid credentials.
+
+    The field is optional in the request schema because the password-disabled
+    configuration issues a session without one; with protection enabled, an
+    absent password reaches the provider and fails there like any other wrong
+    credential, rather than being distinguishable as a schema error.
+    """
+    with patch("auth.local_provider.get_setting_value_fresh", return_value=_DEFAULT_PW_HASH), \
+         patch("auth.manager.LdapProvider._read_config", return_value={"enabled": False}), \
+         patch("auth.manager.get_setting_value_fresh", return_value=False):
+        resp = client.post("/api/auth/login", headers=auth_headers(api_token), json={"username": "admin"})
+    assert resp.status_code == 401
 
 
 def test_login_missing_username_field(client, api_token):
     """POST /api/auth/login without username defaults to admin."""
     with patch("auth.manager.LdapProvider._read_config", return_value={"enabled": False}), \
-         patch("auth.local_provider.get_setting_value", return_value=_DEFAULT_PW_HASH), \
-         patch("auth.manager.get_setting_value", return_value=False):
+         patch("auth.local_provider.get_setting_value_fresh", return_value=_DEFAULT_PW_HASH), \
+         patch("auth.manager.get_setting_value_fresh", return_value=False):
         resp = client.post("/api/auth/login", headers=auth_headers(api_token), json={"password": _DEFAULT_PW})
     assert resp.status_code == 200
     data = resp.get_json()
@@ -147,9 +185,12 @@ def test_login_missing_username_field(client, api_token):
 
 
 def test_login_empty_body(client, api_token):
-    """POST /api/auth/login with empty JSON object returns 422."""
-    resp = client.post("/api/auth/login", headers=auth_headers(api_token), json={})
-    assert resp.status_code == 422
+    """POST /api/auth/login with an empty JSON object is rejected as invalid credentials."""
+    with patch("auth.local_provider.get_setting_value_fresh", return_value=_DEFAULT_PW_HASH), \
+         patch("auth.manager.LdapProvider._read_config", return_value={"enabled": False}), \
+         patch("auth.manager.get_setting_value_fresh", return_value=False):
+        resp = client.post("/api/auth/login", headers=auth_headers(api_token), json={})
+    assert resp.status_code == 401
 
 
 def test_login_no_json_content_type(client, api_token):
@@ -222,9 +263,9 @@ def test_login_endpoint_returns_429_after_max_failed_attempts(client, api_token)
     headers = {**auth_headers(api_token), "X-Forwarded-For": "198.51.100.20"}
 
     with patch("api_server.api_server_start.time.monotonic", return_value=base_time), \
-         patch("auth.local_provider.get_setting_value", return_value=_DEFAULT_PW_HASH), \
+         patch("auth.local_provider.get_setting_value_fresh", return_value=_DEFAULT_PW_HASH), \
          patch("auth.manager.LdapProvider._read_config", return_value={"enabled": False}), \
-         patch("auth.manager.get_setting_value", return_value=False):
+         patch("auth.manager.get_setting_value_fresh", return_value=False):
         for _ in range(_MAX_FAILED_ATTEMPTS):
             resp = client.post(
                 "/api/auth/login",
@@ -249,9 +290,9 @@ def test_login_endpoint_returns_429_after_max_failed_attempts(client, api_token)
 
     # After lockout window expires, valid login succeeds
     with patch("api_server.api_server_start.time.monotonic", return_value=base_time + _LOCKOUT_WINDOW_SECONDS + 1), \
-         patch("auth.local_provider.get_setting_value", return_value=_DEFAULT_PW_HASH), \
+         patch("auth.local_provider.get_setting_value_fresh", return_value=_DEFAULT_PW_HASH), \
          patch("auth.manager.LdapProvider._read_config", return_value={"enabled": False}), \
-         patch("auth.manager.get_setting_value", return_value=False):
+         patch("auth.manager.get_setting_value_fresh", return_value=False):
         resp_ok = client.post(
             "/api/auth/login",
             headers=headers,
@@ -263,9 +304,9 @@ def test_login_endpoint_returns_429_after_max_failed_attempts(client, api_token)
 
 def test_login_rate_limiter_ignores_spoofed_xff_from_untrusted_peer(client, api_token):
     """X-Forwarded-For is ignored when REMOTE_ADDR is not the trusted local PHP relay (127.0.0.1 / ::1)."""
-    with patch("auth.local_provider.get_setting_value", return_value=_DEFAULT_PW_HASH), \
+    with patch("auth.local_provider.get_setting_value_fresh", return_value=_DEFAULT_PW_HASH), \
          patch("auth.manager.LdapProvider._read_config", return_value={"enabled": False}), \
-         patch("auth.manager.get_setting_value", return_value=False):
+         patch("auth.manager.get_setting_value_fresh", return_value=False):
         for idx in range(_MAX_FAILED_ATTEMPTS):
             resp = client.post(
                 "/api/auth/login",
@@ -287,9 +328,9 @@ def test_login_rate_limiter_ignores_spoofed_xff_from_untrusted_peer(client, api_
 
 def test_login_rate_limiter_honors_xff_from_trusted_local_relay(client, api_token):
     """X-Forwarded-For is honored when REMOTE_ADDR is 127.0.0.1 so distinct clients have separate buckets."""
-    with patch("auth.local_provider.get_setting_value", return_value=_DEFAULT_PW_HASH), \
+    with patch("auth.local_provider.get_setting_value_fresh", return_value=_DEFAULT_PW_HASH), \
          patch("auth.manager.LdapProvider._read_config", return_value={"enabled": False}), \
-         patch("auth.manager.get_setting_value", return_value=False):
+         patch("auth.manager.get_setting_value_fresh", return_value=False):
         for _ in range(_MAX_FAILED_ATTEMPTS):
             resp = client.post(
                 "/api/auth/login",
@@ -307,4 +348,3 @@ def test_login_rate_limiter_honors_xff_from_trusted_local_relay(client, api_toke
             environ_base={"REMOTE_ADDR": "127.0.0.1"},
         )
         assert resp_other.status_code == 200
-
