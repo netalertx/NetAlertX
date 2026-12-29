@@ -269,31 +269,40 @@ class NotificationInstance:
         self.save()
 
     def clearPendingEmailFlag(self):
-        """Clear evePendingAlertEmail on reported Events and stamp
-        devLastNotification on their devices; 'Device Down' events only count
-        as reported if older than conf.down_alert_cutoff, the cutoff
+        """Stamp devLastNotification on the devices listed in the report and
+        clear evePendingAlertEmail on the pending Events. A 'Device Down' event
+        stays pending until it is older than conf.down_alert_cutoff, the cutoff
         get_notifications() used when selecting them."""
 
-        # The events that count as reported. Shared by both queries below, so
-        # that a device is stamped for exactly the events that get cleared.
+        # devLastNotification starts the devSkipRepeated period, so it is only
+        # set on devices the report lists. A pending event can be missing from
+        # the report: its section can be off in NTFPRCS_INCLUDED_SECTIONS, or a
+        # filter can remove it. Rows of the plugins section have no eveMac.
+        reported_macs = {
+            row["eveMac"]
+            for section in SECTION_ORDER
+            for row in self.JSON.get(section, [])
+            if "eveMac" in row
+        }
+        self.db.sql.execute(
+            """
+            UPDATE Devices SET devLastNotification = ?
+            WHERE devMac IN (SELECT value FROM json_each(?))
+            """,
+            (timeNowUTC(), json.dumps(list(reported_macs))),
+        )
+
         # Down events use the exact UTC cutoff the down_devices selection query
         # used (conf.down_alert_cutoff, set by get_notifications()), so an event
         # that crossed the threshold after selection isn't cleared without ever
         # being reported. eveDateTime is always UTC - applying a timezone offset
         # here would desync the two (#1851).
-        reported_events = """evePendingAlertEmail = 1
-            AND (eveEventType != 'Device Down' OR eveDateTime < ?)"""
-
         self.db.sql.execute(
-            f"""
-            UPDATE Devices SET devLastNotification = ?
-            WHERE devMac IN (SELECT eveMac FROM Events WHERE {reported_events})
+            """
+            UPDATE Events SET evePendingAlertEmail = 0
+            WHERE evePendingAlertEmail = 1
+              AND (eveEventType != 'Device Down' OR eveDateTime < ?)
             """,
-            (timeNowUTC(), conf.down_alert_cutoff),
-        )
-
-        self.db.sql.execute(
-            f"UPDATE Events SET evePendingAlertEmail = 0 WHERE {reported_events}",
             (conf.down_alert_cutoff,),
         )
 

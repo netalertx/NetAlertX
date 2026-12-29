@@ -20,6 +20,7 @@ from datetime import datetime, timezone, timedelta
 # Make the 'server' package importable when this module is loaded directly.
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "server"))
 sys.path.append(os.path.join(os.path.dirname(__file__), "..", "server", "plugins"))
+from db.db_helper import get_table_json  # noqa: E402
 from db.db_upgrade import ensure_views  # noqa: E402
 from db.schema_columns import plugins_table_sql  # noqa: E402
 from plugin_helper import SCAN_FIELDS_NAMES  # noqa: E402
@@ -542,6 +543,18 @@ def insert_device_from_dict(conn: sqlite3.Connection, device: dict) -> None:
     conn.commit()
 
 
+def insert_pending_event(conn: sqlite3.Connection, mac: str, event_type: str, minutes_old: int) -> None:
+    """Insert an Events row that still waits to be reported, dated *minutes_old* minutes ago (UTC)."""
+    conn.execute(
+        """
+        INSERT INTO Events (eveMac, eveDateTime, eveEventType, evePendingAlertEmail)
+        VALUES (?, ?, ?, 1)
+        """,
+        (mac, minutes_ago(minutes_old), event_type),
+    )
+    conn.commit()
+
+
 def make_current_scan_dict(mac: str = "aa:bb:cc:dd:ee:ff", **overrides) -> dict:
     """
     Return a CurrentScan row dict with safe defaults matching the real
@@ -615,6 +628,10 @@ class DummyDB:
         """Mirror database.py's Database.read(): execute a SELECT and fetch all rows."""
         self.sql.execute(query, args)
         return self.sql.fetchall()
+
+    def get_table_as_json(self, sqlQuery, parameters=None):
+        """Mirror database.py's Database.get_table_as_json(): execute a SELECT and return its rows as a json_obj."""
+        return get_table_json(self.sql, sqlQuery, parameters)
 
 
 # ---------------------------------------------------------------------------
