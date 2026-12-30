@@ -213,6 +213,34 @@
       ]
     },
     {
+      "function": "MT_USE_SSL",
+      "type": {
+        "dataType": "boolean",
+        "elements": [
+          {
+            "elementType": "input",
+            "elementOptions": [{ "type": "checkbox" }],
+            "transformers": []
+          }
+        ]
+      },
+      "default_value": false,
+      "options": [],
+      "localized": ["name", "description"],
+      "name": [
+        {
+          "language_code": "en_us",
+          "string": "Use SSL (api-ssl)"
+        }
+      ],
+      "description": [
+        {
+          "language_code": "en_us",
+          "string": "Connect over TLS using the router's <code>api-ssl</code> service (default port 8729) instead of the plaintext <code>api</code> service. The router's self-signed certificate is not verified."
+        }
+      ]
+    },
+    {
       "function": "MT_USER",
       "type": {
         "dataType": "string",
