@@ -372,22 +372,21 @@ def _policy_fingerprint_or_none() -> Optional[str]:
     still matches.
 
     This only affects a genuine read failure, not a key that's simply
-    never been written to app.conf (the normal state for LDAP_enabled on
-    an install that's never touched LDAP settings) - get_setting_values_fresh()
-    still resolves that case to its real registered default regardless of
-    fallback_to_cache, so this never returns None just because a setting
-    was never saved.
+    absent from a successfully-read app.conf - whether it was never
+    written at all (the normal state for LDAP_enabled on an install
+    that's never touched LDAP settings) or just removed by an operator.
+    get_setting_values_fresh() resolves that case straight from the
+    key's registered default (helper.py's _registered_default_value()),
+    never from conf.mySettings or SETTINGS_SECONDARYCACHE, so it can't
+    return a value stale from before the key existed or was removed, and
+    this never returns None just because a setting was never saved.
 
-    use_cache=False matters here for the same reason: a key that's absent
-    from app.conf falls through to get_setting_value(), and that call's
-    own SETTINGS_SECONDARYCACHE can still be holding whatever this key's
-    value was *before* an operator removed its line from app.conf
-    entirely - use_cache=True would return that stale cached value
-    instead of the key's real, current registered default. Confirmed live:
-    without this, LDAP_enabled cached as True from an earlier read stays
-    True after the line is deleted from app.conf, even though
-    conf.mySettings (refreshed every main-loop cycle) already correctly
-    reflects the registered default of False.
+    use_cache=False has no effect on that absent-key case above - it only
+    matters on the genuine-read-failure path this call disables via
+    fallback_to_cache=False, so with both set it's inert here specifically.
+    Passed anyway for consistency with _policy_fingerprint()'s matching
+    call above, which does rely on it (fallback_to_cache defaults to True
+    there, so its read-failure path still reaches get_setting_value()).
     """
     values = get_setting_values_fresh(["SETPWD_enable_password", "LDAP_enabled"], use_cache=False, fallback_to_cache=False)
     if values["SETPWD_enable_password"] is None or values["LDAP_enabled"] is None:

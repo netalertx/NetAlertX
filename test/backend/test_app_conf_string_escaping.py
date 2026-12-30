@@ -245,6 +245,7 @@ def test_can_bind_mount_survives_a_subprocess_timeout(monkeypatch):
     argument, so letting that escape would fail this whole module's
     collection instead of just skipping the gated test."""
     def _timeout(*args, **kwargs):
+        """Simulate subprocess.run() hanging past its timeout on every call."""
         raise subprocess.TimeoutExpired(cmd="mount", timeout=10)
 
     monkeypatch.setattr(subprocess, "run", _timeout)
@@ -256,6 +257,7 @@ def test_can_bind_mount_tolerates_a_busy_destination_during_cleanup(monkeypatch)
     unlinking it then raises OSError (EBUSY), which must not escape the
     cleanup path and mask the real (timeout) failure."""
     def _mount_succeeds_umount_hangs(cmd, **kwargs):
+        """Simulate the mount call succeeding but the matching umount call hanging past its timeout."""
         if cmd[1:3] == ["-n", "umount"]:
             raise subprocess.TimeoutExpired(cmd=cmd, timeout=10)
         return subprocess.CompletedProcess(cmd, returncode=0)
@@ -265,6 +267,7 @@ def test_can_bind_mount_tolerates_a_busy_destination_during_cleanup(monkeypatch)
     real_unlink = Path.unlink
 
     def _busy_unlink(self, missing_ok=False):
+        """Simulate unlink() raising EBUSY for the still-mounted dst path, passing through for everything else."""
         if self.suffix == ".dst":
             raise OSError(16, "Device or resource busy")
         return real_unlink(self, missing_ok=missing_ok)

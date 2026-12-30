@@ -261,6 +261,30 @@ def _read_app_conf_override():
 
 
 # -------------------------------------------------------------------------------
+def _registered_default_value(key, default):
+    """Resolve *key*'s registered value straight from get_setting()
+    (table_settings.json), bypassing conf.mySettings entirely.
+
+    Used only by _fresh_value_from_snapshot() for a key already confirmed
+    absent from a successfully-read app.conf. get_setting_value() isn't
+    safe for that case even with use_cache=False: use_cache only gates its
+    SETTINGS_SECONDARYCACHE read, not its first, unconditional loop over
+    conf.mySettings - and conf.mySettings is its own separate snapshot,
+    rebuilt only once per main-loop cycle (importConfigs(), every 5-20s).
+    If the key was present in app.conf moments ago and just got removed,
+    conf.mySettings can still carry that stale pre-removal entry until its
+    next rebuild, which get_setting_value() would return outright without
+    ever reaching its own get_setting() fallback. This function never
+    consults conf.mySettings, so it can't return that stale value.
+    """
+    setting = get_setting(key)
+    if setting is None:
+        return default
+    overridden_by_env = bool(setting.get("setOverriddenByEnv", False))
+    return setting_value_to_python_type(setting["setType"], setting["setValue"], overridden_by_env)
+
+
+# -------------------------------------------------------------------------------
 def _fresh_value_from_snapshot(key, overrides, config_values, read_failed, default, use_cache, fallback_to_cache=True):
     """Resolve one *key* against an already-taken (overrides, config_values)
     snapshot - the shared per-call-site logic behind both
@@ -290,14 +314,21 @@ def _fresh_value_from_snapshot(key, overrides, config_values, read_failed, defau
 
     A key genuinely absent from a *successfully* read app.conf (e.g.
     LDAP_enabled/SETPWD_enable_password on a fresh install - back/app.conf's
-    own template ships with neither line present at all) is not a staleness
-    risk the way a failed read is: the file was read completely, so "this
-    key isn't set" is the real, current answer, not a stale guess. That case
-    always falls back to get_setting_value(key, default, use_cache=use_cache)
-    regardless of *fallback_to_cache* - the same source _policy_fingerprint()
-    already uses at issuance, so the two stay consistent. Returning None here
-    instead would fail every security-critical caller closed on any
-    installation that has never saved these settings even once.
+    own template ships with neither line present at all, and the same is
+    true the instant an operator removes an existing line) is not a
+    staleness risk the way a failed read is: the file was read completely,
+    so "this key isn't set" is the real, current answer, not a stale guess.
+    That case always resolves to the key's own registered default via
+    _registered_default_value(), regardless of *fallback_to_cache* - never
+    get_setting_value(), which would be safe for a never-set key (fresh
+    install) but not for one just removed: conf.mySettings can still carry
+    that key's stale pre-removal value until the main loop's next rebuild,
+    independent of use_cache (see _registered_default_value()'s own
+    docstring). Resolving the registered default directly, bypassing
+    conf.mySettings altogether, is correct for both sub-cases and avoids
+    the staleness window either way. Returning None here instead would
+    fail every security-critical caller closed on any installation that
+    has never saved these settings even once.
 
     *fallback_to_cache* only gates the other case: *read_failed* (the file
     itself couldn't be read/parsed, e.g. mid-rewrite truncation) - there,
@@ -315,7 +346,9 @@ def _fresh_value_from_snapshot(key, overrides, config_values, read_failed, defau
         return setting_value_to_python_type(setting["setType"], raw_text, skip_textarea_decode=True)
     if not read_failed and key in config_values:
         return config_values[key]
-    if read_failed and not fallback_to_cache:
+    if not read_failed:
+        return _registered_default_value(key, default)
+    if not fallback_to_cache:
         return None
     return get_setting_value(key, default, use_cache=use_cache)
 
