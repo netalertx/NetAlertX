@@ -5,18 +5,24 @@ Covers:
   - DeviceInstance.getAllByName()
   - DeviceInstance.getByMac()
   - DeviceInstance.getAllByMacs()
+  - DeviceInstance.importCSV()
   - DeviceInstance.copyDevice()
 """
 
+import base64
+import csv
+import io
+import sqlite3
 import sys
 import os
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "server"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from db_test_helpers import make_db, make_device_dict, insert_device_from_dict
+from db_test_helpers import make_app_db, make_db, make_device_dict, insert_device_from_dict # noqa: E402
 from models.device_instance import DeviceInstance  # noqa: E402
 from workflows.app_events import AppEvent_obj  # noqa: E402
 
@@ -146,6 +152,110 @@ class TestGetAllByMacs(unittest.TestCase):
         self.assertEqual(set(result.keys()), {"aa:bb:cc:dd:ee:01"})
 
 
+class TestImportCsv(unittest.TestCase):
+    """importCSV() replaces all devices, but only if the whole CSV fits. Uses
+    a database file with the real schema, as constraints matter here."""
+
+    def setUp(self):
+        """Create a database with three devices and export them."""
+        tmp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp_dir.cleanup)
+        db_path = os.path.join(tmp_dir.name, "app.db")
+        patcher = patch("database.fullDbPath", db_path)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+        self.conn = make_app_db(db_path)
+        self.addCleanup(self.conn.close)
+        for i in (1, 2, 3):
+            self._insert_device(f"aa:bb:cc:dd:ee:0{i}", devName=f"host-{i}", devComments='first line, "quoted"')
+        self.before = self._devices()
+        self.csv = self._instance().exportDevices("csv")["content"]
+
+    def _instance(self):
+        """Return a DeviceInstance that uses the test database."""
+        return DeviceInstance()
+
+    def _insert_device(self, mac, **overrides):
+        """Insert a device. The real schema only allows 0 or 1 for devStaticIP."""
+        insert_device_from_dict(self.conn, make_device_dict(mac, devStaticIP=0, **overrides))
+
+    def _devices(self):
+        """Return all rows of Devices, with NULL as an empty string like in a CSV."""
+        rows = self.conn.execute("SELECT * FROM Devices ORDER BY devMac").fetchall()
+        return [tuple("" if value is None else value for value in row) for row in rows]
+
+    def _import(self, text):
+        """Import the text the way the Maintenance page does."""
+        return self._instance().importCSV(json_content=base64.b64encode(text.encode("utf-8")))
+
+    def _assert_rejected(self, text, expected_error):
+        """The import must fail with this error and leave the devices alone."""
+        result = self._import(text)
+        self.assertEqual(self._devices(), self.before)
+        self.assertFalse(result["success"])
+        self.assertIn(expected_error, result["error"])
+
+    def test_exported_csv_replaces_all_devices(self):
+        """Importing an exported CSV restores exactly the exported devices."""
+        self.conn.execute("UPDATE Devices SET devName = 'renamed' WHERE devMac LIKE '%01'")
+        self._insert_device("aa:bb:cc:dd:ee:04")
+
+        self.assertEqual(self._import(self.csv), {"success": True, "inserted": 3, "skipped_lines": []})
+        self.assertEqual(self._devices(), self.before)
+
+    def test_byte_order_mark_and_empty_lines_are_accepted(self):
+        """A byte order mark is ignored, and empty lines are skipped and reported."""
+        empty_row = "," * (len(self.csv.splitlines()[0].split(",")) - 1)
+        result = self._import("\ufeff" + self.csv + "\r\n" + empty_row + "\r\n")
+        self.assertEqual(result, {"success": True, "inserted": 3, "skipped_lines": [4, 5]})
+        self.assertEqual(self._devices(), self.before)
+
+    def test_missing_optional_columns_get_their_defaults(self):
+        """A CSV from an older version lacks the columns that were added later."""
+        rows = csv.DictReader(io.StringIO(self.csv))
+        columns = ["devMac", "devName", "devFirstConnection", "devLastConnection", "devLastIP"]
+        out = io.StringIO()
+        writer = csv.DictWriter(out, columns, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(rows)
+
+        self.assertEqual(self._import(out.getvalue())["inserted"], 3)
+        rows = self.conn.execute("SELECT devName, devScan, devVlan FROM Devices ORDER BY devMac").fetchall()
+        self.assertEqual(rows, [("host-1", 1, None), ("host-2", 1, None), ("host-3", 1, None)])
+
+    def test_semicolons_are_rejected(self):
+        """A CSV saved with semicolons is refused."""
+        out = io.StringIO()
+        csv.writer(out, delimiter=";").writerows(csv.reader(io.StringIO(self.csv)))
+        self._assert_rejected(out.getvalue(), "separated by commas")
+
+    def test_unknown_column_is_rejected(self):
+        """The error names a column that the Devices table lacks."""
+        self._assert_rejected(self.csv.replace("devLastIP", "dev_LastIP", 1), "dev_LastIP")
+
+    def test_line_with_missing_value_is_rejected(self):
+        """The error names a line with fewer values than the header."""
+        self._assert_rejected(self.csv.replace('"host-2",', ""), "Line 3 has")
+
+    def test_line_refused_by_the_database_is_rejected(self):
+        """The error names a line that violates a constraint, here a duplicate MAC."""
+        self._assert_rejected(self.csv.replace("ee:03", "ee:02"), "Line 4 could not be imported")
+
+    def test_header_without_devices_is_rejected(self):
+        """A CSV without any device is refused."""
+        self._assert_rejected(self.csv.splitlines()[0], "contains no devices")
+
+    def test_unreadable_csv_is_rejected(self):
+        """The csv module refuses very long values."""
+        self._assert_rejected(self.csv.replace("host-3", "x" * (csv.field_size_limit() + 1)), "could not be read")
+
+    def test_failed_commit_is_rolled_back_and_releases_the_database(self):
+        """After a failed commit the old devices remain and other connections can write."""
+        with patch("database.RetryingConnection.commit", side_effect=sqlite3.OperationalError("disk I/O error")):
+            self._assert_rejected(self.csv.replace("host-1", "renamed"), "disk I/O error")
+        self.conn.execute("PRAGMA busy_timeout = 0")
+        self.conn.execute("UPDATE Devices SET devName = 'still writable'")
 class TestCopyDevice(unittest.TestCase):
     """devGUID identifies one device: workflows, updateField() and delete()
     address devices by it, so a copy must never end up with the GUID of the
