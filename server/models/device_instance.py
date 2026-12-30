@@ -1035,7 +1035,8 @@ class DeviceInstance:
         existing target is updated and keeps its devGUID, unless that is empty or
         shared with another device. In that case, and if there is no target, the
         copy gets a new devGUID. A target above the source in the network keeps
-        its devParent* fields as well."""
+        its devParent* fields as well. A device copied onto itself keeps any
+        devGUID that is not empty."""
         conn = get_temp_db_connection()
         cur = conn.cursor()
 

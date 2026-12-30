@@ -258,8 +258,9 @@ class TestCopyDevice(unittest.TestCase):
                 if has_copy:
                     self._insert(self.TARGET, "guid-source", "target")
 
-                self.inst.copyDevice(self.SOURCE, self.SOURCE.upper())
+                result = self.inst.copyDevice(self.SOURCE, self.SOURCE.upper())
 
+                self.assertTrue(result["success"])
                 self.assertEqual(self._device(self.SOURCE), ("guid-source", "source"))
 
 
