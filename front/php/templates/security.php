@@ -165,8 +165,14 @@ if (!file_exists(CONFIG_PATH)) {
 $configLines = file(CONFIG_PATH);
 
 // Handle web protection and password
-$nax_SetpwdEnabled = strtolower(trim(getConfigLine('/^SETPWD_enable_password\s*=/', $configLines)[1] ?? 'false'));
-$nax_LdapEnabled = strtolower(trim(getConfigLine('/^LDAP_enabled\s*=/', $configLines)[1] ?? 'false'));
+// app.conf is parsed as Python source on the backend (server/helper.py's
+// read_config_file()), where a trailing `# ...` is a real comment stripped
+// before the value is seen - getConfigLine() here is a plain string split,
+// so a hand-edited line like `LDAP_enabled=True  # comment` would otherwise
+// leave "true  # comment" where only the exact string "true" compares
+// equal, silently treating that line as disabled.
+$nax_SetpwdEnabled = strtolower(trim(preg_replace('/#.*$/', '', getConfigLine('/^SETPWD_enable_password\s*=/', $configLines)[1] ?? 'false')));
+$nax_LdapEnabled = strtolower(trim(preg_replace('/#.*$/', '', getConfigLine('/^LDAP_enabled\s*=/', $configLines)[1] ?? 'false')));
 
 $nax_WebProtection = $nax_SetpwdEnabled;
 // Auth plugins force web protection when enabled

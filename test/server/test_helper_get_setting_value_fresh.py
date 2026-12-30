@@ -177,13 +177,37 @@ def test_get_setting_values_fresh_returns_none_per_key_on_read_failure_when_fall
     mock_fallback.assert_not_called()
 
 
-def test_get_setting_values_fresh_returns_none_for_a_key_missing_from_app_conf_when_fallback_disabled():
-    """Same guarantee for the other path into the same fallback branch: a
-    successful read that simply doesn't mention the key (not a read
-    failure) must also yield None, not silently resolve to the cache,
-    when fallback_to_cache=False."""
+def test_get_setting_values_fresh_resolves_a_key_genuinely_absent_from_app_conf_even_with_fallback_disabled():
+    """A key that is simply never written to app.conf (e.g. LDAP_enabled on
+    a fresh install - back/app.conf's own template ships with neither
+    LDAP_enabled nor SETPWD_enable_password present at all) is not a
+    staleness risk the way a read failure is: the file was read
+    successfully and completely, so "absent" is the real, current answer,
+    not a stale one. This must resolve through the normal default pipeline
+    (get_setting_value(), the same source _policy_fingerprint() already
+    uses at issuance) regardless of fallback_to_cache - returning None
+    here would make every session fail validation on any installation that
+    has never saved these settings at least once."""
     with patch.object(helper, "_read_app_conf_override", return_value={}), \
          patch.object(helper, "read_config_file", return_value={}), \
+         patch.object(helper, "get_setting_value", return_value=False) as mock_fallback:
+        values = helper.get_setting_values_fresh(
+            ["SETPWD_enable_password"],
+            defaults={"SETPWD_enable_password": False},
+            fallback_to_cache=False,
+        )
+    assert values == {"SETPWD_enable_password": False}
+    mock_fallback.assert_called_once_with("SETPWD_enable_password", False, use_cache=True)
+
+
+def test_get_setting_values_fresh_still_fails_closed_on_a_genuine_read_failure_with_fallback_disabled():
+    """Unlike a merely-absent key, a read that actually failed (app.conf
+    unreadable, mid-rewrite, malformed) cannot be trusted to reflect the
+    current state - this is the real staleness risk fallback_to_cache=False
+    exists for, so it alone must still yield None instead of falling back
+    to get_setting_value()."""
+    with patch.object(helper, "_read_app_conf_override", return_value={}), \
+         patch.object(helper, "read_config_file", side_effect=OSError("boom")), \
          patch.object(helper, "get_setting_value") as mock_fallback:
         values = helper.get_setting_values_fresh(
             ["SETPWD_enable_password"],

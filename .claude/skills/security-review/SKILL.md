@@ -12,13 +12,13 @@ Before merging (or as an independent-review brief for) any change touching: `ser
 ## Standing discipline
 
 - Read the actual current code at the cited location before accepting or rejecting a claim - never reason from a comment, docstring, or an earlier review's own quoted snippet alone.
-- Live-verify where practical: restart the backend to pick up a code change (a running process never does this on its own), flip the real setting via `app.conf`, and confirm the behavior with a real `curl`/cookie-jar request rather than trusting a unit-mocked assertion alone - several real, exploitable gaps in this codebase were only ever caught by actually exercising the live path, not by reading the code or the tests.
-- For a finding that claims a test is too weak to catch a bug, prove it: make the described-as-undetectable change for real, rerun, confirm the test actually goes red, then revert. Don't accept or reject the claim on reasoning alone.
+- Live-verify where practical: restart the backend to pick up a code change (a running process never does this on its own), flip the real setting via `app.conf`, and confirm the behavior with a real `curl`/cookie-jar request rather than trusting a unit-mocked assertion alone.
+- For a finding that claims a test is too weak to catch a bug, prove it: make the described-as-undetectable change for real and rerun. If the test stays green despite the injected bug, the finding is confirmed - the test really is too weak. If it goes red, the finding is refuted. Either way, revert the change afterward. Don't accept or reject the claim on reasoning alone.
 - Report CONFIRMED (verified against current code, ideally live) separately from SUSPECTED (plausible, not yet verified) - don't blur the two.
 
 ## Bug classes to check for specifically
 
-Each one below is a real gap found and fixed in this codebase, not a hypothetical - check the current diff/code against each one explicitly, don't just scan for whether the code "looks secure."
+Check the current diff/code against each bug class below explicitly - don't just scan for whether the code "looks secure."
 
 1. **Independent reads of related settings (TOCTOU).** If one decision depends on more than one setting (e.g. "is credential-checking required" = `SETPWD_enable_password` OR `LDAP_enabled`), check whether they're read from a single snapshot or via separate calls. Two independent reads straddling a settings save can combine an old value for one with a new value for the other, producing an answer neither the pre- nor post-save configuration would give. Fix pattern in this codebase: `get_setting_values_fresh()` (`server/helper.py`), one `app.conf` read for the whole batch.
 

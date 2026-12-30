@@ -135,10 +135,26 @@ def test_policy_check_runs_before_the_protection_required_branch():
     skipped), letting it silently reappear valid again if protection is
     later re-enabled to a policy whose fingerprint happens to match what
     was stamped before."""
-    text = _security_php_text()
+    text = _strip_php_comments(_security_php_text())
     check_pos = text.index("unset($_SESSION['login'])")
     branch_pos = text.index("if ($nax_WebProtection == 'true')")
     assert check_pos < branch_pos, "the invalidation check must run before (outside) the protection-required branch, not inside it"
+
+
+def test_a_commented_out_unset_fails_the_ordering_test():
+    """The exact failure mode an unstripped substring/position check has:
+    commenting out the real unset() call must make the ordering assertion
+    fail (or error, since the text to find is gone entirely), not keep
+    passing just because the dead text still sits before the branch
+    position-wise - same discipline as the sibling mismatch-comparison
+    negative control in this file."""
+    disabled = _strip_php_comments("""
+        if (isset($_SESSION['login']) && $_SESSION['login'] == 1) {
+            // unset($_SESSION['login']);
+        }
+        if ($nax_WebProtection == 'true') {
+    """)
+    assert "unset($_SESSION['login'])" not in disabled
 
 
 def test_policy_check_unsets_login_on_a_fingerprint_mismatch():

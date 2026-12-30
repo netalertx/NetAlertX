@@ -30,12 +30,13 @@ docker exec <CONTAINER_ID> python3 -c "from helper import get_setting_value; pri
 You can also check the runtime config file:
 
 ```bash
-docker exec <CONTAINER_ID> grep API_TOKEN "$NETALERTX_CONFIG/app.conf"  # defaults to /data/config/app.conf
+docker exec <CONTAINER_ID> sh -c 'grep API_TOKEN "$NETALERTX_CONFIG/app.conf"'  # expands inside the container; defaults to /data/config/app.conf
 ```
 
 ## Rotate / Generate a new token 🔁
-- Preferred: Use the web UI (Settings / General, `API_TOKEN`'s own category per `server/initialise.py`) and click **Generate** - this only fills the field client-side (`generateApiToken()` in `front/js/ui_components.js`); it is not persisted until you click **Save** on the settings page.
-- Manual: Edit `$NETALERTX_CONFIG/app.conf` (`/data/config/app.conf` by default) and restart the backend if required (use the existing devcontainer service tasks).
+- **Check for `APP_CONF_OVERRIDE` first.** If the container's `APP_CONF_OVERRIDE` env var sets `API_TOKEN`, neither method below actually rotates it: the entrypoint rewrites `app_conf_override.json` from that env var on every container start (`install/production-filesystem/entrypoint.d/35-apply-conf-override.sh`), and `importConfigs()` applies it with `ccd(..., forceDefault=True)` (`server/initialise.py`), which always wins over whatever is in `app.conf` - a plain `docker restart` reuses the same environment and silently restores the old token. Change the value in the container's own definition (env var/compose file/secret) and recreate the container (not just restart it) instead.
+- Preferred (when `API_TOKEN` isn't set via `APP_CONF_OVERRIDE`): Use the web UI (Settings / General, `API_TOKEN`'s own category per `server/initialise.py`) and click **Generate** - this only fills the field client-side (`generateApiToken()` in `front/js/ui_components.js`); it is not persisted until you click **Save** on the settings page.
+- Manual (same caveat applies): Edit `$NETALERTX_CONFIG/app.conf` (`/data/config/app.conf` by default) and restart the backend if required (use the existing devcontainer service tasks).
 - After rotation: verify the value with `get_setting_value('API_TOKEN')` and update any clients or sync nodes to use the new token.
 
 ## Session-cookie auth (the `newui/` browser path) 🍪

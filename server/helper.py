@@ -286,14 +286,25 @@ def _fresh_value_from_snapshot(key, overrides, config_values, read_failed, defau
 
     Otherwise uses *config_values* (app.conf's own direct-read snapshot,
     already correctly typed since app.conf is valid Python source) if
-    *key* is present there and the read didn't fail. For a key genuinely
-    absent from that snapshot, or if *read_failed*: falls back to
-    get_setting_value(key, default, use_cache=use_cache) when
-    *fallback_to_cache* is True (the same degraded behavior a caller
-    using use_cache=False already had before this function existed, not
-    a new risk) - or returns None when it's False, for a caller where a
-    stale cached guess would be actively wrong, not just less fresh (see
-    get_setting_values_fresh()'s own fallback_to_cache parameter).
+    *key* is present there and the read didn't fail.
+
+    A key genuinely absent from a *successfully* read app.conf (e.g.
+    LDAP_enabled/SETPWD_enable_password on a fresh install - back/app.conf's
+    own template ships with neither line present at all) is not a staleness
+    risk the way a failed read is: the file was read completely, so "this
+    key isn't set" is the real, current answer, not a stale guess. That case
+    always falls back to get_setting_value(key, default, use_cache=use_cache)
+    regardless of *fallback_to_cache* - the same source _policy_fingerprint()
+    already uses at issuance, so the two stay consistent. Returning None here
+    instead would fail every security-critical caller closed on any
+    installation that has never saved these settings even once.
+
+    *fallback_to_cache* only gates the other case: *read_failed* (the file
+    itself couldn't be read/parsed, e.g. mid-rewrite truncation) - there,
+    falling back to a cached value really could be stale relative to
+    whatever change is in flight, so a caller comparing against the
+    genuinely current policy passes fallback_to_cache=False to get None
+    instead of a guess (see get_setting_values_fresh()'s own docstring).
     """
     if key in overrides:
         raw = overrides[key]
@@ -304,7 +315,7 @@ def _fresh_value_from_snapshot(key, overrides, config_values, read_failed, defau
         return setting_value_to_python_type(setting["setType"], raw_text, skip_textarea_decode=True)
     if not read_failed and key in config_values:
         return config_values[key]
-    if not fallback_to_cache:
+    if read_failed and not fallback_to_cache:
         return None
     return get_setting_value(key, default, use_cache=use_cache)
 
@@ -330,20 +341,25 @@ def get_setting_values_fresh(keys, defaults=None, use_cache=True, fallback_to_ca
     *defaults* is an optional {key: default} mapping (keys not present
     default to "", matching get_setting_value_fresh()'s own default).
 
-    *fallback_to_cache*, when False, returns None for a key that can't be
-    resolved from the override or a direct app.conf read, instead of
-    falling through to get_setting_value()'s own conf.mySettings-backed
-    cache. Needed by a caller comparing "the policy right now" against a
-    value recorded earlier (e.g. a session's issuance-time policy
-    fingerprint): the cache fallback is the right behavior for an
-    ordinary read (some current answer beats none), but wrong there - the
-    fallback can return a stale cached value, and the direct read is most
-    likely to fail during the exact narrow window app.conf is being
-    rewritten by the same settings save whose effect the comparison is
-    trying to detect, when that stale value is most likely to be the
-    *old*, pre-save state. A None lets such a caller fail closed on
-    uncertainty instead of silently treating "can't currently tell" as
-    "unchanged".
+    *fallback_to_cache*, when False, returns None for a key whose direct
+    app.conf read genuinely *failed* (the file itself couldn't be
+    read/parsed), instead of falling through to get_setting_value()'s own
+    conf.mySettings-backed cache. Needed by a caller comparing "the policy
+    right now" against a value recorded earlier (e.g. a session's
+    issuance-time policy fingerprint): the cache fallback is the right
+    behavior for an ordinary read (some current answer beats none), but
+    wrong there - the fallback can return a stale cached value, and the
+    direct read is most likely to fail during the exact narrow window
+    app.conf is being rewritten by the same settings save whose effect the
+    comparison is trying to detect, when that stale value is most likely
+    to be the *old*, pre-save state. A None lets such a caller fail closed
+    on uncertainty instead of silently treating "can't currently tell" as
+    "unchanged". This does *not* apply to a key that's simply absent from
+    an otherwise successfully-read app.conf (never written, not stale) -
+    that always resolves through get_setting_value() regardless of
+    *fallback_to_cache*, or every security-critical caller would fail
+    closed permanently on any installation that's never saved that
+    setting even once.
 
     Returns a dict of key -> value, one entry per *keys*.
     """

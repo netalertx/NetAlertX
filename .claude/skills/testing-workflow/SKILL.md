@@ -19,17 +19,18 @@ If this directory does not exist, you are likely on the host machine - load the 
 
 ## 1. Check for Pre-Existing Failures First
 
-Before attributing any failure to your own changes, see what was already broken:
+Before making any edits, run the baseline once - at the same scope you're about to work in (the full suite by default, or the narrower scope if the user asked for fast/specific tests) - and record the result:
 
 ```bash
 cd /workspaces/NetAlertX; pytest test/ --tb=no -q 2>&1 | tail -20
+# or, for a narrower request: pytest test/<path_to_test> --tb=no -q 2>&1 | tail -20
 ```
 
-Do not fix pre-existing failures unless that is the explicit goal.
+Compare failures after your change against this recorded baseline, not a fresh re-run - a working tree mid-edit can already contain your own changes, so re-running instead of comparing against what you recorded before touching anything risks mislabeling a regression you just introduced as "pre-existing." Do not fix pre-existing failures unless that is the explicit goal.
 
 ## 2. Full Test Suite (default)
 
-Unless the user explicitly asks for "fast"/"quick" tests, run the full suite. Don't optimize for time — comprehensive coverage is the priority.
+Unless the user explicitly asks for "fast"/"quick" tests, run the full suite. Don't optimize for time - comprehensive coverage is the priority.
 
 ```bash
 cd /workspaces/NetAlertX; pytest test/
@@ -54,8 +55,8 @@ cd /workspaces/NetAlertX; pytest test/<path_to_test>
 ## PYTHONPATH
 
 Pre-configured with:
-- `/app` — primary location where Python runs in production
-- `/app/server`, `/app/server/plugins` — symlinks to `/workspaces/NetAlertX/server[/plugins]`
+- `/app` - primary location where Python runs in production
+- `/app/server`, `/app/server/plugins` - symlinks to `/workspaces/NetAlertX/server[/plugins]`
 - `/opt/venv/lib/pythonX.Y/site-packages`, `/usr/lib/pythonX.Y/site-packages`
 - `/workspaces/NetAlertX`, `/workspaces/NetAlertX/server`, `/workspaces/NetAlertX/test`
 
@@ -74,7 +75,7 @@ Use the retrieved token for any subsequent authenticated API/test calls.
 ### Troubleshooting 403 Forbidden / empty token
 
 1. Confirm the server is running; re-run `setup.sh` if needed.
-2. Verify config loaded: `cat /data/config/app.conf`, or `get_setting_value("API_TOKEN")` returns non-empty.
+2. Verify config loaded: `cat "$NETALERTX_CONFIG/app.conf"` (defaults to `/data/config/app.conf`), or `get_setting_value("API_TOKEN")` returns non-empty.
 
 ## Docker Test Image
 
@@ -93,13 +94,13 @@ modules (`conf`, `helper`, `models.notification_instance`, etc.) via
 `sys.modules[name] = fake_module` so the plugin script can be imported standalone,
 outside the container. Because `sys.modules` is a single process-wide cache shared
 by the whole pytest session, a fake module inserted by one test file silently
-shadows the real module for every other test file collected afterwards — pytest
+shadows the real module for every other test file collected afterwards - pytest
 imports all test files during collection, before any test runs, so this can happen
 regardless of alphabetical/directory order.
 
 Symptom: `AttributeError: <module 'models.notification_instance'> does not have
 the attribute 'get_setting_value'` (or similar) in an unrelated test file, where
-the module repr has no `from '<path>'` suffix — a giveaway that a stub, not the
+the module repr has no `from '<path>'` suffix - a giveaway that a stub, not the
 real module, was resolved.
 
 Fix pattern: track which module names your stub actually inserted, and pop them

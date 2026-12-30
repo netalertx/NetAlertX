@@ -51,6 +51,8 @@ Procedural knowledge lives in `.github/skills/`. Load the appropriate skill when
 | `process_plugin_events()`/`execute_plugin()`, idsHash collision resolution, SYNC backlog relay | `plugin-reconciliation` |
 | Write a PRD, design doc, or feature proposal | `prd-writing` |
 | Run a multi-step, multi-unit migration (frontend rewrite, dependency upgrade, schema migration) | `phased-migration` |
+| Find, rotate, or debug API tokens and auth issues (401/403) | `authentication` |
+| Adversarial review of auth/session/CORS/settings-gating changes | `security-review` |
 
 ## Execution Protocol
 

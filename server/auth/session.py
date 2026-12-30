@@ -370,6 +370,13 @@ def _policy_fingerprint_or_none() -> Optional[str]:
     match. fallback_to_cache=False means a None here instead, so
     validate_session() can fail closed rather than guess the policy
     still matches.
+
+    This only affects a genuine read failure, not a key that's simply
+    never been written to app.conf (the normal state for LDAP_enabled on
+    an install that's never touched LDAP settings) - get_setting_values_fresh()
+    still resolves that case to its real registered default regardless of
+    fallback_to_cache, so this never returns None just because a setting
+    was never saved.
     """
     values = get_setting_values_fresh(["SETPWD_enable_password", "LDAP_enabled"], fallback_to_cache=False)
     if values["SETPWD_enable_password"] is None or values["LDAP_enabled"] is None:
