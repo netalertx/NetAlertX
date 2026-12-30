@@ -1031,7 +1031,9 @@ class DeviceInstance:
         return result
 
     def copyDevice(self, mac_from, mac_to):
-        """Copy a device entry from one MAC to another."""
+        """Copy a device entry from one MAC to another, replacing an existing
+        target. The copy keeps the target's devGUID, or gets a new one if there
+        was no target or its GUID was empty or shared with another device."""
         conn = get_temp_db_connection()
         cur = conn.cursor()
 
@@ -1045,8 +1047,26 @@ class DeviceInstance:
                 (mac_from,),
             )
 
-            # Update temporary table to target MAC
-            cur.execute("UPDATE temp_devices SET devMac = ?", (mac_to,))
+            # The copy must not share the source's GUID
+            cur.execute(
+                """
+                SELECT devGUID FROM Devices AS target
+                WHERE devMac = ?
+                  AND NOT EXISTS (
+                      SELECT 1 FROM Devices AS other
+                      WHERE other.devGUID = target.devGUID
+                        AND other.devMac != target.devMac
+                  )
+                """,
+                (mac_to,),
+            )
+            target = cur.fetchone()
+            target_guid = (target and target["devGUID"]) or str(uuid.uuid4())
+
+            # Update temporary table to target MAC and GUID
+            cur.execute(
+                "UPDATE temp_devices SET devMac = ?, devGUID = ?", (mac_to, target_guid)
+            )
 
             # Delete previous entry with target MAC
             cur.execute("DELETE FROM Devices WHERE devMac = ?", (mac_to,))

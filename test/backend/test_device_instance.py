@@ -5,11 +5,13 @@ Covers:
   - DeviceInstance.getAllByName()
   - DeviceInstance.getByMac()
   - DeviceInstance.getAllByMacs()
+  - DeviceInstance.copyDevice()
 """
 
 import sys
 import os
 import unittest
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "server"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -140,6 +142,77 @@ class TestGetAllByMacs(unittest.TestCase):
         inst = self._instance()
         result = inst.getAllByMacs(["aa:bb:cc:dd:ee:01", "", None])
         self.assertEqual(set(result.keys()), {"aa:bb:cc:dd:ee:01"})
+
+
+class TestCopyDevice(unittest.TestCase):
+    """devGUID identifies one device: workflows, updateField() and delete()
+    address devices by it, so a copy must never end up with the GUID of the
+    device it was copied from."""
+
+    SOURCE = "aa:bb:cc:dd:ee:01"
+    TARGET = "aa:bb:cc:dd:ee:02"
+
+    def setUp(self):
+        """One source device, and an instance working on the in-memory DB."""
+        from models.device_instance import DeviceInstance
+
+        self.conn = make_db()
+        self._insert(self.SOURCE, "guid-source", "source")
+        self.inst = DeviceInstance()
+        patcher = patch(
+            "models.device_instance.get_temp_db_connection",
+            return_value=Mock(wraps=self.conn, close=Mock()),
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _insert(self, mac, guid, name):
+        """Insert a device with the given MAC, GUID and name."""
+        insert_device_from_dict(self.conn, make_device_dict(mac, devGUID=guid, devName=name))
+
+    def _device(self, mac):
+        """Return (devGUID, devName) of the given MAC."""
+        row = self.conn.execute(
+            "SELECT devGUID, devName FROM Devices WHERE devMac = ?", (mac,)
+        ).fetchone()
+        return row["devGUID"], row["devName"]
+
+    def test_copy_to_new_mac_gets_its_own_guid(self):
+        result = self.inst.copyDevice(self.SOURCE, self.TARGET)
+
+        self.assertTrue(result["success"])
+        guid, name = self._device(self.TARGET)
+        self.assertEqual(name, "source")
+        self.assertTrue(guid)
+        self.assertNotEqual(guid, "guid-source")
+        self.assertEqual(self._device(self.SOURCE), ("guid-source", "source"))
+
+    def test_copy_onto_existing_device_keeps_the_target_guid(self):
+        """History and workflow events of the target refer to its GUID."""
+        self._insert(self.TARGET, "guid-target", "target")
+
+        self.inst.copyDevice(self.SOURCE, self.TARGET)
+
+        self.assertEqual(self._device(self.TARGET), ("guid-target", "source"))
+
+    def test_copy_onto_device_without_usable_guid_gets_a_new_one(self):
+        """An empty GUID, or one shared with the source by an earlier copy, is
+        not kept."""
+        for unusable in ("", None, "guid-source"):
+            with self.subTest(target_guid=unusable):
+                self.conn.execute("DELETE FROM Devices WHERE devMac = ?", (self.TARGET,))
+                self._insert(self.TARGET, unusable, "target")
+
+                self.inst.copyDevice(self.SOURCE, self.TARGET)
+
+                guid, _ = self._device(self.TARGET)
+                self.assertTrue(guid)
+                self.assertNotEqual(guid, "guid-source")
+
+    def test_copy_onto_itself_keeps_the_guid(self):
+        self.inst.copyDevice(self.SOURCE, self.SOURCE)
+
+        self.assertEqual(self._device(self.SOURCE), ("guid-source", "source"))
 
 
 if __name__ == "__main__":
