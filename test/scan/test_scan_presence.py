@@ -298,6 +298,7 @@ class TestNewConnectionsNoOrphanForCreatesDeviceZero:
 
 
 def test_snapshot_only_writes_changed_sessions(scan_db):
+    """Skip unchanged session rows and preserve outer transaction rollback."""
     scan_db.isolation_level = None
     db = DummyDB(scan_db)
     insert_pending_event(scan_db, MAC, "Disconnected", 120)
@@ -322,6 +323,7 @@ def test_snapshot_only_writes_changed_sessions(scan_db):
 
 
 def test_snapshot_removes_only_the_duplicate_session(scan_db):
+    """Remove only the redundant copy when Sessions contains duplicate rows."""
     scan_db.isolation_level = None
     insert_pending_event(scan_db, MAC, "Connected", 60)
     scan_db.execute("INSERT INTO Sessions SELECT * FROM Convert_Events_to_Sessions")
@@ -334,6 +336,7 @@ def test_snapshot_removes_only_the_duplicate_session(scan_db):
 
 
 def test_same_value_updates_source_only_once(scan_db):
+    """Update source attribution once when value matches and skip repeat writes."""
     scan_db.isolation_level = None
     db = DummyDB(scan_db)
     insert_device_from_dict(scan_db, make_device_dict(MAC, devName="router", devNameSource="NEWDEV"))

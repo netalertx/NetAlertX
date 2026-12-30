@@ -271,8 +271,10 @@ def update_sync_hub_node(db):
 
 
 def _in_transaction(func):
+    """Wrap a scan-handling function so its DB writes execute in one transaction."""
     @wraps(func)
     def wrapper(db):
+        """Run ``func(db)`` inside a write transaction on ``db.sql.connection``."""
         with write_transaction(db.sql.connection):
             return func(db)
     return wrapper

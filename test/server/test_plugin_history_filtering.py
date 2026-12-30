@@ -63,6 +63,7 @@ class TestHistoryOnlyRecordsChanges:
 
     @pytest.mark.parametrize("nested", [False, True])
     def test_history_failure_rolls_back_objects(self, plugin_db, monkeypatch, nested):
+        """Roll back plugin objects on history insert failure without closing outer transactions."""
         db, conn = plugin_db
         conn.isolation_level = None
         monkeypatch.setattr("plugin.get_setting_value", _no_report_on)
