@@ -1031,33 +1031,78 @@ class DeviceInstance:
         return result
 
     def copyDevice(self, mac_from, mac_to):
-        """Copy a device entry from one MAC to another."""
+        """Copy all values of a device to another MAC, except its devGUID. An
+        existing target is updated and keeps its devGUID, unless that is empty or
+        shared with another device. In that case, and if there is no target, the
+        copy gets a new devGUID. A target above the source in the network keeps
+        its devParent* fields as well. A device copied onto itself keeps any
+        devGUID that is not empty."""
         conn = get_temp_db_connection()
         cur = conn.cursor()
 
         try:
-            # Drop temporary table if exists
-            cur.execute("DROP TABLE IF EXISTS temp_devices")
-
-            # Create temporary table with source device
             cur.execute(
-                "CREATE TABLE temp_devices AS SELECT * FROM Devices WHERE devMac = ?",
-                (mac_from,),
+                """
+                SELECT devGUID, EXISTS (
+                    SELECT 1 FROM Devices AS other
+                    WHERE other.devGUID = target.devGUID
+                      AND other.devMac != target.devMac
+                ) AS guidIsShared
+                FROM Devices AS target
+                WHERE devMac = ?
+                """,
+                (mac_to,),
             )
+            target = cur.fetchone()
+            is_same_device = mac_from.lower() == mac_to.lower()
+            if target and target["devGUID"] and (is_same_device or not target["guidIsShared"]):
+                guid = target["devGUID"]
+            else:
+                guid = str(uuid.uuid4())
 
-            # Update temporary table to target MAC
-            cur.execute("UPDATE temp_devices SET devMac = ?", (mac_to,))
+            cur.execute("SELECT * FROM Devices LIMIT 0")
+            columns = [
+                col[0] for col in cur.description if col[0] not in ("devMac", "devGUID")
+            ]
 
-            # Delete previous entry with target MAC
-            cur.execute("DELETE FROM Devices WHERE devMac = ?", (mac_to,))
+            if target:
+                # A target above the source in the network keeps its own parent, or
+                # it would end up below itself
+                cur.execute(
+                    """
+                    WITH RECURSIVE parents(mac) AS (
+                        SELECT devParentMAC FROM Devices WHERE devMac = ?
+                        UNION
+                        SELECT Devices.devParentMAC FROM Devices
+                        JOIN parents ON Devices.devMac = parents.mac
+                    )
+                    SELECT 1 FROM parents WHERE LOWER(mac) = LOWER(?)
+                    """,
+                    (mac_from, mac_to),
+                )
+                if cur.fetchone():
+                    columns = [col for col in columns if not col.startswith("devParent")]
 
-            # Insert new entry from temporary table
-            cur.execute(
-                "INSERT INTO Devices SELECT * FROM temp_devices WHERE devMac = ?", (mac_to,)
-            )
-
-            # Drop temporary table
-            cur.execute("DROP TABLE temp_devices")
+                # Not DELETE and INSERT: the delete event would carry the GUID that
+                # the copy keeps, so workflows for deleted devices would act on it
+                values = ", ".join(f"{col} = source.{col}" for col in columns)
+                cur.execute(
+                    f"""
+                    UPDATE Devices SET devGUID = ?, {values}
+                    FROM Devices AS source
+                    WHERE Devices.devMac = ? AND source.devMac = ?
+                    """,
+                    (guid, mac_to, mac_from),
+                )
+            else:
+                values = ", ".join(columns)
+                cur.execute(
+                    f"""
+                    INSERT INTO Devices (devMac, devGUID, {values})
+                    SELECT ?, ?, {values} FROM Devices WHERE devMac = ?
+                    """,
+                    (mac_to, guid, mac_from),
+                )
 
             conn.commit()
             return {
