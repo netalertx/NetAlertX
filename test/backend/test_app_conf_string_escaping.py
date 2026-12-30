@@ -226,11 +226,52 @@ def _can_bind_mount():
         if mounted:
             subprocess.run(["sudo", "-n", "umount", str(dst)], capture_output=True, timeout=10)
         return mounted
-    except OSError:
+    except (OSError, subprocess.SubprocessError):
         return False
     finally:
         src.unlink(missing_ok=True)
-        dst.unlink(missing_ok=True)
+        try:
+            dst.unlink(missing_ok=True)
+        except OSError:
+            # A timed-out umount can leave dst still mounted - unlinking a
+            # bind-mounted file's own directory entry fails EBUSY, same
+            # reason rename() fails in the test this probe gates.
+            pass
+
+
+def test_can_bind_mount_survives_a_subprocess_timeout(monkeypatch):
+    """A hung mount/umount call raises subprocess.TimeoutExpired, which is
+    not an OSError - _can_bind_mount() runs inside a skipif decorator
+    argument, so letting that escape would fail this whole module's
+    collection instead of just skipping the gated test."""
+    def _timeout(*args, **kwargs):
+        raise subprocess.TimeoutExpired(cmd="mount", timeout=10)
+
+    monkeypatch.setattr(subprocess, "run", _timeout)
+    assert _can_bind_mount() is False
+
+
+def test_can_bind_mount_tolerates_a_busy_destination_during_cleanup(monkeypatch):
+    """If umount itself timed out, dst can still be an active mount point -
+    unlinking it then raises OSError (EBUSY), which must not escape the
+    cleanup path and mask the real (timeout) failure."""
+    def _mount_succeeds_umount_hangs(cmd, **kwargs):
+        if cmd[1:3] == ["-n", "umount"]:
+            raise subprocess.TimeoutExpired(cmd=cmd, timeout=10)
+        return subprocess.CompletedProcess(cmd, returncode=0)
+
+    monkeypatch.setattr(subprocess, "run", _mount_succeeds_umount_hangs)
+
+    real_unlink = Path.unlink
+
+    def _busy_unlink(self, missing_ok=False):
+        if self.suffix == ".dst":
+            raise OSError(16, "Device or resource busy")
+        return real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", _busy_unlink)
+
+    assert _can_bind_mount() is False
 
 
 @pytest.mark.skipif(not _can_bind_mount(), reason="passwordless bind-mount not available in this environment")
