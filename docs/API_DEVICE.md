@@ -137,7 +137,7 @@ Manage a **single device** by its MAC address. Operations include retrieval, upd
 ## 6. Copy Device Data
 
 * **POST** `/device/copy`
-  Copy all data from one device to another, except the `devGUID`. If a device exists with `macTo`, it is replaced but keeps its `devGUID`; otherwise the copy gets a new one.
+  Copy all data from one device to another, except the `devGUID`. If a device exists with `macTo`, it is overwritten but keeps its `devGUID`, unless that is empty or shared with another device. In that case, and if there is no such device, the copy gets a new `devGUID`.
 
 **Request Body**:
 

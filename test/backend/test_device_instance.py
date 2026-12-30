@@ -17,6 +17,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "server")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from db_test_helpers import make_db, make_device_dict, insert_device_from_dict
+from models.device_instance import DeviceInstance  # noqa: E402
+from workflows.app_events import AppEvent_obj  # noqa: E402
 
 
 class TestGetAllByName(unittest.TestCase):
@@ -154,8 +156,6 @@ class TestCopyDevice(unittest.TestCase):
 
     def setUp(self):
         """One source device, and an instance working on the in-memory DB."""
-        from models.device_instance import DeviceInstance
-
         self.conn = make_db()
         self._insert(self.SOURCE, "guid-source", "source")
         self.inst = DeviceInstance()
@@ -166,9 +166,9 @@ class TestCopyDevice(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def _insert(self, mac, guid, name):
-        """Insert a device with the given MAC, GUID and name."""
-        insert_device_from_dict(self.conn, make_device_dict(mac, devGUID=guid, devName=name))
+    def _insert(self, mac, guid, name, **fields):
+        """Insert a device with the given MAC, GUID, name and other fields."""
+        insert_device_from_dict(self.conn, make_device_dict(mac, devGUID=guid, devName=name, **fields))
 
     def _device(self, mac):
         """Return (devGUID, devName) of the given MAC."""
@@ -178,6 +178,7 @@ class TestCopyDevice(unittest.TestCase):
         return row["devGUID"], row["devName"]
 
     def test_copy_to_new_mac_gets_its_own_guid(self):
+        """The copy has the values of the source, which stays as it was."""
         result = self.inst.copyDevice(self.SOURCE, self.TARGET)
 
         self.assertTrue(result["success"])
@@ -209,7 +210,48 @@ class TestCopyDevice(unittest.TestCase):
                 self.assertTrue(guid)
                 self.assertNotEqual(guid, "guid-source")
 
+    def test_copy_onto_existing_device_is_no_deletion(self):
+        """A delete event would carry the GUID that the copy keeps, so workflows
+        for deleted devices would act on the copy."""
+        self._insert(self.TARGET, "guid-target", "target")
+        AppEvent_obj(Mock(sql=self.conn.cursor(), commitDB=self.conn.commit))
+
+        self.inst.copyDevice(self.SOURCE, self.TARGET)
+
+        events = self.conn.execute("SELECT appEventType, objectGuid FROM AppEvents")
+        self.assertEqual([tuple(e) for e in events], [("update", "guid-target")])
+
+    def test_copy_onto_existing_device_copies_every_other_field(self):
+        """Only devMac and devGUID stay as they were."""
+        source, target = "aa:bb:cc:dd:ee:03", self.TARGET
+        self._insert(source, "guid-3", "switch", devVendor="Acme", devFavorite=1, devParentMAC="internet")
+        self._insert(target, "guid-target", "target", devComments="old")
+
+        self.inst.copyDevice(source, target)
+
+        rows = [
+            dict(self.conn.execute("SELECT * FROM Devices WHERE devMac = ?", (mac,)).fetchone())
+            for mac in (source, target)
+        ]
+        self.assertEqual({**rows[0], "devMac": target, "devGUID": "guid-target"}, rows[1])
+
+    def test_copy_onto_a_parent_of_the_source_keeps_its_parent(self):
+        """Otherwise the target would end up below itself in the network."""
+        switch, laptop = "aa:bb:cc:dd:ee:03", "aa:bb:cc:dd:ee:04"
+        self._insert(self.TARGET, "guid-router", "router", devParentMAC="internet")
+        self._insert(switch, "guid-switch", "switch", devParentMAC=self.TARGET)
+        self._insert(laptop, "guid-laptop", "laptop", devParentMAC=switch)
+
+        for source in (switch, laptop):
+            with self.subTest(source=source):
+                self.inst.copyDevice(source, self.TARGET)
+
+                parents = dict(self.conn.execute("SELECT devMac, devParentMAC FROM Devices").fetchall())
+                self.assertEqual(parents[self.TARGET], "internet")
+                self.assertEqual(parents[switch], self.TARGET)
+
     def test_copy_onto_itself_keeps_the_guid(self):
+        """Source and target can be the same device."""
         self.inst.copyDevice(self.SOURCE, self.SOURCE)
 
         self.assertEqual(self._device(self.SOURCE), ("guid-source", "source"))
