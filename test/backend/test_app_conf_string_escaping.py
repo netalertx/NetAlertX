@@ -14,7 +14,9 @@ import os
 import shutil
 import stat
 import subprocess
+import tempfile
 import warnings
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -120,6 +122,170 @@ def parse_app_conf(source):
     conf = {}
     exec(code, {"__builtins__": {}}, conf)
     return conf
+
+
+def test_write_file_fully_rejects_a_short_write():
+    """writeFileFully() (util.php) must not treat a short write as success.
+
+    fwrite()'s return value is the byte count actually written, not a
+    boolean - checking only `!== false` (the pre-fix check) accepts a
+    short write silently, the same way checking only `fclose()`'s absence
+    of a thrown error would miss a deferred flush-to-disk failure that
+    only surfaces at close time. A custom stream wrapper simulates a
+    write that always reports exactly half the requested bytes, so this
+    is independent of real disk/filesystem conditions.
+    """
+    runner = """
+class ShortWriteStream {
+    public $context;
+    public function stream_open($path, $mode, $options, &$opened_path) { return true; }
+    public function stream_write($data) { return (int) floor(strlen($data) / 2); }
+    public function stream_flush() { return true; }
+    public function stream_close() { return true; }
+    public function stream_stat() { return []; }
+    public function url_stat($path, $flags) { return []; }
+}
+stream_wrapper_register('shortwrite', 'ShortWriteStream');
+if (!function_exists('apache_request_headers')) { function apache_request_headers() { return []; } }
+$_SERVER['DOCUMENT_ROOT'] = $argv[1];
+$_SERVER['HTTP_HOST'] = 'localhost';
+$_SERVER['REQUEST_URI'] = '/php/server/util.php';
+session_start();
+$_SESSION['csrf_token'] = 'x';
+require $argv[1] . '/php/server/util.php';
+var_dump(writeFileFully('shortwrite://fake', 'a string long enough that half of it is not all of it'));
+"""
+    with _temp_php_env() as (config_dir, api_dir, session_dir):
+        env = dict(os.environ, NETALERTX_CONFIG=str(config_dir), NETALERTX_API=str(api_dir))
+        result = subprocess.run(
+            [PHP_BIN, "-d", f"session.save_path={session_dir}", "-r", runner, str(FRONT_DIR)],
+            capture_output=True, text=True, env=env, timeout=30,
+        )
+    assert "bool(false)" in result.stdout, result.stdout + result.stderr
+
+
+def test_write_file_fully_accepts_a_complete_write():
+    """The ordinary case: a full write to a real file must still succeed,
+    restricted to the requested mode, with the exact content intact -
+    confirms the stricter byte-count/fclose checks don't also reject
+    legitimate writes."""
+    runner = """
+if (!function_exists('apache_request_headers')) { function apache_request_headers() { return []; } }
+$_SERVER['DOCUMENT_ROOT'] = $argv[1];
+$_SERVER['HTTP_HOST'] = 'localhost';
+$_SERVER['REQUEST_URI'] = '/php/server/util.php';
+session_start();
+$_SESSION['csrf_token'] = 'x';
+require $argv[1] . '/php/server/util.php';
+$path = $argv[2];
+$ok = writeFileFully($path, 'a normal, complete write', 0600);
+var_dump($ok);
+var_dump(file_get_contents($path));
+var_dump(fileperms($path) & 0777);
+"""
+    with _temp_php_env() as (config_dir, api_dir, session_dir):
+        target = config_dir / "normal_write_test.txt"
+        env = dict(os.environ, NETALERTX_CONFIG=str(config_dir), NETALERTX_API=str(api_dir))
+        result = subprocess.run(
+            [PHP_BIN, "-d", f"session.save_path={session_dir}", "-r", runner, str(FRONT_DIR), str(target)],
+            capture_output=True, text=True, env=env, timeout=30,
+        )
+    assert "bool(true)" in result.stdout, result.stdout + result.stderr
+    assert 'string(24) "a normal, complete write"' in result.stdout
+    assert "int(384)" in result.stdout  # 0600 in decimal
+
+
+@contextmanager
+def _temp_php_env():
+    """Create and tear down a minimal config/api/session directory set
+    with a seeded app.conf, the same shape save_settings() builds -
+    shared by the writeFileFully() tests above, which need the real
+    require chain (globals.php -> security.php -> util.php) but not a
+    full savesettings dispatch."""
+    with tempfile.TemporaryDirectory() as root:
+        root = Path(root)
+        config_dir, api_dir, session_dir = root / "config", root / "api", root / "session"
+        for folder in (config_dir, api_dir, session_dir):
+            folder.mkdir()
+        (config_dir / "app.conf").write_text(SEED_APP_CONF)
+        yield config_dir, api_dir, session_dir
+
+
+def _can_bind_mount():
+    """True if this environment can create and tear down a bind mount
+    without a password prompt - not available in every CI/sandbox."""
+    probe = Path("/tmp") / f"bindmount_probe_{os.getpid()}"
+    src, dst = probe.with_suffix(".src"), probe.with_suffix(".dst")
+    try:
+        src.write_text("x")
+        dst.write_text("x")
+        mounted = subprocess.run(
+            ["sudo", "-n", "mount", "--bind", str(src), str(dst)],
+            capture_output=True, timeout=10,
+        ).returncode == 0
+        if mounted:
+            subprocess.run(["sudo", "-n", "umount", str(dst)], capture_output=True, timeout=10)
+        return mounted
+    except OSError:
+        return False
+    finally:
+        src.unlink(missing_ok=True)
+        dst.unlink(missing_ok=True)
+
+
+@pytest.mark.skipif(not _can_bind_mount(), reason="passwordless bind-mount not available in this environment")
+def test_save_succeeds_when_app_conf_is_a_single_file_bind_mount(tmp_path):
+    """saveSettings() must keep working on docs/MIGRATION.md's documented
+    single-file mount (`/local_data_dir/config/app.conf:/data/config/app.conf`),
+    not just the recommended directory mount.
+
+    rename() onto a path that is itself a bind-mounted file fails with
+    EBUSY on Linux - confirmed live by mounting a real file this way and
+    attempting the exact rename() the atomic-write path uses, before
+    writing this test - because it requires relinking the destination's
+    own directory entry, which the kernel refuses for an active mount
+    point. The config *directory* isn't a mount point in this deployment
+    shape (only the one file inside it is), so creating the temp file
+    succeeds; only the final rename() onto the mounted file fails. Must
+    fall back to writing that file's content directly in that case, the
+    same way every version before the atomic-write change did - the
+    config directory's own file can still be written through, just not
+    relinked.
+    """
+    config_dir = tmp_path / "config"
+    api_dir = tmp_path / "api"
+    session_dir = tmp_path / "session"
+    for folder in (config_dir, api_dir, session_dir):
+        folder.mkdir()
+
+    host_file = tmp_path / "host_app.conf"
+    host_file.write_text(SEED_APP_CONF)
+    mounted_file = config_dir / "app.conf"
+    mounted_file.write_text(SEED_APP_CONF)
+    subprocess.run(["sudo", "-n", "mount", "--bind", str(host_file), str(mounted_file)], check=True, timeout=10)
+    try:
+        settings = [
+            ["General", "UI_WAIT_FOR_SETTINGS", "boolean", True],
+            ["Test", "S_MOUNT_CHECK", "string", "mounted-ok"],
+        ]
+        env = dict(os.environ, NETALERTX_CONFIG=str(config_dir), NETALERTX_API=str(api_dir))
+        result = subprocess.run(
+            [PHP_BIN, "-d", f"session.save_path={session_dir}", "-d", "display_errors=stderr", "-r", PHP_RUNNER],
+            input=json.dumps({"front": str(FRONT_DIR), "settings": settings}),
+            capture_output=True, text=True, env=env, timeout=60,
+        )
+        assert result.returncode == 0 and '"success":true' in result.stdout, result.stdout + result.stderr
+
+        # The write must have landed through the mount, visible from the
+        # host-side path too, not just diverged onto a new inode the mount
+        # no longer points at.
+        assert "S_MOUNT_CHECK='mounted-ok'" in mounted_file.read_text()
+        assert "S_MOUNT_CHECK='mounted-ok'" in host_file.read_text()
+
+        leftover_temp_files = [p.name for p in config_dir.iterdir() if ".tmp-" in p.name]
+        assert leftover_temp_files == [], f"temp file(s) left behind: {leftover_temp_files}"
+    finally:
+        subprocess.run(["sudo", "-n", "umount", str(mounted_file)], timeout=10)
 
 
 def test_save_leaves_no_leftover_temp_file_and_sets_restrictive_permissions(tmp_path):

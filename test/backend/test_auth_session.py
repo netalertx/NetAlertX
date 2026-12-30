@@ -321,6 +321,33 @@ def _set_policy(monkeypatch, setpwd_enabled, ldap_enabled):
     )
 
 
+def test_validate_sessions_policy_check_never_uses_the_secondary_cache(monkeypatch):
+    """_policy_fingerprint_or_none() (validation) must pass use_cache=False,
+    the same as _policy_fingerprint() (issuance) already does.
+
+    Without it, a key genuinely absent from app.conf still falls through
+    to get_setting_value(key, default, use_cache=use_cache) inside
+    _fresh_value_from_snapshot() - and use_cache=True there means a stale
+    SETTINGS_SECONDARYCACHE entry wins over the correct, current
+    registered default. Concretely: LDAP_enabled was True and got cached;
+    an operator removes the line from app.conf entirely (not just toggles
+    it) so its current authoritative default is False; a validation that
+    reads the stale cached True instead of the real False could accept a
+    session that should now be rejected, or vice versa. This only tests
+    that the *call* passes the right flag - test/server/
+    test_helper_get_setting_value_fresh.py already confirms use_cache=False
+    itself correctly bypasses a stale cache for an absent key."""
+    calls = []
+
+    def recording(keys, defaults=None, use_cache=True, fallback_to_cache=True):
+        calls.append(use_cache)
+        return {k: False for k in keys}
+
+    monkeypatch.setattr(session_mod, "get_setting_values_fresh", recording)
+    session_mod._policy_fingerprint_or_none()
+    assert calls == [False]
+
+
 def test_create_session_embeds_the_current_policy_fingerprint(monkeypatch):
     """The signed payload must actually carry a policy claim - otherwise
     validate_session() has nothing to compare against later."""

@@ -377,8 +377,19 @@ def _policy_fingerprint_or_none() -> Optional[str]:
     still resolves that case to its real registered default regardless of
     fallback_to_cache, so this never returns None just because a setting
     was never saved.
+
+    use_cache=False matters here for the same reason: a key that's absent
+    from app.conf falls through to get_setting_value(), and that call's
+    own SETTINGS_SECONDARYCACHE can still be holding whatever this key's
+    value was *before* an operator removed its line from app.conf
+    entirely - use_cache=True would return that stale cached value
+    instead of the key's real, current registered default. Confirmed live:
+    without this, LDAP_enabled cached as True from an earlier read stays
+    True after the line is deleted from app.conf, even though
+    conf.mySettings (refreshed every main-loop cycle) already correctly
+    reflects the registered default of False.
     """
-    values = get_setting_values_fresh(["SETPWD_enable_password", "LDAP_enabled"], fallback_to_cache=False)
+    values = get_setting_values_fresh(["SETPWD_enable_password", "LDAP_enabled"], use_cache=False, fallback_to_cache=False)
     if values["SETPWD_enable_password"] is None or values["LDAP_enabled"] is None:
         return None
     return f"{int(bool(values['SETPWD_enable_password']))}{int(bool(values['LDAP_enabled']))}"

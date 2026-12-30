@@ -19,6 +19,7 @@ def api_token():
     synthetic_token = "synthetic_mcp_test_token_12345"
 
     def _get_setting(key, *args, **kwargs):
+        """Return the synthetic token/port for API_TOKEN/GRAPHQL_PORT, else delegate to the real get_setting_value()."""
         if key == "API_TOKEN":
             return synthetic_token
         if key == "GRAPHQL_PORT":
