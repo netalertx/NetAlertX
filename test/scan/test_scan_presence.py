@@ -22,6 +22,7 @@ from db_test_helpers import (  # noqa: E402
     insert_device,
     make_device_dict,
     insert_device_from_dict,
+    insert_pending_event,
     minutes_ago,
     DummyDB,
     down_event_macs,
@@ -294,6 +295,56 @@ class TestNewConnectionsNoOrphanForCreatesDeviceZero:
             "scanCreatesDevice=0 must not block a Connected event for a device "
             "that already exists"
         )
+
+
+def test_snapshot_only_writes_changed_sessions(scan_db):
+    scan_db.isolation_level = None
+    db = DummyDB(scan_db)
+    insert_pending_event(scan_db, MAC, "Disconnected", 120)
+    insert_pending_event(scan_db, MAC, "Connected", 60)
+    create_sessions_snapshot(db)
+    assert scan_db.execute("SELECT COUNT(*) FROM Sessions").fetchone()[0] == 2
+
+    before = scan_db.total_changes
+    create_sessions_snapshot(db)
+    assert scan_db.total_changes == before
+
+    scan_db.execute("BEGIN")
+    scan_db.execute("UPDATE Events SET eveAdditionalInfo = 'updated' WHERE eveEventType = 'Connected'")
+    before = scan_db.total_changes
+    create_sessions_snapshot(db)
+    assert scan_db.total_changes - before == 2
+    expected = scan_db.execute("SELECT * FROM Convert_Events_to_Sessions ORDER BY eveDateTimeConnection")
+    actual = scan_db.execute("SELECT * FROM Sessions ORDER BY sesDateTimeConnection")
+    assert list(map(tuple, actual)) == list(map(tuple, expected))
+    scan_db.rollback()
+    assert scan_db.execute("SELECT COUNT(*) FROM Sessions WHERE sesAdditionalInfo = 'updated'").fetchone()[0] == 0
+
+
+def test_snapshot_removes_only_the_duplicate_session(scan_db):
+    scan_db.isolation_level = None
+    insert_pending_event(scan_db, MAC, "Connected", 60)
+    scan_db.execute("INSERT INTO Sessions SELECT * FROM Convert_Events_to_Sessions")
+    scan_db.execute("INSERT INTO Sessions SELECT * FROM Sessions")
+
+    before = scan_db.total_changes
+    create_sessions_snapshot(DummyDB(scan_db))
+    assert scan_db.total_changes - before == 1
+    assert scan_db.execute("SELECT COUNT(*) FROM Sessions").fetchone()[0] == 1
+
+
+def test_same_value_updates_source_only_once(scan_db):
+    scan_db.isolation_level = None
+    db = DummyDB(scan_db)
+    insert_device_from_dict(scan_db, make_device_dict(MAC, devName="router", devNameSource="NEWDEV"))
+    insert_current_scan_row_from_dict(scan_db, make_current_scan_dict(MAC, scanName="router", scanSourcePlugin="ARPSCAN"))
+
+    device_handling.update_devices_data_from_scan(db)
+    assert scan_db.execute("SELECT devNameSource FROM Devices").fetchone()[0] == "ARPSCAN"
+
+    before = scan_db.total_changes
+    device_handling.update_devices_data_from_scan(db)
+    assert scan_db.total_changes == before
 
 
 class TestOnlineToPresenceZeroTransitionClosesSession:

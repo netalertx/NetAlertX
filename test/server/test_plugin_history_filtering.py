@@ -12,6 +12,7 @@ Objects that are watched-not-changed or already missing should NOT generate
 history entries.
 """
 
+import sqlite3
 import sys
 import os
 
@@ -59,6 +60,22 @@ def plugin_db():
 
 class TestHistoryOnlyRecordsChanges:
     """Core assertion: unchanged objects must NOT appear in Plugins_History."""
+
+    @pytest.mark.parametrize("nested", [False, True])
+    def test_history_failure_rolls_back_objects(self, plugin_db, monkeypatch, nested):
+        db, conn = plugin_db
+        conn.isolation_level = None
+        monkeypatch.setattr("plugin.get_setting_value", _no_report_on)
+        conn.execute("""CREATE TRIGGER reject_history BEFORE INSERT ON Plugins_History
+                        BEGIN SELECT RAISE(ABORT, 'history failed'); END""")
+        if nested:
+            conn.execute("BEGIN")
+
+        with pytest.raises(sqlite3.IntegrityError, match="history failed"):
+            process_plugin_events(db, make_plugin_dict(PREFIX), [make_plugin_event_row(PREFIX, "device_A")])
+
+        assert plugin_objects_rows(conn, PREFIX) == []
+        assert conn.in_transaction == nested
 
     def test_new_object_recorded_in_history(self, plugin_db, monkeypatch):
         """A brand-new object should produce exactly one history row."""

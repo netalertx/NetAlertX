@@ -2,6 +2,7 @@ import subprocess
 import os
 import re
 import ipaddress
+from functools import wraps
 from helper import get_setting_value, check_IP_format
 from utils.datetime_utils import timeNowUTC, normalizeTimeStamp
 from logger import mylog, Logger
@@ -10,7 +11,7 @@ from models.device_instance import DeviceInstance
 from scan.name_resolution import NameResolver
 from scan.device_heuristics import guess_icon, guess_type
 from scan.presence import current_scan_presence_condition, nic_derived_presence_condition
-from db.db_helper import sanitize_SQL_input, list_to_where, safe_int
+from db.db_helper import sanitize_SQL_input, list_to_where, safe_int, write_transaction
 from db.db_upgrade import PARENT_MAC_SENTINELS
 from db.authoritative_handler import (
     get_overwrite_sql_clause,
@@ -269,6 +270,15 @@ def update_sync_hub_node(db):
     db.commitDB()
 
 
+def _in_transaction(func):
+    @wraps(func)
+    def wrapper(db):
+        with write_transaction(db.sql.connection):
+            return func(db)
+    return wrapper
+
+
+@_in_transaction
 def update_devices_data_from_scan(db):
     sql = db.sql
 
@@ -314,6 +324,10 @@ def update_devices_data_from_scan(db):
                 current_value = row_dict.get(field)
                 current_source = row_dict.get(f"{field}Source") or ""
                 new_value = row_dict.get(scan_col)
+                source_field = FIELD_SOURCE_MAP.get(field)
+
+                if new_value == current_value and (not source_field or current_source == source_prefix):
+                    continue
 
                 if can_overwrite_field(
                     field_name=field,
@@ -329,7 +343,6 @@ def update_devices_data_from_scan(db):
                     sql_val = [new_value]
 
                     #  if a source field available, update too
-                    source_field = FIELD_SOURCE_MAP.get(field)
                     if source_field:
                         update_cols.append(f"{source_field} = ?")
                         sql_val.append(source_prefix)
@@ -347,9 +360,8 @@ def update_devices_data_from_scan(db):
                     mylog("debug", f"[Update Devices] sql_tmp: {sql_tmp}, sql_val: {sql_val}")
                     sql.execute(sql_tmp, sql_val)
 
-    db.commitDB()
 
-
+@_in_transaction
 def update_ipv4_ipv6(db):
     """
     Fill devPrimaryIPv4 and devPrimaryIPv6 from CurrentScan directly, ranking each
@@ -418,6 +430,7 @@ def update_ipv4_ipv6(db):
     mylog("debug", f"[Update Devices] Updated {len(records_to_update)} IPv4/IPv6 entries")
 
 
+@_in_transaction
 def update_icons_and_types(db):
     sql = db.sql
     # Guess ICONS
@@ -478,6 +491,7 @@ def update_icons_and_types(db):
         )
 
 
+@_in_transaction
 def update_vendors_from_mac(db):
     """
     Enrich Devices.devVendor using MAC vendor lookup (VNDRPDT),
