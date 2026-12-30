@@ -19,14 +19,14 @@ If this directory does not exist, you are likely on the host machine - load the 
 
 ## 1. Check for Pre-Existing Failures First
 
-Before making any edits, run the baseline once - at the same scope you're about to work in (the full suite by default, or the narrower scope if the user asked for fast/specific tests) - and record the result:
+Before making any edits, run the baseline once - at the same scope you're about to work in (the full suite by default, or the narrower scope if the user asked for fast/specific tests) - and record the complete result, not just a tail of it: a baseline with more than 20 failure lines would otherwise lose the earlier ones, making it useless for a later full comparison.
 
 ```bash
-cd /workspaces/NetAlertX; pytest test/ --tb=no -q 2>&1 | tail -20
-# or, for a narrower request: pytest test/<path_to_test> --tb=no -q 2>&1 | tail -20
+cd /workspaces/NetAlertX; pytest test/ --tb=no -q > /tmp/baseline_failures.txt 2>&1; tail -20 /tmp/baseline_failures.txt
+# or, for a narrower request: pytest test/<path_to_test> --tb=no -q > /tmp/baseline_failures.txt 2>&1; tail -20 /tmp/baseline_failures.txt
 ```
 
-Compare failures after your change against this recorded baseline, not a fresh re-run - a working tree mid-edit can already contain your own changes, so re-running instead of comparing against what you recorded before touching anything risks mislabeling a regression you just introduced as "pre-existing." Do not fix pre-existing failures unless that is the explicit goal.
+The `tail -20` above is only for a quick glance at the moment you run it - `/tmp/baseline_failures.txt` keeps the full output available for comparison later. Compare failures after your change against that recorded baseline, not a fresh re-run - a working tree mid-edit can already contain your own changes, so re-running instead of comparing against what you recorded before touching anything risks mislabeling a regression you just introduced as "pre-existing." Do not fix pre-existing failures unless that is the explicit goal.
 
 ## 2. Full Test Suite (default)
 

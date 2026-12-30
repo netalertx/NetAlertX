@@ -185,10 +185,28 @@ function saveSettings()
   // Detect whether the frontend needs to block-wait for backend reload
   $requiresReloadWait = getReloadWaitRequired($decodedSettings);
 
-  // Open the file for writing without changing permissions
-  $file = fopen($fullConfPath, "w") or die("Unable to open file!");
+  // Write to a temp file in the same directory, then rename() over the real
+  // path - rename() is atomic on the same filesystem, so a concurrent reader
+  // (server/helper.py's read_config_file(), called on every request that
+  // needs a fresh setting) only ever sees the complete old file or the
+  // complete new one, never an empty/truncated one. fopen($fullConfPath, "w")
+  // used to truncate the real file in place first, leaving a window where a
+  // concurrent read saw 0 bytes - a successful-but-empty parse, not a read
+  // failure, so it couldn't be told apart from a key that was simply never
+  // set.
+  $tmpPath = $fullConfPath . '.tmp-' . bin2hex(random_bytes(8));
+  $file = fopen($tmpPath, "w") or die("Unable to open file!");
   fwrite($file, $txt);
+  fflush($file);
   fclose($file);
+  // fopen() on a new path uses the process umask, not app.conf's own mode -
+  // match the 0600 the entrypoint deploys it with (it holds API_TOKEN,
+  // SETPWD_password, etc.) before the rename makes it visible.
+  chmod($tmpPath, 0600);
+  if (!rename($tmpPath, $fullConfPath)) {
+    @unlink($tmpPath);
+    die("Unable to write file!");
+  }
 
   echo json_encode(['success' => true, 'requiresReloadWait' => $requiresReloadWait]);
 

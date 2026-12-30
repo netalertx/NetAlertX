@@ -121,6 +121,29 @@ def parse_app_conf(source):
     return conf
 
 
+def test_save_leaves_no_leftover_temp_file_and_sets_restrictive_permissions(tmp_path):
+    """saveSettings() must write through a temp file and rename() it over the
+    real path, not truncate app.conf in place - a concurrent
+    read_config_file() call (server/helper.py) catching the file mid-rewrite
+    would otherwise see a successful-but-empty parse (0 bytes is valid,
+    empty Python source), indistinguishable from a key that was simply
+    never set. No '.tmp-*' file should survive a successful save, and the
+    final file must keep the 0600 mode the entrypoint deploys app.conf
+    with - a fresh temp file created by fopen() would otherwise pick up the
+    process umask instead."""
+    import stat
+
+    result, _source = save_settings(tmp_path, [["Test", "PLUGINS_KEEP_HIST", "integer", "5"]])
+    assert json.loads(result.stdout)["success"] is True, result.stdout + result.stderr
+
+    config_dir = tmp_path / "config"
+    leftover_temp_files = [p.name for p in config_dir.iterdir() if ".tmp-" in p.name]
+    assert leftover_temp_files == [], f"temp file(s) left behind: {leftover_temp_files}"
+
+    mode = stat.S_IMODE((config_dir / "app.conf").stat().st_mode)
+    assert mode == 0o600, f"expected app.conf to be 0600, got {oct(mode)}"
+
+
 def test_warning_check_rejects_unescaped_backslash():
     """The warnings-as-errors compile rejects the unescaped regex source that util.php emitted before escaping."""
     with pytest.raises(SyntaxError):
