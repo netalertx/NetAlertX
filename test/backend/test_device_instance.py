@@ -251,7 +251,7 @@ class TestImportCsv(unittest.TestCase):
     def test_failed_commit_is_rolled_back_and_releases_the_database(self):
         """After a failed commit the old devices remain and other connections can write."""
         with patch("database.RetryingConnection.commit", side_effect=sqlite3.OperationalError("disk I/O error")):
-            self._assert_rejected(self.csv, "disk I/O error")
+            self._assert_rejected(self.csv.replace("host-1", "renamed"), "disk I/O error")
         self.conn.execute("PRAGMA busy_timeout = 0")
         self.conn.execute("UPDATE Devices SET devName = 'still writable'")
 
