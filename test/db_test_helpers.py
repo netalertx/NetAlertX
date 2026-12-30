@@ -8,7 +8,7 @@ Import from any test subdirectory with:
     from db_test_helpers import make_db, insert_device, minutes_ago, DummyDB, down_event_macs, make_device_dict, sync_insert_devices
     from db_test_helpers import make_current_scan_dict, insert_current_scan_row_from_dict
     from db_test_helpers import make_plugin_db, make_plugin_dict, make_plugin_event_row, seed_plugin_object, plugin_history_rows, plugin_objects_rows, PluginFakeDB
-    from db_test_helpers import make_history_db
+    from db_test_helpers import make_history_db, make_app_db
     from db_test_helpers import APP_SQL_PATH, no_report_on, PLUGIN_RESULT_BASE_ROW, PLUGIN_RESULT_HELP_VALUES, PLUGIN_RESULT_SCAN_VALUES
 """
 
@@ -241,6 +241,19 @@ def make_history_db(dev_hist_days: int = 14,
     conn.commit()
     ensure_deviceshistory_triggers(cur)
     conn.commit()
+    return conn
+
+
+def make_app_db(path: str) -> sqlite3.Connection:
+    """
+    Create a database file with the real schema from app.sql and return a connection.
+
+    For tests that depend on the real constraints, or on code that opens the
+    database by its path.
+    """
+    conn = sqlite3.connect(path)
+    with open(APP_SQL_PATH, encoding="utf-8") as f:
+        conn.executescript(f.read())
     return conn
 
 

@@ -21,7 +21,8 @@ from unittest.mock import patch
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "server"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from db_test_helpers import APP_SQL_PATH, make_db, make_device_dict, insert_device_from_dict
+from db_test_helpers import make_app_db, make_db, make_device_dict, insert_device_from_dict
+from models.device_instance import DeviceInstance
 
 
 class TestGetAllByName(unittest.TestCase):
@@ -162,23 +163,20 @@ class TestImportCsv(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-        self.conn = sqlite3.connect(db_path)
+        self.conn = make_app_db(db_path)
         self.addCleanup(self.conn.close)
-        with open(APP_SQL_PATH, encoding="utf-8") as f:
-            self.conn.executescript(f.read())
         for i in (1, 2, 3):
-            self.conn.execute(
-                """INSERT INTO Devices (devMac, devName, devComments, devFirstConnection, devLastConnection, devLastIP)
-                   VALUES (?, ?, 'first line, "quoted"', '2024-01-01', '2024-01-02', '192.168.1.10')""",
-                (f"aa:bb:cc:dd:ee:0{i}", f"host-{i}"),
-            )
-        self.conn.commit()
+            self._insert_device(f"aa:bb:cc:dd:ee:0{i}", devName=f"host-{i}", devComments='first line, "quoted"')
         self.before = self._devices()
         self.csv = self._instance().exportDevices("csv")["content"]
 
     def _instance(self):
-        from models.device_instance import DeviceInstance
+        """Return a DeviceInstance that uses the test database."""
         return DeviceInstance()
+
+    def _insert_device(self, mac, **overrides):
+        """Insert a device. The real schema only allows 0 or 1 for devStaticIP."""
+        insert_device_from_dict(self.conn, make_device_dict(mac, devStaticIP=0, **overrides))
 
     def _devices(self):
         """Return all rows of Devices, with NULL as an empty string like in a CSV."""
@@ -197,17 +195,15 @@ class TestImportCsv(unittest.TestCase):
         self.assertIn(expected_error, result["error"])
 
     def test_exported_csv_replaces_all_devices(self):
+        """Importing an exported CSV restores exactly the exported devices."""
         self.conn.execute("UPDATE Devices SET devName = 'renamed' WHERE devMac LIKE '%01'")
-        self.conn.execute(
-            """INSERT INTO Devices (devMac, devFirstConnection, devLastConnection, devLastIP)
-               VALUES ('aa:bb:cc:dd:ee:04', '2024-01-01', '2024-01-02', '192.168.1.11')"""
-        )
-        self.conn.commit()
+        self._insert_device("aa:bb:cc:dd:ee:04")
 
         self.assertEqual(self._import(self.csv), {"success": True, "inserted": 3, "skipped_lines": []})
         self.assertEqual(self._devices(), self.before)
 
     def test_byte_order_mark_and_empty_lines_are_accepted(self):
+        """A byte order mark is ignored, and empty lines are skipped and reported."""
         empty_row = "," * (len(self.csv.splitlines()[0].split(",")) - 1)
         result = self._import("\ufeff" + self.csv + "\r\n" + empty_row + "\r\n")
         self.assertEqual(result, {"success": True, "inserted": 3, "skipped_lines": [4, 5]})
@@ -227,20 +223,25 @@ class TestImportCsv(unittest.TestCase):
         self.assertEqual(rows, [("host-1", 1, None), ("host-2", 1, None), ("host-3", 1, None)])
 
     def test_semicolons_are_rejected(self):
+        """A CSV saved with semicolons is refused."""
         out = io.StringIO()
         csv.writer(out, delimiter=";").writerows(csv.reader(io.StringIO(self.csv)))
         self._assert_rejected(out.getvalue(), "separated by commas")
 
     def test_unknown_column_is_rejected(self):
+        """The error names a column that the Devices table lacks."""
         self._assert_rejected(self.csv.replace("devLastIP", "dev_LastIP", 1), "dev_LastIP")
 
     def test_line_with_missing_value_is_rejected(self):
+        """The error names a line with fewer values than the header."""
         self._assert_rejected(self.csv.replace('"host-2",', ""), "Line 3 has")
 
     def test_line_refused_by_the_database_is_rejected(self):
+        """The error names a line that violates a constraint, here a duplicate MAC."""
         self._assert_rejected(self.csv.replace("ee:03", "ee:02"), "Line 4 could not be imported")
 
     def test_header_without_devices_is_rejected(self):
+        """A CSV without any device is refused."""
         self._assert_rejected(self.csv.splitlines()[0], "contains no devices")
 
     def test_unreadable_csv_is_rejected(self):
@@ -248,6 +249,7 @@ class TestImportCsv(unittest.TestCase):
         self._assert_rejected(self.csv.replace("host-3", "x" * (csv.field_size_limit() + 1)), "could not be read")
 
     def test_failed_commit_is_rolled_back_and_releases_the_database(self):
+        """After a failed commit the old devices remain and other connections can write."""
         with patch("database.RetryingConnection.commit", side_effect=sqlite3.OperationalError("disk I/O error")):
             self._assert_rejected(self.csv, "disk I/O error")
         self.conn.execute("PRAGMA busy_timeout = 0")
