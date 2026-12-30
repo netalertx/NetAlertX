@@ -13,6 +13,7 @@ from logger import mylog, Logger
 from helper import get_file_content, get_setting, get_setting_value
 from utils.datetime_utils import timeNowUTC
 from app_state import updateState
+from db.db_helper import write_transaction
 from api import update_api
 from utils.plugin_utils import (
     logEventStatusCounts,
@@ -911,8 +912,7 @@ def process_plugin_events(db, plugin, plugEventsArr, local_collection_ok: bool =
     mylog("verbose", f"[Plugins] Processing        : {pluginPref}")
 
     try:
-        # Begin a transaction
-        with conn:
+        with write_transaction(conn):
             pluginObjects = []
             pluginEvents = []
 
@@ -1204,14 +1204,9 @@ def process_plugin_events(db, plugin, plugEventsArr, local_collection_ok: bool =
                     history_to_insert,
                 )
 
-            # Commit changes to the database
-            db.commitDB()
-
     except Exception as e:
-        # Rollback the transaction in case of an error
-        conn.rollback()
         mylog("none", f"[Plugins] ⚠ ERROR: {e}")
-        raise e
+        raise
 
     # Perform database table mapping if enabled for the plugin
     # get_setting_value(default=None) distinguishes "IMPORT_ON never declared"
@@ -1276,11 +1271,8 @@ def process_plugin_events(db, plugin, plugEventsArr, local_collection_ok: bool =
         mylog("debug", f"[Plugins] SQL query for mapping: {q}")
         mylog("debug", f"[Plugins] SQL sqlParams for mapping: {sqlParams}")
 
-        # Execute the SQL query using 'sql.executemany()' and the 'sqlParams' list of tuples.
-        # This will insert multiple rows into the database in one go.
-        sql.executemany(q, sqlParams)
-
-        db.commitDB()
+        with write_transaction(conn):
+            sql.executemany(q, sqlParams)
 
         # perform scan if mapped to CurrentScan table
         if dbTable == "CurrentScan":
@@ -1295,8 +1287,6 @@ def process_plugin_events(db, plugin, plugEventsArr, local_collection_ok: bool =
         # to missing/offline instead of silently freezing at their last state.
         mylog("debug", f"[Plugins] No new CurrentScan rows for {pluginPref} this run - requesting scan processing anyway")
         updateState("Process scan: True", None, None, None, None, True)
-
-    db.commitDB()
 
     return
 
