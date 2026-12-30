@@ -1034,7 +1034,8 @@ class DeviceInstance:
         """Copy all values of a device to another MAC, except its devGUID. An
         existing target is updated and keeps its devGUID, unless that is empty or
         shared with another device. In that case, and if there is no target, the
-        copy gets a new devGUID."""
+        copy gets a new devGUID. A target above the source in the network keeps
+        its devParent* fields as well."""
         conn = get_temp_db_connection()
         cur = conn.cursor()
 
@@ -1052,7 +1053,8 @@ class DeviceInstance:
                 (mac_to,),
             )
             target = cur.fetchone()
-            if target and target["devGUID"] and not target["guidIsShared"]:
+            is_same_device = mac_from.lower() == mac_to.lower()
+            if target and target["devGUID"] and (is_same_device or not target["guidIsShared"]):
                 guid = target["devGUID"]
             else:
                 guid = str(uuid.uuid4())

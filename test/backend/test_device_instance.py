@@ -251,10 +251,16 @@ class TestCopyDevice(unittest.TestCase):
                 self.assertEqual(parents[switch], self.TARGET)
 
     def test_copy_onto_itself_keeps_the_guid(self):
-        """Source and target can be the same device."""
-        self.inst.copyDevice(self.SOURCE, self.SOURCE)
+        """Source and target can be the same device, also when an earlier copy
+        has the same GUID."""
+        for has_copy in (False, True):
+            with self.subTest(has_copy=has_copy):
+                if has_copy:
+                    self._insert(self.TARGET, "guid-source", "target")
 
-        self.assertEqual(self._device(self.SOURCE), ("guid-source", "source"))
+                self.inst.copyDevice(self.SOURCE, self.SOURCE.upper())
+
+                self.assertEqual(self._device(self.SOURCE), ("guid-source", "source"))
 
 
 if __name__ == "__main__":
