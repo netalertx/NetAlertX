@@ -630,30 +630,132 @@ function initializeDatatable (status) {
  * Poll execution_queue.log for a pending "update_api|devices" entry and show
  * a spinner while it's queued; reload the page once it clears if a reload
  * was requested.
+ *
+ * A request that never returns used to leave the overlay up. One chain polls
+ * at a time, each request times out, a failed request is retried a few times,
+ * and after a minute the overlay comes down with a notice instead of staying
+ * up until a manual refresh.
  * @param {boolean} [needsReload=false] - Reload the page once the queue clears.
  */
+const DEVICES_QUEUE_POLL_MS = 1000
+const DEVICES_QUEUE_TIMEOUT_MS = 8000
+const DEVICES_QUEUE_MAX_OVERLAY_MS = 60000
+const DEVICES_QUEUE_MAX_RETRIES = 3
+const devicesQueuePoll = {
+  timer: null,
+  request: null,
+  startedAt: 0,
+  failures: 0,
+}
+
+function stopDevicesQueuePoll()
+{
+  if (devicesQueuePoll.timer !== null)
+  {
+    clearTimeout(devicesQueuePoll.timer)
+    devicesQueuePoll.timer = null
+  }
+  if (devicesQueuePoll.request)
+  {
+    devicesQueuePoll.request.abort()
+    devicesQueuePoll.request = null
+  }
+}
+
+function devicesQueueNow()
+{
+  return Date.now()
+}
+
+function devicesQueueOverlayExpired()
+{
+  return devicesQueuePoll.startedAt !== 0 && devicesQueueNow() - devicesQueuePoll.startedAt >= DEVICES_QUEUE_MAX_OVERLAY_MS
+}
+
+function finishDevicesQueueOverlay()
+{
+  const request = devicesQueuePoll.request
+  devicesQueuePoll.request = null
+  if (devicesQueuePoll.timer !== null)
+  {
+    clearTimeout(devicesQueuePoll.timer)
+    devicesQueuePoll.timer = null
+  }
+  if (request)
+  {
+    request.abort()
+  }
+  devicesQueuePoll.startedAt = 0
+  devicesQueuePoll.failures = 0
+  showDevicesQueueRetryNotice()
+}
+
+function scheduleDevicesQueuePoll(needsReload, delay)
+{
+  stopDevicesQueuePoll()
+  devicesQueuePoll.timer = setTimeout(() => handleLoadingDialog(needsReload), delay)
+}
+
+function showDevicesQueueRetryNotice()
+{
+  hideSpinner()
+  if (typeof showMessage === 'function')
+  {
+    showMessage('The device list is still refreshing. Refresh the page to try again.')
+  }
+}
+
 function handleLoadingDialog(needsReload = false)
 {
-  // console.log(`needsReload: ${needsReload}`);
+  if (devicesQueuePoll.startedAt === 0)
+  {
+    devicesQueuePoll.startedAt = devicesQueueNow()
+  }
+  if (devicesQueueOverlayExpired())
+  {
+    finishDevicesQueueOverlay()
+    return
+  }
 
-  $.get('php/server/query_logs.php?file=execution_queue.log&nocache=' + Date.now(), function(data) {
-
-    if(data.includes("update_api|devices"))
-    {
-      showSpinner("devices_old")
-
-      setTimeout(() => handleLoadingDialog(true), 1000);
-
-    } else if (needsReload)
-    {
-      location.reload();
-    }else
-    {
-      // hideSpinner();
-    }
-
+  stopDevicesQueuePoll()
+  devicesQueuePoll.request = $.ajax({
+    url: 'php/server/query_logs.php?file=execution_queue.log&nocache=' + Date.now(),
+    method: 'GET',
+    timeout: DEVICES_QUEUE_TIMEOUT_MS,
   })
-
+  devicesQueuePoll.request.done(function(data) {
+    devicesQueuePoll.request = null
+    devicesQueuePoll.failures = 0
+    if (devicesQueueOverlayExpired())
+    {
+      finishDevicesQueueOverlay()
+      return
+    }
+    if (typeof data === 'string' && data.includes('update_api|devices'))
+    {
+      showSpinner('devices_old')
+      scheduleDevicesQueuePoll(true, DEVICES_QUEUE_POLL_MS)
+    }
+    else if (needsReload)
+    {
+      devicesQueuePoll.startedAt = 0
+      location.reload()
+    }
+  })
+  devicesQueuePoll.request.fail(function(jqXHR, textStatus) {
+    if (textStatus === 'abort')
+    {
+      return
+    }
+    devicesQueuePoll.request = null
+    devicesQueuePoll.failures += 1
+    if (devicesQueuePoll.failures > DEVICES_QUEUE_MAX_RETRIES || devicesQueueOverlayExpired())
+    {
+      finishDevicesQueueOverlay()
+      return
+    }
+    scheduleDevicesQueuePoll(needsReload, DEVICES_QUEUE_POLL_MS * devicesQueuePoll.failures)
+  })
 }
 
 // -----------------------------------------------------------------------------
