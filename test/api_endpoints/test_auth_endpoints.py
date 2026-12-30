@@ -11,6 +11,7 @@ from unittest.mock import patch
 INSTALL_PATH = os.getenv("NETALERTX_APP", "/app")
 sys.path.extend([f"{INSTALL_PATH}/server/plugins", f"{INSTALL_PATH}/server"])
 
+import conf  # noqa: E402
 from helper import get_setting_value  # noqa: E402
 from auth import session as session_mod  # noqa: E402
 from api_server import api_server_start as api  # noqa: E402
@@ -94,6 +95,35 @@ def test_auth_ok(client, api_token):
     assert data is not None
     assert data.get("success") is True
     assert "successful" in data.get("message", "").lower()
+
+
+def test_auth_rejects_a_rotated_token_without_waiting_for_the_secondary_cache(client, api_token, monkeypatch):
+    """A just-rotated API_TOKEN must not keep validating the old value.
+
+    get_setting_value()'s default use_cache=True returns whatever is already
+    in SETTINGS_SECONDARYCACHE for a key that's been resolved before,
+    without ever re-checking conf.mySettings - confirmed live that nothing
+    else in the request path calls get_setting() directly for this key, so
+    once cached it never re-validates on its own. is_authorized() must pass
+    use_cache=False so a rotation (which rebuilds conf.mySettings on the
+    next importConfigs() cycle) is visible on the very next request, not
+    stuck on whatever token happened to be cached first.
+    """
+    # Warm the cache with the current token, same as any ordinary request would.
+    client.get("/auth", headers=auth_headers(api_token))
+
+    rotated_token = api_token + "-rotated"
+    string_set_type = '{"dataType": "string", "elements": [{"elementType": "input", "elementOptions": [], "transformers": []}]}'
+    monkeypatch.setattr(
+        conf, "mySettings",
+        [("API_TOKEN", "config", "General", string_set_type, "", rotated_token, "", "", False)],
+    )
+
+    resp = client.get("/auth", headers=auth_headers(api_token))
+    assert resp.status_code == 403, "the old token must stop working the moment conf.mySettings carries the new one"
+
+    resp = client.get("/auth", headers=auth_headers(rotated_token))
+    assert resp.status_code == 200, "the newly rotated token must work immediately, not after a delay"
 
 
 def test_auth_missing_token(client):

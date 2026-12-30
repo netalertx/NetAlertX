@@ -375,7 +375,9 @@ def check_auth(
     Returns:
         bool: True if the Authorization header (or allowed query token) matches the expected API token.
     """
-    raw_token = get_setting_value('API_TOKEN')
+    # use_cache=False - see api_server_start.py's is_authorized() for why a
+    # cached API_TOKEN never re-validates on its own once read.
+    raw_token = get_setting_value('API_TOKEN', use_cache=False)
     raw_token_str = str(raw_token).strip() if raw_token is not None else ""
 
     # Fail closed if token is unset or shorter than min_token_len

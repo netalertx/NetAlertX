@@ -12,6 +12,7 @@ License: GNU GPLv3
 import json
 import os
 import shutil
+import stat
 import subprocess
 import warnings
 from pathlib import Path
@@ -131,8 +132,6 @@ def test_save_leaves_no_leftover_temp_file_and_sets_restrictive_permissions(tmp_
     final file must keep the 0600 mode the entrypoint deploys app.conf
     with - a fresh temp file created by fopen() would otherwise pick up the
     process umask instead."""
-    import stat
-
     result, _source = save_settings(tmp_path, [["Test", "PLUGINS_KEEP_HIST", "integer", "5"]])
     assert json.loads(result.stdout)["success"] is True, result.stdout + result.stderr
 

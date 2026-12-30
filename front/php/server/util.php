@@ -196,13 +196,21 @@ function saveSettings()
   // set.
   $tmpPath = $fullConfPath . '.tmp-' . bin2hex(random_bytes(8));
   $file = fopen($tmpPath, "w") or die("Unable to open file!");
+  // fopen() on a new path uses the process umask, not app.conf's own mode -
+  // e.g. 0644 under a common 0022 umask, readable by anyone who can reach
+  // this world-traversable (0777) config directory. Restrict permissions
+  // immediately, while the file is still empty, before fwrite() puts
+  // API_TOKEN/SETPWD_password into it - chmod'ing only after fclose() would
+  // leave those cleartext secrets sitting in a world-readable file for the
+  // whole write.
+  if (!chmod($tmpPath, 0600)) {
+    fclose($file);
+    @unlink($tmpPath);
+    die("Unable to restrict temporary file permissions!");
+  }
   fwrite($file, $txt);
   fflush($file);
   fclose($file);
-  // fopen() on a new path uses the process umask, not app.conf's own mode -
-  // match the 0600 the entrypoint deploys it with (it holds API_TOKEN,
-  // SETPWD_password, etc.) before the rename makes it visible.
-  chmod($tmpPath, 0600);
   if (!rename($tmpPath, $fullConfPath)) {
     @unlink($tmpPath);
     die("Unable to write file!");
