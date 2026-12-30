@@ -8,7 +8,7 @@ import pytest
 from werkzeug.test import EnvironBuilder
 from werkzeug.wrappers import Request
 
-from api_server import mcp_endpoint
+from api_server import mcp_endpoint, cors_utils
 from api_server.api_server_start import app
 from helper import get_setting_value
 
@@ -768,7 +768,14 @@ def test_mcp_initialize_error_releases_session(client, api_token):
 
 def test_mcp_origin_header_validation(client, api_token, monkeypatch):
     """/mcp validates Origin against explicit allowed origins (ignoring wildcard '*') and allows missing Origin."""
-    monkeypatch.setenv("CORS_ORIGINS", "https://allowed.example.com,*")
+    # /mcp's allowed-origin check reads the CORS_ORIGINS setting (via
+    # cors_utils.parse_configured_origins()), not the environment variable
+    # directly - setting the env var alone has no effect unless ccd() has
+    # already re-registered it, which this test isn't exercising. Patching
+    # the setting read directly is also a more isolated test of this
+    # function's own validation logic, independent of that registration
+    # timing (covered separately by test_cors_origins_setting.py).
+    monkeypatch.setattr(cors_utils, "get_setting_value_fresh", lambda key, use_cache=True: ["https://allowed.example.com", "*"])
 
     # No Origin header (non-browser client) is allowed
     ok_no_origin = client.post(

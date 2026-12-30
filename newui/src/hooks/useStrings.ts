@@ -24,11 +24,17 @@ export function parseLangCode(uiLang: string | undefined | null): string {
 /**
  * Loads front/php/templates/language/en_us.json and, if `uiLang` selects a
  * different locale, that locale's file merged over English (same resulting
- * shape as legacy's cacheStrings()/getString() fallback chain, cache.js:320-385)
- * - see the PRD's "Data path: Strings". This is the only place in the app
- * that loads a locale JSON file (structural test, test/dry.test.ts). Held
- * only in the query cache (memory), never in the legacy pia_lang_* keys.
- * @param uiLang - the raw UI_LANG setting value (from useSettings()).
+ * shape as legacy's cacheStrings()/getString() fallback chain, cache.js:320-385).
+ * This is the only place in the app that loads a locale JSON file
+ * (structural test, test/dry.test.ts). Held only in the query cache
+ * (memory), never in the legacy pia_lang_* keys.
+ *
+ * Always enabled, even when `uiLang` is `undefined` - `parseLangCode()`
+ * already defaults to `en_us` for that case, and the locale files are
+ * static JSON served directly by nginx with no session requirement, so
+ * this resolves on a signed-out page (before `useSettings()` has anything
+ * to offer) just as well as a fully-settled one.
+ * @param uiLang - the raw UI_LANG setting value (from useSettings()), or undefined.
  * @returns the TanStack Query result for the resolved `Strings`.
  */
 export function useStrings(uiLang: string | undefined) {
@@ -74,6 +80,5 @@ export function useStrings(uiLang: string | undefined) {
       };
     },
     staleTime: Infinity,
-    enabled: uiLang !== undefined,
   });
 }

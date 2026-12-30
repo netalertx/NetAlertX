@@ -1,6 +1,7 @@
 #!/usr/bin/env python
 
 import os
+import ssl
 import sys
 
 # Register NetAlertX directories
@@ -34,7 +35,7 @@ def main():
     mylog('verbose', [f'[{pluginName}] In script'])
 
     # init global variables
-    global MT_HOST, MT_PORT, MT_USER, MT_PASS
+    global MT_HOST, MT_PORT, MT_USER, MT_PASS, MT_USE_SSL
 
     # Initialize the Plugin obj output file
     plugin_objects = Plugin_Objects(RESULT_FILE)
@@ -44,6 +45,7 @@ def main():
     MT_PORT = get_setting_value('MTSCAN_MT_PORT')
     MT_USER = get_setting_value('MTSCAN_MT_USER')
     MT_PASS = get_setting_value('MTSCAN_MT_PASS')
+    MT_USE_SSL = get_setting_value('MTSCAN_MT_USE_SSL')
 
     plugin_objects = get_entries(plugin_objects)
 
@@ -55,8 +57,18 @@ def main():
 def get_entries(plugin_objects: Plugin_Objects) -> Plugin_Objects:
 
     try:
-        # connect router
-        api = connect(username=MT_USER, password=MT_PASS, host=MT_HOST, port=MT_PORT)
+        # connect router; api-ssl (TLS, port 8729) uses a self-signed
+        # certificate on the router, so certificate verification is disabled.
+        # ssl_wrapper is only passed when TLS is enabled: librouteros 3.x
+        # calls kwargs["ssl_wrapper"](sock) unconditionally, so an explicit
+        # None would break the plaintext path on older installs.
+        connect_kwargs = {}
+        if str(MT_USE_SSL).lower() in ("true", "1"):
+            context = ssl.create_default_context()
+            context.check_hostname = False
+            context.verify_mode = ssl.CERT_NONE
+            connect_kwargs["ssl_wrapper"] = context.wrap_socket
+        api = connect(username=MT_USER, password=MT_PASS, host=MT_HOST, port=MT_PORT, **connect_kwargs)
 
         # get dhcp leases
         leases = api('/ip/dhcp-server/lease/print')

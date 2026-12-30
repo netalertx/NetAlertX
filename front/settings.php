@@ -586,6 +586,15 @@ $settingsJSON_DB = json_encode($settings, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX
       // collect values for each of the different input form controls
       // get settings to determine setting type to store values appropriately
       $.get('php/server/query_json.php', { file: 'table_settings.json', nocache: Date.now() }, function(res) {
+        // Tracked explicitly rather than relying only on
+        // settingsCollectedCorrectly()'s count comparison below: a `return`
+        // inside a forEach callback only skips that one iteration, not the
+        // whole loop, and two independent discrepancies (one setting
+        // genuinely missing, one unrelated extra/unexpected key) can land on
+        // the same count by coincidence, which the count check alone cannot
+        // tell apart from "nothing is actually missing".
+        let collectionFailed = false;
+
         // loop through the settings definitions from the json
         res["data"].forEach(set => {
 
@@ -601,10 +610,16 @@ $settingsJSON_DB = json_encode($settings, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX
               msg = getString("Gen_Invalid_Value") + ": " + collectSettingResult.failedSettingKey;
               console.error(msg);
               showMessage (msg, 3000, "modal_red");
-              // return early
-              return;
+              collectionFailed = true;
+              return; // skips only this iteration - collectionFailed is the real gate below
           }
         });
+
+        if (collectionFailed) {
+          // The error toast above already told the user what to fix -
+          // never reach the POST with a payload known to be incomplete.
+          return;
+        }
 
         // sanity check to make sure settings were loaded & collected correctly
         if(settingsCollectedCorrectly(settingsArray, settingsJSON_DB))

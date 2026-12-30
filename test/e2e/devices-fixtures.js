@@ -263,8 +263,11 @@ function isDevicesGraphQLUrl(url) {
  *   exhausted). Each delivered body closes after being read (matching a real stream ending), which
  *   is what drives useScanEta.ts's reconnect logic in tests.
  * @param {object} [opts.pluginRunResponse] - overrides the default {success: true} /plugin/*\/run response.
+ * @param {number} [opts.pluginRunStatus] - overrides the default 200 /plugin/*\/run status.
  * @param {object} [opts.deviceDeleteResponse] - overrides the default {success: true} /device/*\/delete response.
- * @returns {Promise<{getRequests: () => object[], getSseConnectionCount: () => number, getPluginRunCalls: () => object[], getDeviceDeleteCalls: () => object[]}>}
+ * @param {number} [opts.deviceDeleteStatus] - overrides the default 200 /device/*\/delete status.
+ * @param {number} [opts.executionQueueStatus] - overrides the default 200 /logs/add-to-execution-queue status.
+ * @returns {Promise<{getRequests: () => object[], getSseConnectionCount: () => number, getPluginRunCalls: () => object[], getDeviceDeleteCalls: () => object[], getExecutionQueueCalls: () => object[]}>}
  */
 async function mockDevicesBackend(page, opts = {}) {
   const devices = opts.devices || DEFAULT_DEVICES;
@@ -319,13 +322,19 @@ async function mockDevicesBackend(page, opts = {}) {
   await page.route('**/plugin/*/run', (route) => {
     const prefix = decodeURIComponent(route.request().url().split('/plugin/')[1].split('/run')[0]);
     pluginRunCalls.push({ prefix });
-    route.fulfill({ json: opts.pluginRunResponse || { success: true } });
+    route.fulfill({ status: opts.pluginRunStatus || 200, json: opts.pluginRunResponse || { success: true } });
   });
 
   await page.route('**/device/*/delete', (route) => {
     const mac = route.request().url().split('/device/')[1].split('/delete')[0];
     deviceDeleteCalls.push({ mac });
-    route.fulfill({ json: opts.deviceDeleteResponse || { success: true } });
+    route.fulfill({ status: opts.deviceDeleteStatus || 200, json: opts.deviceDeleteResponse || { success: true } });
+  });
+
+  const executionQueueCalls = [];
+  await page.route('**/logs/add-to-execution-queue', (route) => {
+    executionQueueCalls.push({ body: route.request().postDataJSON() });
+    route.fulfill({ status: opts.executionQueueStatus || 200, json: { success: true } });
   });
 
   // cacheDevices() (cache.js) must resolve for isAppInitialized() to ever
@@ -436,6 +445,7 @@ async function mockDevicesBackend(page, opts = {}) {
     getSseConnectionCount: () => sseConnectionCount,
     getPluginRunCalls: () => pluginRunCalls,
     getDeviceDeleteCalls: () => deviceDeleteCalls,
+    getExecutionQueueCalls: () => executionQueueCalls,
   };
 }
 

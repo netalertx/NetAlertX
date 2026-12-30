@@ -20,7 +20,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 
-from helper import get_setting_value
+from helper import get_setting_value_fresh
 from logger import mylog
 from auth.base import AuthProvider, AuthResult
 
@@ -52,7 +52,13 @@ class LocalProvider(AuthProvider):
         if not password:
             return AuthResult.fail(self.name, "Password must not be empty")
 
-        stored_hash: str = get_setting_value("SETPWD_password") or ""
+        # get_setting_value_fresh(), not get_setting_value(..., use_cache=False):
+        # SETPWD_password must reflect a just-saved app.conf change on the very
+        # next request, not whenever the main loop's own periodic
+        # importConfigs() cycle next happens to run - confirmed live that cycle
+        # can lag minutes under load, and use_cache=False alone doesn't bypass
+        # it (see get_setting_value_fresh()'s own docstring).
+        stored_hash: str = get_setting_value_fresh("SETPWD_password") or ""
 
         if not stored_hash:
             mylog("verbose", ["[auth.local] SETPWD_password is not set"])
