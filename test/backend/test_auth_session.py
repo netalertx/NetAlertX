@@ -83,11 +83,15 @@ def isolated_secret(tmp_path, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def stable_policy_fingerprint(monkeypatch):
-    """Pin get_setting_values_fresh() to a fixed, known answer by default.
+    """Pin get_setting_values_fresh() to a fixed, known answer by default,
+    regardless of fallback_to_cache.
 
-    create_session()/validate_session() now call this to bind a session to
-    the protection policy in effect when it was issued (see both tests
-    further below) - without pinning it, every test calling create_session()
+    create_session() calls it with the default fallback_to_cache=True;
+    validate_session() calls it with fallback_to_cache=False (see
+    _policy_fingerprint()/_policy_fingerprint_or_none()'s own docstrings
+    for why validation needs the no-fallback form). Both bind a session
+    to the protection policy in effect when it was issued - without
+    pinning this, every test calling create_session()/validate_session()
     without caring about that would instead hit this devcontainer's own
     real app.conf/app_conf_override.json, an unrelated and unstable
     dependency for tests that aren't about policy binding at all. Tests
@@ -95,7 +99,7 @@ def stable_policy_fingerprint(monkeypatch):
     """
     monkeypatch.setattr(
         session_mod, "get_setting_values_fresh",
-        lambda keys, defaults=None, use_cache=True: {"SETPWD_enable_password": False, "LDAP_enabled": False},
+        lambda keys, defaults=None, use_cache=True, fallback_to_cache=True: {"SETPWD_enable_password": False, "LDAP_enabled": False},
     )
 
 
@@ -311,7 +315,9 @@ def _set_policy(monkeypatch, setpwd_enabled, ldap_enabled):
     """Pin get_setting_values_fresh() to a specific policy for this test only."""
     monkeypatch.setattr(
         session_mod, "get_setting_values_fresh",
-        lambda keys, defaults=None, use_cache=True: {"SETPWD_enable_password": setpwd_enabled, "LDAP_enabled": ldap_enabled},
+        lambda keys, defaults=None, use_cache=True, fallback_to_cache=True: {
+            "SETPWD_enable_password": setpwd_enabled, "LDAP_enabled": ldap_enabled,
+        },
     )
 
 
@@ -359,6 +365,24 @@ def test_a_payload_with_no_policy_claim_at_all_is_still_honored():
         return_value={"SETPWD_enable_password": True, "LDAP_enabled": True},
     ):
         assert validate_session(cookie).status is SessionStatus.VALID
+
+
+def test_validate_session_fails_closed_when_the_current_policy_cannot_be_established():
+    """If app.conf can't be read right now (most likely mid-rewrite during
+    a settings save - the exact moment a policy change might be landing),
+    the current policy is unknown. Falling back to a possibly-stale cached
+    value here would risk comparing a should-now-be-invalid session's
+    embedded fingerprint against yesterday's answer and finding a match -
+    the same staleness this whole mechanism exists to close. A session
+    carrying a policy claim must be rejected (EXPIRED, not silently
+    treated as still matching) whenever the current policy can't be
+    confirmed, not just when it's confirmed to differ."""
+    cookie = create_session(Principal(username="admin"))  # issued under (False, False), carries a real "policy" claim
+    with patch.object(
+        session_mod, "get_setting_values_fresh",
+        return_value={"SETPWD_enable_password": None, "LDAP_enabled": None},
+    ):
+        assert validate_session(cookie).status is SessionStatus.EXPIRED
 
 
 # ---------------------------------------------------------------------------

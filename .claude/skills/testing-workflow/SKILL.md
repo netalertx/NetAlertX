@@ -15,7 +15,7 @@ Before running any tests, verify you are inside the development container:
 ls -d /workspaces/NetAlertX
 ```
 
-If this directory does not exist, you are likely on the host machine — load the `devcontainer-management` skill (or its `.github`/`.gemini` equivalents) to enter the container or run commands inside it.
+If this directory does not exist, you are likely on the host machine - load the `devcontainer-management` skill (Gemini) or `devcontainer-services`/`devcontainer-setup`/`devcontainer-configs` (Copilot) to enter the container or run commands inside it. Claude Code has no dedicated devcontainer skill - run the equivalent `docker exec`/compose commands directly instead.
 
 ## 1. Check for Pre-Existing Failures First
 

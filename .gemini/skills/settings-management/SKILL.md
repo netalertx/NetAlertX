@@ -34,8 +34,17 @@ getSetting("SETTING_NAME")
 
 **Add a core setting** — use `ccd()` in `server/initialise.py`:
 ```python
-ccd('SETTING_NAME', 'default_value', 'description')
+conf.DEEP_SLEEP = ccd(
+    "DEEP_SLEEP",
+    False,
+    c_d,
+    "Deep Sleep",
+    """{"dataType": "boolean","elements": [{"elementType": "input","elementOptions": [{ "type": "checkbox" }],"transformers": []}]}""",
+    "[]",
+    "General",
+)
 ```
+(`key, default, config_dir, name, inputtype, options, group`, plus optional `events`/`desc`/... — see `ccd()`'s own signature in `server/initialise.py`.)
 
 **Add a plugin setting** — define in the plugin's `config.json` under the `settings` key.
 
@@ -257,6 +266,7 @@ Keep the following in mind:
 
 - User-defined values always come from `app.conf`.
 - Default values from `config.json` are only used when the setting is missing from `app.conf`.
+- This applies to the fresh-read helpers (§15) too: a key that's absent from a successfully-read `app.conf` falls back to `get_setting_value()` (the cached value), not straight to the `config.json` default - only a failed read of the file itself (not a missing key within it) triggers that fallback.
 - Never assume settings are permanently stored in the database.
 
 ---
@@ -318,10 +328,10 @@ This guarantees the value comes from the generated settings API.
 
 **Exception — a setting where staleness is a real vulnerability, not just a UX delay** (password protection, LDAP toggles, CORS allowlists, anything gating who gets in): `get_setting_value(key, use_cache=False)` does **not** make the read instantly reflect a just-saved `app.conf` change. `use_cache=False` only skips `SETTINGS_SECONDARYCACHE`, a thin layer in front of `conf.mySettings`, itself a process-wide snapshot refreshed only by the main loop's own periodic `importConfigs()` cycle - confirmed live to lag a just-saved change by *minutes* under real load.
 
-For those settings, use `get_setting_value_fresh(key, default="", use_cache=True)` / `get_setting_values_fresh(keys, defaults=None, use_cache=True)` (`server/helper.py`) instead - these read `app.conf` directly (no cache of its own), falling back to `get_setting_value()` only if that direct read fails. Two gotchas:
+For those settings, use `get_setting_value_fresh(key, default="", use_cache=True)` / `get_setting_values_fresh(keys, defaults=None, use_cache=True, fallback_to_cache=True)` (`server/helper.py`) instead - these read `app.conf` directly (no cache of its own), falling back to `get_setting_value()` (the cached value) only if that direct read of the file itself fails, or unless `fallback_to_cache=False` is passed, in which case a failed read yields `None` per key instead - use that for a security-critical comparison where a possibly-stale cached value would be actively misleading (e.g. validating a session's policy fingerprint against the *current* policy - see `server/auth/session.py`'s `_policy_fingerprint_or_none()`). Two gotchas:
 
 - **One decision depending on more than one such setting must use the batch form**, not two separate single-key calls - two independent reads straddling a settings save is a TOCTOU gap (each can see a different side of the save, combining old-plus-new into an answer neither the pre- nor post-save configuration would give). `get_setting_values_fresh()` takes one `app.conf` snapshot for the whole batch.
-- **`APP_CONF_OVERRIDE`/`app_conf_override.json` (and the dedicated `CORS_ORIGINS` env var) are never written back into `app.conf`** - `importConfigs()`'s own `ccd()` calls apply them in memory, always winning over the file, but a direct `app.conf` read can't see that on its own. Both fresh-read helpers already check the override file first; don't reimplement a parallel direct-read path that skips it.
+- **`APP_CONF_OVERRIDE`/`app_conf_override.json` is never written back into `app.conf`** - `importConfigs()`'s own `ccd()` calls apply it in memory, always winning over the file, but a direct `app.conf` read can't see that on its own. Both fresh-read helpers already check the override file first; don't reimplement a parallel direct-read path that skips it. The dedicated `CORS_ORIGINS` environment variable is a *separate* mechanism the fresh-read helpers do **not** check themselves - `cors_utils.py` calls its own `cors_origins_from_env()` first and only falls through to a fresh-read helper when that env var isn't set; don't assume the fresh-read helpers alone give you the env var's value.
 
 ---
 

@@ -332,23 +332,48 @@ def _b64url_decode(segment: str) -> bytes:
 
 def _policy_fingerprint() -> str:
     """Return a short fingerprint of the password/LDAP protection policy
-    in effect right now.
+    in effect right now, for use at session *issuance*.
 
-    create_session() embeds this at issuance; validate_session() recomputes
-    it fresh on every request and rejects a session whose embedded value no
-    longer matches - otherwise a session issued while protection was off
-    would keep its full admin authority for its entire remaining lifetime
-    even after an operator turns protection on. get_setting_values_fresh()
-    (not get_setting_value(), and not two separate calls) is what makes
-    this both instant (no main-loop-cycle lag) and internally consistent
-    (both settings read from the same app.conf snapshot) - see that
-    function's own docstring in helper.py.
+    get_setting_values_fresh() (not get_setting_value(), and not two
+    separate calls) is what makes this both instant (no main-loop-cycle
+    lag) and internally consistent (both settings read from the same
+    app.conf snapshot) - see that function's own docstring in helper.py.
+    Its cache fallback on a read failure is acceptable here: issuing a
+    session with an occasionally-stale fingerprint only means it might be
+    invalidated a little sooner or later than ideal, not a security
+    problem - see _policy_fingerprint_or_none()'s own docstring for why
+    *validation* needs the stricter, no-fallback variant instead.
     """
     values = get_setting_values_fresh(
         ["SETPWD_enable_password", "LDAP_enabled"],
         defaults={"SETPWD_enable_password": False, "LDAP_enabled": False},
         use_cache=False,
     )
+    return f"{int(bool(values['SETPWD_enable_password']))}{int(bool(values['LDAP_enabled']))}"
+
+
+def _policy_fingerprint_or_none() -> Optional[str]:
+    """Return the current policy fingerprint, or None if it can't be
+    established right now - for use at session *validation*.
+
+    validate_session() rejects a session whose embedded fingerprint no
+    longer matches this - otherwise a session issued while protection was
+    off would keep its full admin authority for its entire remaining
+    lifetime even after an operator turns protection on. Using
+    get_setting_values_fresh()'s default cache fallback here would
+    undermine exactly that: a direct app.conf read failure is most likely
+    during the narrow window app.conf is actually being rewritten (a
+    settings save in progress - the same scenario that function's own
+    docstring names), and the cache it would fall back to is the
+    *pre-save* snapshot - i.e. stale in exactly the direction that could
+    make a should-now-be-invalid session's embedded fingerprint still
+    match. fallback_to_cache=False means a None here instead, so
+    validate_session() can fail closed rather than guess the policy
+    still matches.
+    """
+    values = get_setting_values_fresh(["SETPWD_enable_password", "LDAP_enabled"], fallback_to_cache=False)
+    if values["SETPWD_enable_password"] is None or values["LDAP_enabled"] is None:
+        return None
     return f"{int(bool(values['SETPWD_enable_password']))}{int(bool(values['LDAP_enabled']))}"
 
 
@@ -463,8 +488,13 @@ def validate_session(cookie_value: str) -> SessionResult:
     # exp, instead of every already-issued session suddenly failing the
     # instant this code ships.
     payload_policy = payload.get("policy")
-    if payload_policy is not None and payload_policy != _policy_fingerprint():
-        return SessionResult(status=SessionStatus.EXPIRED)
+    if payload_policy is not None:
+        current_policy = _policy_fingerprint_or_none()
+        # None means the current policy couldn't be established right now
+        # (see _policy_fingerprint_or_none()'s own docstring) - fail closed
+        # rather than silently treat "unknown" as "unchanged".
+        if current_policy is None or payload_policy != current_policy:
+            return SessionResult(status=SessionStatus.EXPIRED)
 
     return SessionResult(status=SessionStatus.VALID, principal=principal)
 

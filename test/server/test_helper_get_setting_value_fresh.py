@@ -143,11 +143,9 @@ def test_get_setting_values_fresh_falls_back_per_key_on_read_failure():
     get_setting_value(), each with its own default - not just the first key
     or a single shared default. Uses two different defaults and has the
     mock echo the default it actually received, rather than a fixed
-    "fallback-{key}" string independent of it - the earlier version of
-    this test used the same default (False) for both keys and never
-    inspected what the mock was called with, so it would have passed even
-    if the real function discarded every supplied default and fell back
-    to a single hardcoded one instead."""
+    "fallback-{key}" string independent of it, so a function that discarded
+    the supplied defaults and fell back to one hardcoded value instead would
+    fail this test."""
     with patch.object(helper, "_read_app_conf_override", return_value={}), \
          patch.object(helper, "read_config_file", side_effect=OSError("boom")), \
          patch.object(helper, "get_setting_value", side_effect=lambda key, default="", use_cache=True: f"fallback-{key}-{default}"):
@@ -159,6 +157,40 @@ def test_get_setting_values_fresh_falls_back_per_key_on_read_failure():
         "SETPWD_enable_password": "fallback-SETPWD_enable_password-False",
         "LDAP_enabled": "fallback-LDAP_enabled-ldap-default",
     }
+
+
+def test_get_setting_values_fresh_returns_none_per_key_on_read_failure_when_fallback_disabled():
+    """fallback_to_cache=False is for a security-critical comparison (e.g.
+    validating a session's policy fingerprint) where falling back to a
+    possibly-stale cached value would be actively misleading - a failed
+    direct read must yield None per key instead of silently resolving to
+    get_setting_value()'s answer. get_setting_value() must not even be
+    called on this path."""
+    with patch.object(helper, "_read_app_conf_override", return_value={}), \
+         patch.object(helper, "read_config_file", side_effect=OSError("boom")), \
+         patch.object(helper, "get_setting_value") as mock_fallback:
+        values = helper.get_setting_values_fresh(
+            ["SETPWD_enable_password", "LDAP_enabled"],
+            fallback_to_cache=False,
+        )
+    assert values == {"SETPWD_enable_password": None, "LDAP_enabled": None}
+    mock_fallback.assert_not_called()
+
+
+def test_get_setting_values_fresh_returns_none_for_a_key_missing_from_app_conf_when_fallback_disabled():
+    """Same guarantee for the other path into the same fallback branch: a
+    successful read that simply doesn't mention the key (not a read
+    failure) must also yield None, not silently resolve to the cache,
+    when fallback_to_cache=False."""
+    with patch.object(helper, "_read_app_conf_override", return_value={}), \
+         patch.object(helper, "read_config_file", return_value={}), \
+         patch.object(helper, "get_setting_value") as mock_fallback:
+        values = helper.get_setting_values_fresh(
+            ["SETPWD_enable_password"],
+            fallback_to_cache=False,
+        )
+    assert values == {"SETPWD_enable_password": None}
+    mock_fallback.assert_not_called()
 
 
 def test_get_setting_value_fresh_delegates_to_the_batch_function():

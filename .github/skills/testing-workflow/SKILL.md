@@ -5,60 +5,86 @@ description: Run and debug tests in the NetAlertX devcontainer. Use this when as
 
 # Testing Workflow
 
-## Pre-Flight Check (MANDATORY)
+**Crucial:** Tests MUST be run inside the devcontainer to access the correct runtime environment (DB, config, dependencies).
 
-Before running any tests, always check for existing failures first:
+## 0. Pre-requisites: Environment Check
 
-1. Use the `testFailure` tool to gather current failure information
-2. Review the failures to understand what's already broken
-3. Only then proceed with test execution
+Before running any tests, verify you are inside the development container:
 
-## Running Tests
-
-Use VS Code's testing interface or the `runTests` tool with appropriate parameters:
-
-- To run all tests: invoke runTests without file filter
-- To run specific test file: invoke runTests with the test file path
-- To run failed tests only: invoke runTests with `--lf` flag
-
-## Test Location
-
-Tests live in `test/` directory. App code is under `server/`.
-
-PYTHONPATH is preconfigured to include the following which should meet all needs:
-- `/app` # the primary location where python runs in the production system
-- `/app/server` # symbolic link to /wprkspaces/NetAlertX/server
-- `/app/server/plugins` # symbolic link to /workspaces/NetAlertX/server/plugins
-- `/opt/venv/lib/pythonX.Y/site-packages`
-- `/workspaces/NetAlertX/test`
-- `/workspaces/NetAlertX/server`
-- `/workspaces/NetAlertX`
-- `/usr/lib/pythonX.Y/site-packages`
-
-## Authentication in Tests
-
-Retrieve `API_TOKEN` using Python (not shell):
-
-```python
-from helper import get_setting_value
-token = get_setting_value("API_TOKEN")
+```bash
+ls -d /workspaces/NetAlertX
 ```
 
-## Troubleshooting 403 Forbidden
+If this directory does not exist, you are likely on the host machine - load the `devcontainer-management` skill (Gemini) or `devcontainer-services`/`devcontainer-setup`/`devcontainer-configs` (Copilot) to enter the container or run commands inside it. Claude Code has no dedicated devcontainer skill - run the equivalent `docker exec`/compose commands directly instead.
 
-1. Ensure backend is running (use devcontainer-services skill)
-2. Verify config loaded: `get_setting_value("API_TOKEN")` returns non-empty
-3. Re-run startup if needed (use devcontainer-setup skill)
+## 1. Check for Pre-Existing Failures First
+
+Before attributing any failure to your own changes, see what was already broken:
+
+```bash
+cd /workspaces/NetAlertX; pytest test/ --tb=no -q 2>&1 | tail -20
+```
+
+Do not fix pre-existing failures unless that is the explicit goal.
+
+## 2. Full Test Suite (default)
+
+Unless the user explicitly asks for "fast"/"quick" tests, run the full suite. Don't optimize for time — comprehensive coverage is the priority.
+
+```bash
+cd /workspaces/NetAlertX; pytest test/
+```
+
+## 3. Fast Unit Tests (only when explicitly requested)
+
+Excludes tests marked `docker` or `feature_complete`:
+
+```bash
+cd /workspaces/NetAlertX; pytest test/ -m 'not docker and not feature_complete'
+```
+
+## 4. Running Specific Tests
+
+```bash
+cd /workspaces/NetAlertX; pytest test/<path_to_test>
+# e.g. pytest test/api_endpoints/test_mcp_extended_endpoints.py
+# or a single test: pytest test/plugins/test_adguard_export.py::TestManagedNames::test_round_trip
+```
+
+## PYTHONPATH
+
+Pre-configured with:
+- `/app` — primary location where Python runs in production
+- `/app/server`, `/app/server/plugins` — symlinks to `/workspaces/NetAlertX/server[/plugins]`
+- `/opt/venv/lib/pythonX.Y/site-packages`, `/usr/lib/pythonX.Y/site-packages`
+- `/workspaces/NetAlertX`, `/workspaces/NetAlertX/server`, `/workspaces/NetAlertX/test`
+
+## Authentication & Environment Reset
+
+After making code changes, reset the environment to pick up the new code and get a fresh `API_TOKEN`:
+
+```bash
+bash /workspaces/NetAlertX/.devcontainer/scripts/setup.sh
+sleep 5   # let nginx/python server/etc. stabilize
+python3 -c "from helper import get_setting_value; print(get_setting_value('API_TOKEN'))"
+```
+
+Use the retrieved token for any subsequent authenticated API/test calls.
+
+### Troubleshooting 403 Forbidden / empty token
+
+1. Confirm the server is running; re-run `setup.sh` if needed.
+2. Verify config loaded: `cat /data/config/app.conf`, or `get_setting_value("API_TOKEN")` returns non-empty.
 
 ## Docker Test Image
 
-If container changes affect tests, rebuild the test image first:
+If the Dockerfile or dependencies changed, rebuild before running tests:
 
 ```bash
 docker buildx build -t netalertx-test .
 ```
 
-This takes ~30 seconds unless venv stage changes (~90s).
+~30 seconds normally, ~90 seconds if the venv stage changed.
 
 ## Pitfall: `sys.modules` Stubbing Leaks Across Test Files
 

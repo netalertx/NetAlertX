@@ -165,10 +165,45 @@ if (!file_exists(CONFIG_PATH)) {
 $configLines = file(CONFIG_PATH);
 
 // Handle web protection and password
-$nax_WebProtection = strtolower(trim(getConfigLine('/^SETPWD_enable_password\s*=/', $configLines)[1] ?? 'false'));
+$nax_SetpwdEnabled = strtolower(trim(getConfigLine('/^SETPWD_enable_password\s*=/', $configLines)[1] ?? 'false'));
+$nax_LdapEnabled = strtolower(trim(getConfigLine('/^LDAP_enabled\s*=/', $configLines)[1] ?? 'false'));
 
+$nax_WebProtection = $nax_SetpwdEnabled;
 // Auth plugins force web protection when enabled
-if (strtolower(trim(getConfigLine('/^LDAP_enabled\s*=/', $configLines)[1] ?? 'false')) === 'true') $nax_WebProtection = 'true';
+if ($nax_LdapEnabled === 'true') $nax_WebProtection = 'true';
+
+// Matches server/auth/session.py's _policy_fingerprint() format exactly
+// (f"{int(bool(SETPWD_enable_password))}{int(bool(LDAP_enabled))}") - a
+// session is bound to both settings separately, not to $nax_WebProtection
+// (their collapsed OR): two configurations that both evaluate to
+// "protection required" (e.g. password-only, then password+LDAP) are
+// still different policies, since enabling LDAP is a real change to
+// who/what is trusted even when it doesn't change whether protection is
+// nominally on.
+$nax_PolicyFingerprint = ($nax_SetpwdEnabled === 'true' ? '1' : '0') . ($nax_LdapEnabled === 'true' ? '1' : '0');
+
+// A session authenticated under a different protection policy than the
+// one currently in effect must not continue to be honored - otherwise
+// enabling/disabling SETPWD_enable_password or LDAP_enabled after a
+// session was already issued would have no effect on that
+// already-signed-in visitor for the rest of this PHP session's lifetime
+// (see server/auth/session.py's create_session()/validate_session() for
+// the equivalent fix on the Flask-session side). Unlike that side, a PHP
+// session with no policy_fingerprint at all (one that predates this
+// check) is treated as stale here, not grace-passed - this session's
+// lifetime isn't bounded the clean way a signed cookie's own exp is, so
+// closing the gap immediately is worth a few already-active sessions
+// needing to re-authenticate once. Runs unconditionally, before the
+// protection-required branch below, not only while protection currently
+// happens to be enabled - otherwise disabling protection would freeze a
+// stale login in place rather than clearing it, letting it silently
+// reappear valid if protection is later re-enabled to a policy whose
+// fingerprint happens to match what was stamped before.
+if (isset($_SESSION['login']) && $_SESSION['login'] == 1) {
+    if (!isset($_SESSION['policy_fingerprint']) || $_SESSION['policy_fingerprint'] !== $nax_PolicyFingerprint) {
+        unset($_SESSION['login']);
+    }
+}
 
 $nax_Password = getConfigValue('/^SETPWD_password\s*=/', $configLines);
 $api_token = getConfigValue('/^API_TOKEN\s*=/', $configLines, "'");
@@ -189,7 +224,7 @@ if ($gql_line !== null && isset($gql_line[1])) {
 if ($nax_WebProtection == 'true') {
     if (!empty($api_token) && $authHeader === $expectedToken) {
         $_SESSION['login'] = 1; // User authenticated with bearer token
-        $_SESSION['policy_fingerprint'] = $nax_WebProtection;
+        $_SESSION['policy_fingerprint'] = $nax_PolicyFingerprint;
     } elseif (!empty($authHeader)) {
         echo "[Security] Incorrect Bearer Token";
     }
@@ -225,25 +260,7 @@ if ($nax_WebProtection == 'true') {
             // file too, so the fixed ID can't be replayed afterwards either.
             session_regenerate_id(true);
             $_SESSION['login'] = 1; // User authenticated via the new direct-login session cookie
-            $_SESSION['policy_fingerprint'] = $nax_WebProtection;
-        }
-    }
-
-    // A session authenticated under a different protection policy than the
-    // one currently in effect must not continue to be honored - otherwise
-    // enabling/disabling SETPWD_enable_password or LDAP_enabled after a
-    // session was already issued would have no effect on that
-    // already-signed-in visitor for the rest of this PHP session's
-    // lifetime (see server/auth/session.py's create_session()/
-    // validate_session() for the equivalent fix on the Flask-session
-    // side). Unlike that side, a PHP session with no policy_fingerprint at
-    // all (one that predates this check) is treated as stale here, not
-    // grace-passed - this session's lifetime isn't bounded the clean way a
-    // signed cookie's own exp is, so closing the gap immediately is worth
-    // a few already-active sessions needing to re-authenticate once.
-    if (isset($_SESSION['login']) && $_SESSION['login'] == 1) {
-        if (!isset($_SESSION['policy_fingerprint']) || $_SESSION['policy_fingerprint'] !== $nax_WebProtection) {
-            unset($_SESSION['login']);
+            $_SESSION['policy_fingerprint'] = $nax_PolicyFingerprint;
         }
     }
 

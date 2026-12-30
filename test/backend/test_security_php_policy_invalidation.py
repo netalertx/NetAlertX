@@ -54,15 +54,17 @@ def _bridge_success_block() -> str:
     return _strip_php_comments(match.group(1))
 
 
-def _policy_check_block() -> str:
-    """Text from the bridge-attempt's own start through (not including)
-    $isLoggedIn's computation - where the policy-invalidation check must
-    live, since every page reaches $isLoggedIn after this point."""
+def _fingerprint_and_check_block() -> str:
+    """Text from the policy fingerprint's own computation through (not
+    including) $nax_Password - where both the fingerprint and the
+    invalidation check must live, unconditionally, before the
+    protection-required branch (`if ($nax_WebProtection == 'true')`)
+    starts further down."""
     text = _security_php_text()
-    is_logged_in_pos = text.index("$isLoggedIn = isset($_SESSION['login'])")
-    bridge_start = text.index("if (is_array($session_resp)")
-    assert bridge_start < is_logged_in_pos
-    return _strip_php_comments(text[bridge_start:is_logged_in_pos])
+    start = text.index("$nax_PolicyFingerprint =")
+    end = text.index("$nax_Password = getConfigValue(")
+    assert start < end
+    return _strip_php_comments(text[start:end])
 
 
 def _index_php_login_user_block() -> str:
@@ -72,31 +74,48 @@ def _index_php_login_user_block() -> str:
     return _strip_php_comments(match.group(1))
 
 
+def test_fingerprint_is_built_from_both_settings_separately():
+    """The fingerprint must not just reuse $nax_WebProtection (the
+    collapsed SETPWD_enable_password OR LDAP_enabled value) - two
+    configurations that both evaluate to "protection required" (e.g.
+    password-only, then password+LDAP) are still different policies, and
+    collapsing them into one shared value would let a session survive an
+    LDAP toggle that doesn't happen to change $nax_WebProtection itself."""
+    text = _security_php_text()
+    definition_match = re.search(r"\$nax_PolicyFingerprint\s*=\s*([^;]+);", text)
+    assert definition_match is not None, "$nax_PolicyFingerprint's own definition was not found"
+    definition = definition_match.group(1)
+    assert "$nax_WebProtection" not in definition, "the fingerprint must not be defined in terms of the collapsed $nax_WebProtection value"
+    assert "$nax_SetpwdEnabled" in definition and "$nax_LdapEnabled" in definition, (
+        "the fingerprint must be built from both raw settings separately"
+    )
+
+
 def test_bearer_branch_stamps_the_policy_fingerprint():
     """The Bearer-token branch must record the policy in effect at the
     moment it authenticates, not just set login=1 with nothing to compare
     against later."""
     block = _bearer_branch_block()
     assert "$_SESSION['login'] = 1" in block
-    assert "$_SESSION['policy_fingerprint'] = $nax_WebProtection" in block
+    assert "$_SESSION['policy_fingerprint'] = $nax_PolicyFingerprint" in block
 
 
 def test_bridge_branch_stamps_the_policy_fingerprint():
     """Same requirement for the Flask-session-bridge branch."""
     block = _bridge_success_block()
     assert "$_SESSION['login'] = 1" in block
-    assert "$_SESSION['policy_fingerprint'] = $nax_WebProtection" in block
+    assert "$_SESSION['policy_fingerprint'] = $nax_PolicyFingerprint" in block
 
 
 def test_login_user_stamps_the_policy_fingerprint():
     """Same requirement for a direct password/LDAP login through index.php."""
     block = _index_php_login_user_block()
     assert "$_SESSION['login'] = 1" in block
-    assert "$_SESSION['policy_fingerprint'] = $nax_WebProtection" in block
+    assert "$_SESSION['policy_fingerprint'] = $nax_PolicyFingerprint" in block
 
 
-def test_login_user_declares_nax_webprotection_as_global():
-    """login_user() reads $nax_WebProtection (set at file scope in
+def test_login_user_declares_nax_policyfingerprint_as_global():
+    """login_user() reads $nax_PolicyFingerprint (set at file scope in
     security.php, required before index.php's own logic runs) - without
     declaring it `global`, PHP would see an undefined local variable
     instead, stamping an empty/null fingerprint that could never
@@ -104,27 +123,33 @@ def test_login_user_declares_nax_webprotection_as_global():
     text = INDEX_PHP.read_text()
     match = re.search(r"function login_user\(\): void \{\s*global ([^;]+);", text)
     assert match is not None, "login_user()'s global declaration was not found"
-    assert "$nax_WebProtection" in match.group(1)
+    assert "$nax_PolicyFingerprint" in match.group(1)
 
 
-def test_policy_check_runs_before_isloggedin_is_computed():
-    """The invalidation check must run on every single page load (every
-    page requires security.php before its own logic), before $isLoggedIn
-    is derived from $_SESSION['login'] - otherwise a stale session still
-    gets treated as authenticated for this entire request."""
-    block = _policy_check_block()
-    assert "unset($_SESSION['login'])" in block
+def test_policy_check_runs_before_the_protection_required_branch():
+    """The invalidation check must run on every single page load,
+    unconditionally - not just while protection currently happens to be
+    enabled. Nesting it inside `if ($nax_WebProtection == 'true')` would
+    freeze a stale login in place the moment protection is disabled
+    (since that whole branch, including the check, would then be
+    skipped), letting it silently reappear valid again if protection is
+    later re-enabled to a policy whose fingerprint happens to match what
+    was stamped before."""
+    text = _security_php_text()
+    check_pos = text.index("unset($_SESSION['login'])")
+    branch_pos = text.index("if ($nax_WebProtection == 'true')")
+    assert check_pos < branch_pos, "the invalidation check must run before (outside) the protection-required branch, not inside it"
 
 
 def test_policy_check_unsets_login_on_a_fingerprint_mismatch():
     """The real condition must compare the stored fingerprint against the
-    live $nax_WebProtection, not just check that *some* fingerprint
+    live $nax_PolicyFingerprint, not just check that *some* fingerprint
     exists - a mismatch (not just absence) must also trigger invalidation."""
-    block = _policy_check_block()
+    block = _fingerprint_and_check_block()
     assert re.search(
-        r"\$_SESSION\['policy_fingerprint'\]\s*!==\s*\$nax_WebProtection",
+        r"\$_SESSION\['policy_fingerprint'\]\s*!==\s*\$nax_PolicyFingerprint",
         block,
-    ), "no comparison of the stored fingerprint against the current $nax_WebProtection was found"
+    ), "no comparison of the stored fingerprint against the current $nax_PolicyFingerprint was found"
 
 
 def test_policy_check_also_unsets_login_when_no_fingerprint_was_ever_stamped():
@@ -133,7 +158,7 @@ def test_policy_check_also_unsets_login_when_no_fingerprint_was_ever_stamped():
     bypassed stamping some other way) must be treated as stale, not
     grace-passed - PHP session lifetime isn't bounded the clean way a
     signed cookie's own exp is."""
-    block = _policy_check_block()
+    block = _fingerprint_and_check_block()
     assert re.search(
         r"!isset\(\$_SESSION\['policy_fingerprint'\]\)",
         block,
@@ -144,7 +169,7 @@ def test_policy_check_is_guarded_by_an_existing_login_check():
     """The check must only run (and only unset login) when a session is
     actually currently marked as logged in - it must not itself be what
     establishes $_SESSION['login'] for an otherwise-unauthenticated visit."""
-    block = _policy_check_block()
+    block = _fingerprint_and_check_block()
     assert re.search(
         r"if\s*\(\s*isset\(\$_SESSION\['login'\]\)\s*&&\s*\$_SESSION\['login'\]\s*==\s*1\s*\)",
         block,
@@ -158,9 +183,9 @@ def test_a_commented_out_mismatch_comparison_fails_the_test():
     in this file family."""
     disabled = _strip_php_comments("""
         if (isset($_SESSION['login']) && $_SESSION['login'] == 1) {
-            // if (!isset($_SESSION['policy_fingerprint']) || $_SESSION['policy_fingerprint'] !== $nax_WebProtection) {
+            // if (!isset($_SESSION['policy_fingerprint']) || $_SESSION['policy_fingerprint'] !== $nax_PolicyFingerprint) {
             //     unset($_SESSION['login']);
             // }
         }
     """)
-    assert not re.search(r"\$_SESSION\['policy_fingerprint'\]\s*!==\s*\$nax_WebProtection", disabled)
+    assert not re.search(r"\$_SESSION\['policy_fingerprint'\]\s*!==\s*\$nax_PolicyFingerprint", disabled)

@@ -261,7 +261,7 @@ def _read_app_conf_override():
 
 
 # -------------------------------------------------------------------------------
-def _fresh_value_from_snapshot(key, overrides, config_values, read_failed, default, use_cache):
+def _fresh_value_from_snapshot(key, overrides, config_values, read_failed, default, use_cache, fallback_to_cache=True):
     """Resolve one *key* against an already-taken (overrides, config_values)
     snapshot - the shared per-call-site logic behind both
     get_setting_value_fresh() and get_setting_values_fresh(), factored out
@@ -286,11 +286,14 @@ def _fresh_value_from_snapshot(key, overrides, config_values, read_failed, defau
 
     Otherwise uses *config_values* (app.conf's own direct-read snapshot,
     already correctly typed since app.conf is valid Python source) if
-    *key* is present there and the read didn't fail. Falls back to
-    get_setting_value(key, default, use_cache=use_cache) for a key genuinely
-    absent from that snapshot, or if *read_failed* - the same degraded
-    behavior a caller using use_cache=False already had before this
-    function existed, not a new risk.
+    *key* is present there and the read didn't fail. For a key genuinely
+    absent from that snapshot, or if *read_failed*: falls back to
+    get_setting_value(key, default, use_cache=use_cache) when
+    *fallback_to_cache* is True (the same degraded behavior a caller
+    using use_cache=False already had before this function existed, not
+    a new risk) - or returns None when it's False, for a caller where a
+    stale cached guess would be actively wrong, not just less fresh (see
+    get_setting_values_fresh()'s own fallback_to_cache parameter).
     """
     if key in overrides:
         raw = overrides[key]
@@ -301,11 +304,13 @@ def _fresh_value_from_snapshot(key, overrides, config_values, read_failed, defau
         return setting_value_to_python_type(setting["setType"], raw_text, skip_textarea_decode=True)
     if not read_failed and key in config_values:
         return config_values[key]
+    if not fallback_to_cache:
+        return None
     return get_setting_value(key, default, use_cache=use_cache)
 
 
 # -------------------------------------------------------------------------------
-def get_setting_values_fresh(keys, defaults=None, use_cache=True):
+def get_setting_values_fresh(keys, defaults=None, use_cache=True, fallback_to_cache=True):
     """Like get_setting_value_fresh(), but resolves every key in *keys*
     against one consistent snapshot (one app_conf_override.json read, one
     app.conf read) instead of a separate snapshot per key.
@@ -324,6 +329,22 @@ def get_setting_values_fresh(keys, defaults=None, use_cache=True):
 
     *defaults* is an optional {key: default} mapping (keys not present
     default to "", matching get_setting_value_fresh()'s own default).
+
+    *fallback_to_cache*, when False, returns None for a key that can't be
+    resolved from the override or a direct app.conf read, instead of
+    falling through to get_setting_value()'s own conf.mySettings-backed
+    cache. Needed by a caller comparing "the policy right now" against a
+    value recorded earlier (e.g. a session's issuance-time policy
+    fingerprint): the cache fallback is the right behavior for an
+    ordinary read (some current answer beats none), but wrong there - the
+    fallback can return a stale cached value, and the direct read is most
+    likely to fail during the exact narrow window app.conf is being
+    rewritten by the same settings save whose effect the comparison is
+    trying to detect, when that stale value is most likely to be the
+    *old*, pre-save state. A None lets such a caller fail closed on
+    uncertainty instead of silently treating "can't currently tell" as
+    "unchanged".
+
     Returns a dict of key -> value, one entry per *keys*.
     """
     if defaults is None:
@@ -337,7 +358,7 @@ def get_setting_values_fresh(keys, defaults=None, use_cache=True):
         config_values = {}
         read_failed = True
     return {
-        key: _fresh_value_from_snapshot(key, overrides, config_values, read_failed, defaults.get(key, ""), use_cache)
+        key: _fresh_value_from_snapshot(key, overrides, config_values, read_failed, defaults.get(key, ""), use_cache, fallback_to_cache)
         for key in keys
     }
 

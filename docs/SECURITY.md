@@ -55,7 +55,7 @@ By default, NetAlertX does **not** require login. Before exposing the UI in any 
 
 3. Default password (if not changed): 123456 — change it ASAP!
 
-4. Toggling this setting (on or off) immediately invalidates any session already in use — both the browser session and any legacy-UI login it may have bridged into. Anyone currently signed in has to sign in again.
+4. Toggling this setting (on or off), or toggling LDAP, invalidates a browser or legacy-UI session issued under the previous combination almost immediately. Two edge cases this doesn't cover: a browser session issued before this mechanism existed has nothing to invalidate and keeps working until its own 24h expiry; and a browser session issued after the policy changed can become valid again if the policy is changed back to its original combination before that session expires. The two session types aren't treated identically here: a legacy-UI session with no policy stamp at all (pre-dating this mechanism) is treated as stale immediately, unlike a browser session's 24h grace period - legacy sessions aren't bounded by a signed expiry the way a browser session is, so this side closes the older, longer-lived gap right away instead.
 
 
 > To disable authenticated login, set `SETPWD_enable_password=false` in `app.conf`

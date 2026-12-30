@@ -46,4 +46,4 @@ Before concluding a plugin has no attribution to record, grep its script for a c
 ## Reference
 
 - Repo-wide plugin catalog with icon/type legend: `docs/PLUGINS_OVERVIEW.md`
-- Full plugin authoring reference (settings schema, execution phases, data contract): `docs/PLUGINS_DEV.md` and the `plugin-run-development` skill.
+- Full plugin authoring reference (settings schema, execution phases, data contract): `docs/PLUGINS_DEV.md` and this repo's plugin-authoring skill (`plugin-development` for Gemini/Claude Code, `plugin-run-development` for Copilot).
