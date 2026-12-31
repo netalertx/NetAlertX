@@ -395,6 +395,44 @@ function loadTableSettingsRows() {
 
 // -------------------------------------------------------------------------------------------
 /**
+ * Parse a setType descriptor in either of its two real quoting styles:
+ * already-valid JSON (double-quoted - decoded directly, so a literal
+ * apostrophe inside its own string content, e.g. "don't", is never touched),
+ * or Python-dict-repr style (single-quoted, the same convention
+ * server/helper.py's setting_value_to_python_type() also has to handle).
+ * A blind global single-to-double-quote swap corrupts the second style the
+ * moment any single-quoted value itself contains a literal double quote
+ * (confirmed on a real setting: CUSTPROP_actions's placeholder embeds raw
+ * HTML like '<i class="far fa-trash-alt"></i>', and a global swap turns
+ * that into "<i class="far..." - three competing, prematurely-closing
+ * quotes). Only single quotes that are themselves acting as a Python string
+ * delimiter are swapped (matched pairwise, backslash-escape aware); any
+ * double quote found inside that matched content is escaped first so it
+ * can't prematurely close the JSON string it's about to become part of.
+ * Returns null if neither parse succeeds.
+ */
+function parseSetTypeDescriptor($setType) {
+  $typeObj = json_decode((string)$setType, true);
+  if (is_array($typeObj)) {
+    return $typeObj;
+  }
+
+  $jsonCandidate = preg_replace_callback(
+    "/'((?:\\\\.|[^'\\\\])*)'/",
+    function ($m) {
+      $inner = str_replace("\\'", "'", $m[1]);
+      $inner = str_replace('"', '\\"', $inner);
+      return '"' . $inner . '"';
+    },
+    (string)$setType
+  );
+  $typeObj = json_decode($jsonCandidate, true);
+
+  return is_array($typeObj) ? $typeObj : null;
+}
+
+// -------------------------------------------------------------------------------------------
+/**
  * Build a [setKey => dataType] map from table_settings.json - the
  * authoritative source saveSettings() validates every submission against,
  * so a submitted dataType tag is never trusted over a key's own registered
@@ -413,11 +451,7 @@ function loadSettingsSchema() {
     if (!isset($row['setKey'], $row['setType'])) {
       continue;
     }
-    // setType is stored in two quoting styles depending on which plugin's
-    // config.json declared it - some already valid JSON, some Python-dict-repr
-    // style with single quotes - the same reason server/helper.py's
-    // setting_value_to_python_type() swaps quotes before json.loads().
-    $typeObj = json_decode(str_replace("'", '"', (string)$row['setType']), true);
+    $typeObj = parseSetTypeDescriptor($row['setType']);
     if (is_array($typeObj) && isset($typeObj['dataType'])) {
       $schema[$row['setKey']] = $typeObj['dataType'];
     }

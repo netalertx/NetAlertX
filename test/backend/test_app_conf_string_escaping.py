@@ -76,7 +76,7 @@ def _set_type_descriptor(data_type):
     return json.dumps({"dataType": data_type, "elements": [{"elementType": "input", "elementOptions": [], "transformers": []}]})
 
 
-def save_settings(root, settings, schema_overrides=None, omit_from_schema=None, schema_unavailable=False):
+def save_settings(root, settings, schema_overrides=None, omit_from_schema=None, schema_unavailable=False, raw_descriptor_overrides=None):
     """Run util.php saveSettings() for settings under root and return its output and the app.conf source.
 
     Writes a minimal table_settings.json into the api directory first,
@@ -86,7 +86,10 @@ def save_settings(root, settings, schema_overrides=None, omit_from_schema=None, 
     mismatch (schema_overrides), a genuinely unregistered key
     (omit_from_schema), or a missing schema file entirely
     (schema_unavailable) to simulate the cases loadSettingsSchema()/
-    validateSettingsAgainstSchema() must reject.
+    validateSettingsAgainstSchema() must reject. raw_descriptor_overrides
+    replaces a key's auto-built setType string with a caller-supplied raw
+    one, for exercising loadSettingsSchema()'s own descriptor-parsing (e.g. a
+    real, non-synthetic setType string) rather than its derived dataType.
     """
     config_dir = root / "config"
     api_dir = root / "api"
@@ -105,6 +108,9 @@ def save_settings(root, settings, schema_overrides=None, omit_from_schema=None, 
         if schema_overrides:
             schema.update(schema_overrides)
         schema_rows = [{"setKey": key, "setType": _set_type_descriptor(data_type)} for key, data_type in schema.items()]
+        for row in schema_rows:
+            if raw_descriptor_overrides and row["setKey"] in raw_descriptor_overrides:
+                row["setType"] = raw_descriptor_overrides[row["setKey"]]
         (api_dir / "table_settings.json").write_text(json.dumps({"data": schema_rows}))
 
     env = dict(os.environ, NETALERTX_CONFIG=str(config_dir), NETALERTX_API=str(api_dir))
@@ -190,6 +196,35 @@ def test_save_settings_fails_closed_when_schema_is_unavailable(tmp_path):
     result, source = save_settings(tmp_path, settings, schema_unavailable=True)
     assert '"success":true' not in result.stdout, result.stdout + result.stderr
     assert source == original_source
+
+
+def test_save_settings_parses_a_real_setType_with_embedded_html_quotes(tmp_path):
+    """loadSettingsSchema()'s descriptor parsing must not corrupt a legitimate
+    setting whose Python-dict-repr-style setType embeds literal double quotes
+    inside one of its own single-quoted values (e.g. an HTML attribute in a
+    button's placeholder) - a blind global single-to-double quote swap turns
+    the embedded `class="..."` into three competing, prematurely-closing
+    quotes, silently dropping the setting out of the registered schema and
+    rejecting every real save that includes it. This is CUSTPROP_actions's
+    own real, unmodified setType string from a live table_settings.json."""
+    real_custprop_actions_set_type = (
+        "{'dataType': 'none', 'elements': ["
+        "{'elementType': 'span', 'elementOptions': ["
+        "{'cssClasses': 'input-group-addon pointer actionIcon'}, "
+        "{'placeholder': '<i class=\"far fa-trash-alt\"></i>'}, "
+        "{'onClick': 'removeDataTableRow(this)'}], 'transformers': []}, "
+        "{'elementType': 'span', 'elementOptions': ["
+        "{'cssClasses': 'input-group-addon pointer actionIcon'}, "
+        "{'placeholder': '<i class=\"far fa-clone\"></i>'}, "
+        "{'onClick': 'cloneDataTableRow(this)'}], 'transformers': []}]}"
+    )
+    settings = [["General", "CUSTPROP_actions", "none", ""]]
+    result, _source = save_settings(
+        tmp_path,
+        settings,
+        raw_descriptor_overrides={"CUSTPROP_actions": real_custprop_actions_set_type},
+    )
+    assert json.loads(result.stdout)["success"] is True, result.stdout + result.stderr
 
 
 def test_save_settings_rejects_a_bare_json_scalar(tmp_path):
