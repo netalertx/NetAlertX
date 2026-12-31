@@ -210,15 +210,18 @@ The Devices Collection API provides operations to **retrieve, manage, import/exp
 ### 9. Search Devices
 
 * **POST** `/devices/search`
-  Search for devices by MAC, name, or IP address.
+  Search for devices by MAC, name, IP address, or vendor. Matches are returned in MAC order.
 
 **Request Body** (JSON):
 
 ```json
 {
-  "query": ".50"
+  "query": ".50",
+  "limit": 50
 }
 ```
+
+`limit` is optional: the maximum number of devices to return, from 1 to 500 (default 50).
 
 **Response**:
 
