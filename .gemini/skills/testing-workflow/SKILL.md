@@ -87,6 +87,31 @@ docker buildx build -t netalertx-test .
 
 ~30 seconds normally, ~90 seconds if the venv stage changed.
 
+## PHP CLI Is Available - Don't Default to Static-Source Assertions
+
+`php83` is installed in the devcontainer (`which php83`; also reachable via
+`shutil.which("php") or shutil.which("php83")`), confirmed live by actually
+running `php83 -l`/`php83 -r` scripts against `front/php/server/util.php` -
+see `test/backend/test_app_conf_string_escaping.py` for the pattern
+(spins up a temp config/api/session directory set, dispatches the real
+`require` chain through `globals.php -> security.php -> util.php` via a
+small PHP CLI runner string, no `<?php` tag needed with `-r`). Several
+older PHP-testing files in `test/backend/` (`test_security_php_logout.py`,
+`test_security_php_session_fixation.py`, `test_security_php_policy_invalidation.py`)
+predate this discovery and fall back to a static-source-assertion style
+(regex/substring checks on the file text via `_strip_php_comments()`,
+imported from `test_security_php_session_fixation.py`) for a different,
+still-valid reason: `security.php`/`index.php` need a full request context
+(session, DB, their own auth checks) that's heavier to stand up than a
+one-off `util.php` CLI dispatch. That's a legitimate cost/benefit call,
+not an unavailable-binary workaround - check whether live execution is
+actually worth the setup cost for a new PHP test before defaulting to the
+static-assertion style, rather than assuming PHP can't be exercised at
+all. If you do use the static style, reuse `_strip_php_comments()`
+instead of a naive substring check (a commented-out call can otherwise
+still satisfy a bare `in` check) and add a negative-control test proving
+a commented-out/relocated version of the real change actually fails.
+
 ## Pitfall: `sys.modules` Stubbing Leaks Across Test Files
 
 Some plugin tests (e.g. `test/plugins/test_ntfy_custom_headers.py`) stub NetAlertX

@@ -70,8 +70,24 @@ def array_key(case_id):
     return f"A_{case_id.upper()}"
 
 
-def save_settings(root, settings):
-    """Run util.php saveSettings() for settings under root and return its output and the app.conf source."""
+def _set_type_descriptor(data_type):
+    """Return a minimal, valid setType JSON string for data_type - enough shape
+    for loadSettingsSchema()'s own parsing, not a full real descriptor."""
+    return json.dumps({"dataType": data_type, "elements": [{"elementType": "input", "elementOptions": [], "transformers": []}]})
+
+
+def save_settings(root, settings, schema_overrides=None, omit_from_schema=None, schema_unavailable=False):
+    """Run util.php saveSettings() for settings under root and return its output and the app.conf source.
+
+    Writes a minimal table_settings.json into the api directory first,
+    derived from `settings` itself (each submitted key trusted as its own
+    registered type) unless overridden - lets every existing caller of this
+    helper keep passing unchanged while a test can force a schema/submission
+    mismatch (schema_overrides), a genuinely unregistered key
+    (omit_from_schema), or a missing schema file entirely
+    (schema_unavailable) to simulate the cases loadSettingsSchema()/
+    validateSettingsAgainstSchema() must reject.
+    """
     config_dir = root / "config"
     api_dir = root / "api"
     session_dir = root / "session"
@@ -81,6 +97,16 @@ def save_settings(root, settings):
 
     # UI_WAIT_FOR_SETTINGS=True keeps getReloadWaitRequired() from reading the (absent) API files.
     settings = [["General", "UI_WAIT_FOR_SETTINGS", "boolean", True], *settings]
+
+    if not schema_unavailable:
+        schema = {key: data_type for _group, key, data_type, _value in settings}
+        for key in (omit_from_schema or []):
+            schema.pop(key, None)
+        if schema_overrides:
+            schema.update(schema_overrides)
+        schema_rows = [{"setKey": key, "setType": _set_type_descriptor(data_type)} for key, data_type in schema.items()]
+        (api_dir / "table_settings.json").write_text(json.dumps({"data": schema_rows}))
+
     env = dict(os.environ, NETALERTX_CONFIG=str(config_dir), NETALERTX_API=str(api_dir))
     result = subprocess.run(
         [PHP_BIN, "-d", f"session.save_path={session_dir}", "-d", "display_errors=stderr", "-r", PHP_RUNNER],
@@ -105,6 +131,81 @@ def app_conf(tmp_path_factory):
     result, source = save_settings(tmp_path_factory.mktemp("app_conf"), settings)
     assert json.loads(result.stdout)["success"] is True, result.stdout + result.stderr
     return source
+
+
+def test_save_settings_rejects_a_type_confusion_attempt(tmp_path):
+    """A key registered as `string` but submitted tagged `dataType: "json"`
+    must be rejected outright, not routed through the unescaped branch -
+    the type used to pick a serialization branch must come from the
+    setting's own registered schema, never the submitted tag."""
+    original_source = SEED_APP_CONF
+    payload = "__import__('os').system('id')"
+    settings = [["General", "ATTACK_KEY", "json", payload]]
+    result, source = save_settings(
+        tmp_path,
+        settings,
+        schema_overrides={"ATTACK_KEY": "string"},
+    )
+    assert '"success":true' not in result.stdout, result.stdout + result.stderr
+    assert payload not in source, "the malicious payload must never reach app.conf"
+    assert source == original_source, "a rejected save must leave the existing app.conf completely untouched"
+
+
+def test_save_settings_rejects_an_unregistered_key(tmp_path):
+    """A submitted key with no entry at all in the registered schema must
+    reject the whole save, not silently write an orphan key. Asserts on
+    the specific "not a registered setting" message (not just that the
+    save failed somehow) - a type mismatch would also coincidentally
+    reject an unregistered key once dataType comparison runs against a
+    missing schema entry, so checking only pass/fail wouldn't actually
+    prove this specific check ran."""
+    original_source = SEED_APP_CONF
+    settings = [["General", "NOT_A_REAL_SETTING", "string", "whatever"]]
+    result, source = save_settings(tmp_path, settings, omit_from_schema=["NOT_A_REAL_SETTING"])
+    assert "NOT_A_REAL_SETTING is not a registered setting" in result.stdout, result.stdout + result.stderr
+    assert "NOT_A_REAL_SETTING" not in source
+    assert source == original_source
+
+
+def test_save_settings_never_persists_metadata_entries(tmp_path):
+    """A `KEY__metadata` entry (the auto-generated, never-read-back UI
+    decoration every real save submits alongside its real settings) must
+    not appear in the written app.conf at all - the save itself must still
+    succeed, since this is the ordinary, legitimate shape of every save."""
+    settings = [
+        ["Test", "REAL_KEY", "string", "a value"],
+        ["Test", "REAL_KEY__metadata", "json", '{"dataType": "string"}'],
+    ]
+    result, source = save_settings(tmp_path, settings)
+    assert json.loads(result.stdout)["success"] is True, result.stdout + result.stderr
+    assert "REAL_KEY='a value'" in source
+    assert "REAL_KEY__metadata" not in source
+
+
+def test_save_settings_fails_closed_when_schema_is_unavailable(tmp_path):
+    """If table_settings.json itself can't be read, the save must be
+    rejected outright - never fall back to trusting the submitted tags."""
+    original_source = SEED_APP_CONF
+    settings = [["General", "SOME_KEY", "string", "value"]]
+    result, source = save_settings(tmp_path, settings, schema_unavailable=True)
+    assert '"success":true' not in result.stdout, result.stdout + result.stderr
+    assert source == original_source
+
+
+def test_save_settings_rejects_a_bare_json_scalar(tmp_path):
+    """A key legitimately registered as `json` (hypothetical - today only
+    `__metadata` uses this type, and that's always skipped before reaching
+    this check) must still have its value be a JSON object or array, not a
+    bare scalar token. `null`/`true`/`false` are valid JSON but not valid
+    standalone Python source - exec()'ing a line like `KEY=null` would raise
+    NameError and abort parsing of the whole app.conf file, taking every
+    other setting down with it."""
+    original_source = SEED_APP_CONF
+    settings = [["General", "FUTURE_JSON_KEY", "json", "null"]]
+    result, source = save_settings(tmp_path, settings)
+    assert '"success":true' not in result.stdout, result.stdout + result.stderr
+    assert "FUTURE_JSON_KEY must be a JSON object or array" in result.stdout, result.stdout + result.stderr
+    assert source == original_source
 
 
 def setting_line(source, key):
@@ -312,6 +413,8 @@ def test_save_succeeds_when_app_conf_is_a_single_file_bind_mount(tmp_path):
             ["General", "UI_WAIT_FOR_SETTINGS", "boolean", True],
             ["Test", "S_MOUNT_CHECK", "string", "mounted-ok"],
         ]
+        schema_rows = [{"setKey": key, "setType": _set_type_descriptor(data_type)} for _group, key, data_type, _value in settings]
+        (api_dir / "table_settings.json").write_text(json.dumps({"data": schema_rows}))
         env = dict(os.environ, NETALERTX_CONFIG=str(config_dir), NETALERTX_API=str(api_dir))
         result = subprocess.run(
             [PHP_BIN, "-d", f"session.save_path={session_dir}", "-d", "display_errors=stderr", "-r", PHP_RUNNER],

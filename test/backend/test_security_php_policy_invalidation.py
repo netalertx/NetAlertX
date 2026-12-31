@@ -9,10 +9,13 @@ effect on that already-authenticated visitor. This is the PHP-side half of
 the same fix server/auth/session.py's create_session()/validate_session()
 implement for the Flask session cookie.
 
-No PHP binary exists in this devcontainer image (same constraint as
-test_security_php_session_fixation.py/test_security_php_logout.py), so this
-checks the static source for the fix's actual shape rather than executing
-it.
+This checks the static source for the fix's actual shape rather than
+executing it - not because no PHP binary is available (php83 is,
+confirmed live elsewhere in test/backend/, e.g.
+test_app_conf_string_escaping.py), but because security.php/index.php
+require a full request context (session, DB, their own auth checks)
+that's heavier to stand up than this policy-invalidation-specific
+control-flow check needs.
 """
 
 from __future__ import annotations

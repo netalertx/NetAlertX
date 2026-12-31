@@ -100,6 +100,16 @@ function saveSettings()
       return;
   }
 
+  // Validate every submitted key against its own registered type before
+  // writing anything - a submitted dataType tag is never trusted over the
+  // setting's real one (see loadSettingsSchema()'s own docstring for why).
+  $settingsSchema = loadSettingsSchema();
+  $schemaError = validateSettingsAgainstSchema($decodedSettings, $settingsSchema);
+  if ($schemaError !== null) {
+      echo "🔴 Error: " . $schemaError . ". Settings were not saved.";
+      return;
+  }
+
   foreach ($decodedSettings as $setting) {
     if( in_array($setting[0] , $groups) == false) {
       array_push($groups ,$setting[0]);
@@ -114,8 +124,20 @@ function saveSettings()
     foreach ($decodedSettings as $setting) {
       $settingGroup = $setting[0];
       $setKey   = $setting[1];
-      $dataType     = $setting[2];
       $settingValue = $setting[3];
+
+      // __metadata entries are validated above but never persisted - see
+      // loadSettingsSchema()'s own docstring for why (never read back from
+      // app.conf by anything).
+      if (str_ends_with($setKey, '__metadata')) {
+          continue;
+      }
+
+      // The schema's own registered type decides which branch below runs -
+      // never $setting[2] (the submitted tag), which validateSettingsAgainstSchema()
+      // above has already confirmed exists in $settingsSchema but has not
+      // itself been trusted for dispatch.
+      $dataType = $settingsSchema[$setKey];
 
       // Sanity check
       if($setKey == "UI_LANG" && $settingValue == "") {
@@ -139,6 +161,24 @@ function saveSettings()
           } elseif ($dataType == 'none') {
               $txt .= $setKey . "=''\n";
           } elseif ($dataType == 'json') {
+              // Not reachable by any setting registered today - __metadata,
+              // the only json-typed entry that has ever existed, is skipped
+              // above before this switch runs. Guarded anyway for a future
+              // setting that might register as json: validate the value is
+              // actually well-formed JSON before writing it unquoted as a
+              // Python literal, rather than concatenating raw client input
+              // into source on the strength of a type tag alone. Beyond mere
+              // syntactic JSON validity, the decoded value must be an object
+              // or array - every bare JSON scalar token (null, true, false)
+              // is also valid JSON but is not valid Python source on its own
+              // (Python has no bareword `null`), so writing one unquoted would
+              // raise a NameError when app.conf is next exec()'d, taking down
+              // parsing of every other setting in the same file with it.
+              $decoded = json_decode((string)$settingValue, true);
+              if (json_last_error() !== JSON_ERROR_NONE || !is_array($decoded)) {
+                  echo "🔴 Error: " . $setKey . " must be a JSON object or array. Settings were not saved.";
+                  return;
+              }
               $txt .= $setKey . "=" . $settingValue . "\n";
           } elseif ($dataType == 'boolean') {
               $val = ($settingValue === true || $settingValue === 1 || strtolower($settingValue) === 'true') ? "True" : "False";
@@ -150,7 +190,6 @@ function saveSettings()
               {
                 $settingValue =  json_decode($settingValue);
               }
-              // skipping __metadata entries (?)
               if (count($setting) > 3 && is_array($settingValue) == true) {
                   foreach ($settingValue as $val) {
                       $temp .= "'" . encode_python_string($val) . "',";
@@ -331,33 +370,115 @@ function normalizeListSetting($value) {
 }
 
 // -------------------------------------------------------------------------------------------
+/**
+ * Read and JSON-decode table_settings.json's own "data" row list - the one
+ * place both getSettingValue() and loadSettingsSchema() need this file's
+ * content, so neither duplicates the read+decode step. Returns null if the
+ * file can't be read, isn't valid JSON, or has no array "data" key; callers
+ * decide how to react to that failure.
+ */
+function loadTableSettingsRows() {
+  $apiRoot = rtrim(getenv('NETALERTX_API') ?: '/tmp/api', '/');
+  $json = file_get_contents($apiRoot . '/table_settings.json');
+
+  if ($json === false) {
+    return null;
+  }
+
+  $data = json_decode($json, true);
+  if (json_last_error() !== JSON_ERROR_NONE || !isset($data['data']) || !is_array($data['data'])) {
+    return null;
+  }
+
+  return $data['data'];
+}
+
+// -------------------------------------------------------------------------------------------
+/**
+ * Build a [setKey => dataType] map from table_settings.json - the
+ * authoritative source saveSettings() validates every submission against,
+ * so a submitted dataType tag is never trusted over a key's own registered
+ * one. Returns null if the file can't be read or decoded (fail closed -
+ * the caller must reject the save outright, not fall back to the
+ * submitted tags).
+ */
+function loadSettingsSchema() {
+  $rows = loadTableSettingsRows();
+  if ($rows === null) {
+    return null;
+  }
+
+  $schema = [];
+  foreach ($rows as $row) {
+    if (!isset($row['setKey'], $row['setType'])) {
+      continue;
+    }
+    // setType is stored in two quoting styles depending on which plugin's
+    // config.json declared it - some already valid JSON, some Python-dict-repr
+    // style with single quotes - the same reason server/helper.py's
+    // setting_value_to_python_type() swaps quotes before json.loads().
+    $typeObj = json_decode(str_replace("'", '"', (string)$row['setType']), true);
+    if (is_array($typeObj) && isset($typeObj['dataType'])) {
+      $schema[$row['setKey']] = $typeObj['dataType'];
+    }
+  }
+
+  return $schema;
+}
+
+// -------------------------------------------------------------------------------------------
+/**
+ * Validate every submitted (group, key, dataType, value) tuple against the
+ * registered $schema. Returns an error string naming the first problem
+ * found, or null if every key is registered with a dataType matching what
+ * was submitted and should proceed to be written. A null $schema (the file
+ * itself was unreadable) always fails. A type mismatch is rejected outright
+ * rather than silently resolved to the registered type - a mismatch is
+ * either an attack attempt or a client bug, and failing loudly (never
+ * writing anything, not even a safely-reinterpreted value) is preferable
+ * to a save that "succeeds" with a value coerced into some other setting's
+ * declared shape.
+ */
+function validateSettingsAgainstSchema($decodedSettings, $schema) {
+  if ($schema === null) {
+    return "the settings schema could not be read";
+  }
+
+  foreach ($decodedSettings as $setting) {
+    $setKey = $setting[1];
+    $submittedDataType = $setting[2];
+    if (str_ends_with($setKey, '__metadata')) {
+      continue; // never persisted - see saveSettings()'s own write loop
+    }
+    if (!array_key_exists($setKey, $schema)) {
+      return $setKey . " is not a registered setting";
+    }
+    if ($schema[$setKey] !== $submittedDataType) {
+      return $setKey . "'s submitted type does not match its registered type";
+    }
+  }
+
+  return null;
+}
+
+// -------------------------------------------------------------------------------------------
 // 🔺----- API ENDPOINTS SUPERSEDED -----🔺
 // check server/api_server/api_server_start.py for equivalents
 // equivalent: /settings/<key>
 // 🔺----- API ENDPOINTS SUPERSEDED -----🔺
+/**
+ * Return a setting's current value by reading it out of table_settings.json
+ * (the Python-generated, authoritative export), or a "Could not ..."/"Could
+ * not find setting ..." string if the file is unreadable, malformed, or has
+ * no row for $setKey.
+ */
 function getSettingValue($setKey) {
-  // Define the JSON endpoint URL
-  $apiRoot = rtrim(getenv('NETALERTX_API') ?: '/tmp/api', '/');
-  $url = $apiRoot . '/table_settings.json';
-
-  // Fetch the JSON data
-  $json = file_get_contents($url);
-
-  // Check if the JSON data was successfully fetched
-  if ($json === false) {
-      return 'Could not get json data';
+  $rows = loadTableSettingsRows();
+  if ($rows === null) {
+      return 'Could not read table_settings.json';
   }
 
-  // Decode the JSON data
-  $data = json_decode($json, true);
-
-  // Check if the JSON decoding was successful
-  if (json_last_error() !== JSON_ERROR_NONE) {
-    return 'Could not decode json data';
-  }
-
-  // Search for the setting by setKey
-  foreach ($data['data'] as $setting) {
+  foreach ($rows as $setting) {
       if ($setting['setKey'] === $setKey) {
           return $setting['setValue'];
       }

@@ -2,10 +2,12 @@
 Regression guard for getConfigLine() lookup patterns in security.php/index.php
 that read a setting's value from app.conf.
 
-No PHP binary exists in this devcontainer image (confirmed, same constraint
-as test_security_php_logout.py/test_security_php_session_fixation.py), so
-this simulates PHP's own preg_grep()/explode() semantics in Python against
-realistic app.conf content rather than executing the real PHP.
+This simulates PHP's own preg_grep()/explode() semantics in Python against
+realistic app.conf content rather than executing the real PHP - a static
+simulation, not because no PHP binary is available (php83 is, confirmed
+live elsewhere in test/backend/, e.g. test_app_conf_string_escaping.py),
+but because this test is specifically about the *pattern's* matching
+behavior in isolation, not a full security.php/index.php request.
 
 The bug class: an unanchored '.*=' pattern (instead of the narrower '\\s*=')
 also matches that same setting's own '<KEY>__metadata={' line, which always
