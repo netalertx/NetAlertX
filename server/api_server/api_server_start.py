@@ -1294,7 +1294,11 @@ def api_devices_search(payload=None):
         else:
             return jsonify({"success": False, "message": "Device not found", "error": "Device not found"}), 404
 
-    matches = device_handler.search(query)
+    limit = data.get('limit', 50)
+    if not isinstance(limit, int) or isinstance(limit, bool) or limit < 0:
+        limit = 50
+
+    matches = device_handler.search(query, limit)
 
     if not matches:
         return jsonify({"success": False, "message": "No devices found", "error": "No devices found"}), 404
