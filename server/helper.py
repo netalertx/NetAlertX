@@ -212,6 +212,23 @@ def read_config_file(filename):
     return confDict
 
 
+#: Permissive default kept deliberately for a documented migration window, so
+#: nothing relying on today's undocumented behaviour breaks on upgrade. Note
+#: that once this release writes it into an instance's own app.conf, that saved
+#: value wins over any later change to this literal - tightening it for an
+#: already-upgraded instance needs a real migration, not just a new default.
+#: Moved here from initialise.py (same reason as cors_origins_from_env() below)
+#: so _registered_defaults_by_key() can resolve CORS_ORIGINS's registered
+#: default too, not just plugin-registered settings - without this, importing
+#: initialise.py (which pulls in the DB layer, the scheduler, the plugin
+#: manager, ...) just to read one literal would be a heavy, risky dependency
+#: for a module as widely and lightly imported as this one.
+CORS_ORIGINS_DEFAULT = ["*"]
+
+#: Settings-UI widget for CORS_ORIGINS: an editable list of origin strings.
+CORS_ORIGINS_WIDGET = '{"dataType":"array","elements":[{"elementType":"input","elementOptions":[{"placeholder":"https://example.com"},{"suffix":"_in"},{"cssClasses":"col-sm-10"},{"prefillValue":"null"}],"transformers":[]},{"elementType":"button","elementOptions":[{"sourceSuffixes":["_in"]},{"separator":""},{"cssClasses":"col-xs-12"},{"onClick":"addList(this,false)"},{"getStringKey":"Gen_Add"}],"transformers":[]},{"elementType":"select","elementHasInputValue":1,"elementOptions":[{"multiple":"true"},{"readonly":"true"},{"editable":"true"}],"transformers":[]},{"elementType":"button","elementOptions":[{"sourceSuffixes":[]},{"separator":""},{"cssClasses":"col-xs-6"},{"onClick":"removeAllOptions(this)"},{"getStringKey":"Gen_Remove_All"}],"transformers":[]},{"elementType":"button","elementOptions":[{"sourceSuffixes":[]},{"separator":""},{"cssClasses":"col-xs-6"},{"onClick":"removeFromList(this)"},{"getStringKey":"Gen_Remove_Last"}],"transformers":[]}]}'   # noqa: E501 - inline JSON
+
+
 # -------------------------------------------------------------------------------
 def cors_origins_from_env():
     """Return the origins an operator set via the CORS_ORIGINS environment
@@ -261,27 +278,36 @@ def _read_app_conf_override():
 
 
 # -------------------------------------------------------------------------------
-def _registered_default_value(key, default):
-    """Resolve *key*'s registered default straight from its plugin's
-    config.json on disk, bypassing both conf.mySettings and
-    get_setting()/table_settings.json.
+def _registered_defaults_by_key():
+    """Build a {composite_key: (set_type, default_value)} map covering every
+    plugin-registered setting, straight from each plugin's config.json on
+    disk, plus the one non-plugin ("core") setting known to reach this path:
+    CORS_ORIGINS (registered directly via ccd() in server/initialise.py's
+    register_cors_origins_setting(), not through any plugin's config.json -
+    if a future core setting is added to the documented caller list in
+    get_setting_values_fresh()'s own docstring, add it here too).
 
-    Used only by _fresh_value_from_snapshot() for a key already confirmed
-    absent from a successfully-read app.conf. Neither get_setting_value()
-    nor get_setting() is safe for that case: get_setting_value() checks
-    conf.mySettings before its own fallback, and get_setting()'s
-    table_settings.json export is written by the exact same ccd() call
-    that rebuilds conf.mySettings (server/initialise.py) - so
+    Bypasses both conf.mySettings and get_setting()/table_settings.json:
+    neither is safe for resolving a key absent from app.conf.
+    get_setting_value() checks conf.mySettings before its own fallback, and
+    get_setting()'s table_settings.json export is written by the exact same
+    ccd() call that rebuilds conf.mySettings (server/initialise.py) - so
     get_setting()["setValue"] is the last *imported* value (the user's
     app.conf value when it was present), not the registered default, and
-    carries the identical one-main-loop-cycle staleness. If the key was
-    present in app.conf moments ago and just got removed, both sources
-    can still read back that stale pre-removal value until the next
+    carries the identical one-main-loop-cycle staleness. If a key was
+    present in app.conf moments ago and just got removed, both sources can
+    still read back that stale pre-removal value until the next
     importConfigs() cycle re-exports them. Reading config.json directly
     (via get_plugins_configs(), which re-reads every plugin folder from
     disk on each call - plugin definitions are static, so there's nothing
     for it to cache or lag behind) is the only source with no import-cycle
     dependency at all.
+
+    Called at most once per get_setting_values_fresh()/get_setting_value_fresh()
+    call (see their own callers), not once per absent key in the batch -
+    get_plugins_configs() opens and parses every plugin's config.json on
+    every call, so doing that once per key in e.g. a 14-key LDAP settings
+    batch would mean 14 full plugin-directory scans for one answer.
 
     Local import: utils.plugin_utils already imports from this module, so
     a top-level import here would be circular (same pattern already used
@@ -290,16 +316,29 @@ def _registered_default_value(key, default):
     """
     from utils.plugin_utils import get_plugins_configs
 
+    registry = {"CORS_ORIGINS": (CORS_ORIGINS_WIDGET, CORS_ORIGINS_DEFAULT)}
     for plugin in get_plugins_configs(True):
         prefix = plugin["unique_prefix"]
         for setting in plugin["settings"]:
-            if f"{prefix}_{setting['function']}" == key:
-                return setting_value_to_python_type(setting["type"], setting["default_value"])
-    return default
+            registry[f"{prefix}_{setting['function']}"] = (setting["type"], setting["default_value"])
+    return registry
 
 
 # -------------------------------------------------------------------------------
-def _fresh_value_from_snapshot(key, overrides, config_values, read_failed, default, use_cache, fallback_to_cache=True):
+def _registered_default_value(key, default, registry):
+    """Resolve *key*'s registered default from *registry* (see
+    _registered_defaults_by_key()), or *default* if *key* isn't a
+    registered setting at all.
+    """
+    entry = registry.get(key)
+    if entry is None:
+        return default
+    set_type, default_value = entry
+    return setting_value_to_python_type(set_type, default_value)
+
+
+# -------------------------------------------------------------------------------
+def _fresh_value_from_snapshot(key, overrides, config_values, read_failed, default, use_cache, get_registry, fallback_to_cache=True):
     """Resolve one *key* against an already-taken (overrides, config_values)
     snapshot - the shared per-call-site logic behind both
     get_setting_value_fresh() and get_setting_values_fresh(), factored out
@@ -307,6 +346,13 @@ def _fresh_value_from_snapshot(key, overrides, config_values, read_failed, defau
     instead of each key re-reading app.conf/app_conf_override.json
     independently (see get_setting_values_fresh()'s own docstring for why
     that distinction is load-bearing, not just a DRY nicety).
+
+    *get_registry* is a zero-arg callable returning the
+    _registered_defaults_by_key() map, lazily memoized by the caller so
+    it's built at most once per get_setting_values_fresh() call (and not
+    at all if no key in the batch ends up needing it) rather than once per
+    key - see _registered_defaults_by_key()'s own docstring for why that
+    matters.
 
     Override precedence matches importConfigs()'s own ccd() behavior
     (forceDefault=True - an APP_CONF_OVERRIDE entry always wins over
@@ -344,12 +390,30 @@ def _fresh_value_from_snapshot(key, overrides, config_values, read_failed, defau
     fail every security-critical caller closed on any installation that
     has never saved these settings even once.
 
-    *fallback_to_cache* only gates the other case: *read_failed* (the file
-    itself couldn't be read/parsed, e.g. mid-rewrite truncation) - there,
-    falling back to a cached value really could be stale relative to
-    whatever change is in flight, so a caller comparing against the
-    genuinely current policy passes fallback_to_cache=False to get None
-    instead of a guess (see get_setting_values_fresh()'s own docstring).
+    *read_failed* being False does not by itself mean *config_values* is
+    trustworthy as "a complete config with this key legitimately absent" -
+    get_setting_values_fresh() also sets it True for a *successful* parse
+    that yielded zero settings at all (an empty app.conf), since that's
+    never a real deployment's complete state (even the fresh-install
+    template has dozens of lines) and is the exact shape saveSettings()'s
+    single-file-bind-mount fallback can momentarily produce by truncating
+    app.conf before writing its replacement (front/php/server/util.php).
+    Without that, a reader catching that window would see every key as
+    "absent" and resolve SETPWD_enable_password/LDAP_enabled to their
+    False defaults - which, for the password-protected-login-gate caller
+    specifically, means issuing a credential-free admin session during a
+    sub-millisecond race on a config change unrelated to either setting,
+    one that can keep validating afterwards once the real (protected)
+    policy is restored and its own fingerprint is computed fresh at
+    issuance. Routing this through *read_failed* instead reuses the
+    already-correct, already-tested fail-safe behavor below.
+
+    *fallback_to_cache* only gates that *read_failed* case (the file
+    couldn't be read/parsed at all, or parsed to nothing) - there, falling
+    back to a cached value really could be stale relative to whatever
+    change is in flight, so a caller comparing against the genuinely
+    current policy passes fallback_to_cache=False to get None instead of
+    a guess (see get_setting_values_fresh()'s own docstring).
     """
     if key in overrides:
         raw = overrides[key]
@@ -361,7 +425,7 @@ def _fresh_value_from_snapshot(key, overrides, config_values, read_failed, defau
     if not read_failed and key in config_values:
         return config_values[key]
     if not read_failed:
-        return _registered_default_value(key, default)
+        return _registered_default_value(key, default, get_registry())
     if not fallback_to_cache:
         return None
     return get_setting_value(key, default, use_cache=use_cache)
@@ -389,8 +453,11 @@ def get_setting_values_fresh(keys, defaults=None, use_cache=True, fallback_to_ca
     default to "", matching get_setting_value_fresh()'s own default).
 
     *fallback_to_cache*, when False, returns None for a key whose direct
-    app.conf read genuinely *failed* (the file itself couldn't be
-    read/parsed), instead of falling through to get_setting_value()'s own
+    app.conf read genuinely *failed* - the file itself couldn't be
+    read/parsed, or it parsed to zero settings at all (see
+    _fresh_value_from_snapshot()'s own docstring for why an empty parse is
+    treated the same as a read failure here, not as "every key legitimately
+    absent") - instead of falling through to get_setting_value()'s own
     conf.mySettings-backed cache. Needed by a caller comparing "the policy
     right now" against a value recorded earlier (e.g. a session's
     issuance-time policy fingerprint): the cache fallback is the right
@@ -402,11 +469,11 @@ def get_setting_values_fresh(keys, defaults=None, use_cache=True, fallback_to_ca
     to be the *old*, pre-save state. A None lets such a caller fail closed
     on uncertainty instead of silently treating "can't currently tell" as
     "unchanged". This does *not* apply to a key that's simply absent from
-    an otherwise successfully-read app.conf (never written, not stale) -
-    that always resolves through get_setting_value() regardless of
-    *fallback_to_cache*, or every security-critical caller would fail
-    closed permanently on any installation that's never saved that
-    setting even once.
+    an otherwise successfully, non-emptily read app.conf (never written,
+    not stale) - that always resolves to its own registered default
+    (_registered_default_value()) regardless of *fallback_to_cache*, or
+    every security-critical caller would fail closed permanently on any
+    installation that's never saved that setting even once.
 
     Returns a dict of key -> value, one entry per *keys*.
     """
@@ -415,13 +482,24 @@ def get_setting_values_fresh(keys, defaults=None, use_cache=True, fallback_to_ca
     overrides = _read_app_conf_override()
     try:
         config_values = read_config_file(Path(fullConfPath))
-        read_failed = False
+        # A successful parse that yielded zero settings is never a real
+        # deployment's complete config (see _fresh_value_from_snapshot()'s
+        # docstring) - treat it as a failed read, not "every key absent".
+        read_failed = not config_values
     except (OSError, SyntaxError, ValueError) as e:
         mylog("none", [f"[Config] Could not read app.conf directly for {list(keys)} ({e}) - falling back to the cached setting value."])
         config_values = {}
         read_failed = True
+
+    registry_box = []
+
+    def get_registry():
+        if not registry_box:
+            registry_box.append(_registered_defaults_by_key())
+        return registry_box[0]
+
     return {
-        key: _fresh_value_from_snapshot(key, overrides, config_values, read_failed, defaults.get(key, ""), use_cache, fallback_to_cache)
+        key: _fresh_value_from_snapshot(key, overrides, config_values, read_failed, defaults.get(key, ""), use_cache, get_registry, fallback_to_cache)
         for key in keys
     }
 

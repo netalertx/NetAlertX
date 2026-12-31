@@ -74,7 +74,7 @@ def test_resolves_the_registered_default_when_key_is_absent_from_app_conf():
     an empty dict rather than raising, so every key looks "absent", not
     "failed to read"."""
     with patch.object(helper, "_read_app_conf_override", return_value={}), \
-         patch.object(helper, "read_config_file", return_value={}), \
+         patch.object(helper, "read_config_file", return_value={"UNRELATED_OTHER_KEY": "x"}), \
          patch("utils.plugin_utils.get_plugins_configs", return_value=_fake_plugin_configs("LDAP", "enabled", False)), \
          patch.object(helper, "get_setting_value") as mock_get_setting_value, \
          patch.object(helper, "get_setting") as mock_get_setting:
@@ -88,7 +88,7 @@ def test_falls_back_to_the_passed_default_when_key_is_not_even_a_registered_sett
     (no registered default to resolve) must fall back to the caller's own
     *default* argument, not None and not get_setting_value()."""
     with patch.object(helper, "_read_app_conf_override", return_value={}), \
-         patch.object(helper, "read_config_file", return_value={}), \
+         patch.object(helper, "read_config_file", return_value={"UNRELATED_OTHER_KEY": "x"}), \
          patch("utils.plugin_utils.get_plugins_configs", return_value=_fake_plugin_configs("LDAP", "enabled", False)), \
          patch.object(helper, "get_setting_value") as mock_fallback:
         assert helper.get_setting_value_fresh("NOT_A_REAL_SETTING", default="x") == "x"
@@ -111,12 +111,91 @@ def test_resolves_the_registered_default_not_a_stale_conf_mysettings_value():
     stale_entry = ("LDAP_enabled", "config", "General", str(_BOOLEAN_SET_TYPE), "", True, "", "", False)
     stale_exported_setting = {"setType": str(_BOOLEAN_SET_TYPE), "setValue": True, "setOverriddenByEnv": False}
     with patch.object(helper, "_read_app_conf_override", return_value={}), \
-         patch.object(helper, "read_config_file", return_value={}), \
+         patch.object(helper, "read_config_file", return_value={"UNRELATED_OTHER_KEY": "x"}), \
          patch.object(conf, "mySettings", [stale_entry]), \
          patch.object(helper, "get_setting", return_value=stale_exported_setting), \
          patch("utils.plugin_utils.get_plugins_configs", return_value=_fake_plugin_configs("LDAP", "enabled", False)):
         assert helper.get_setting_value_fresh("LDAP_enabled") is False
         assert helper.get_setting_values_fresh(["LDAP_enabled"], fallback_to_cache=False) == {"LDAP_enabled": False}
+
+
+def test_an_empty_but_successfully_parsed_app_conf_is_treated_as_a_read_failure():
+    """Security regression: saveSettings()'s single-file-bind-mount fallback
+    (front/php/server/util.php) truncates app.conf in place before writing
+    its replacement - a reader catching that window sees a successful parse
+    of zero bytes, i.e. compile("") succeeding with an empty dict, not an
+    exception. Before this fix, every key "looked absent" from that empty
+    dict and resolved to its registered default - for
+    SETPWD_enable_password/LDAP_enabled, both False, which makes the
+    password-protected-login-gate caller (_is_password_protection_enabled())
+    issue a credential-free admin session during a race on a settings save
+    that has nothing to do with either setting. An empty parse must be
+    treated the same as a genuine read failure instead: with
+    fallback_to_cache=False, that's None (fail closed), never a registered
+    default resolved from a config this code can't actually trust is
+    complete."""
+    with patch.object(helper, "_read_app_conf_override", return_value={}), \
+         patch.object(helper, "read_config_file", return_value={}), \
+         patch("utils.plugin_utils.get_plugins_configs") as mock_get_plugins_configs:
+        values = helper.get_setting_values_fresh(
+            ["SETPWD_enable_password", "LDAP_enabled"],
+            fallback_to_cache=False,
+        )
+    assert values == {"SETPWD_enable_password": None, "LDAP_enabled": None}
+    mock_get_plugins_configs.assert_not_called()
+
+
+def test_an_empty_app_conf_falls_back_to_the_cache_when_fallback_is_allowed():
+    """Same empty-parse scenario as above, but with the ordinary
+    fallback_to_cache=True default - some current answer (the cached one)
+    beats none for a non-security-critical caller, same as any other read
+    failure."""
+    with patch.object(helper, "_read_app_conf_override", return_value={}), \
+         patch.object(helper, "read_config_file", return_value={}), \
+         patch.object(helper, "get_setting_value", return_value="from-cache") as mock_fallback:
+        values = helper.get_setting_values_fresh(["SETPWD_enable_password"], defaults={"SETPWD_enable_password": "x"})
+    assert values == {"SETPWD_enable_password": "from-cache"}
+    mock_fallback.assert_called_once_with("SETPWD_enable_password", "x", use_cache=True)
+
+
+def test_registry_is_built_at_most_once_per_batch_call_not_once_per_key():
+    """Performance regression: get_plugins_configs() opens and parses every
+    plugin's config.json on every call - resolving N absent keys in one
+    get_setting_values_fresh() call must scan the plugin directory once,
+    not N times."""
+    with patch.object(helper, "_read_app_conf_override", return_value={}), \
+         patch.object(helper, "read_config_file", return_value={"UNRELATED_OTHER_KEY": "x"}), \
+         patch("utils.plugin_utils.get_plugins_configs", return_value=[
+             {"unique_prefix": "SETPWD", "settings": [{"function": "enable_password", "type": _BOOLEAN_SET_TYPE, "default_value": False}]},
+             {"unique_prefix": "LDAP", "settings": [{"function": "enabled", "type": _BOOLEAN_SET_TYPE, "default_value": False}]},
+         ]) as mock_get_plugins_configs:
+        values = helper.get_setting_values_fresh(["SETPWD_enable_password", "LDAP_enabled"])
+    assert values == {"SETPWD_enable_password": False, "LDAP_enabled": False}
+    mock_get_plugins_configs.assert_called_once()
+
+
+def test_registry_is_never_built_when_no_key_in_the_batch_needs_it():
+    """The common case - every requested key actually present in app.conf -
+    must not pay get_plugins_configs()'s disk-scan cost at all."""
+    with patch.object(helper, "_read_app_conf_override", return_value={}), \
+         patch.object(helper, "read_config_file", return_value={"SETPWD_enable_password": True, "LDAP_enabled": False}), \
+         patch("utils.plugin_utils.get_plugins_configs") as mock_get_plugins_configs:
+        values = helper.get_setting_values_fresh(["SETPWD_enable_password", "LDAP_enabled"])
+    assert values == {"SETPWD_enable_password": True, "LDAP_enabled": False}
+    mock_get_plugins_configs.assert_not_called()
+
+
+def test_cors_origins_core_default_resolves_without_a_plugin_config_json():
+    """CORS_ORIGINS is registered directly via ccd() in
+    server/initialise.py's register_cors_origins_setting(), not through any
+    plugin's config.json - _registered_defaults_by_key() must special-case
+    it (CORS_ORIGINS_DEFAULT) rather than resolving to the caller's own
+    (here, the empty-string) default when get_plugins_configs() has no
+    entry for it at all."""
+    with patch.object(helper, "_read_app_conf_override", return_value={}), \
+         patch.object(helper, "read_config_file", return_value={"UNRELATED_OTHER_KEY": "x"}), \
+         patch("utils.plugin_utils.get_plugins_configs", return_value=[]):
+        assert helper.get_setting_value_fresh("CORS_ORIGINS") == ["*"]
 
 
 def test_use_cache_parameter_is_forwarded_to_the_fallback():
@@ -238,7 +317,7 @@ def test_get_setting_values_fresh_resolves_a_key_genuinely_absent_from_app_conf_
     make every session fail validation on any installation that has never
     saved these settings at least once."""
     with patch.object(helper, "_read_app_conf_override", return_value={}), \
-         patch.object(helper, "read_config_file", return_value={}), \
+         patch.object(helper, "read_config_file", return_value={"UNRELATED_OTHER_KEY": "x"}), \
          patch("utils.plugin_utils.get_plugins_configs", return_value=_fake_plugin_configs("SETPWD", "enable_password", False)), \
          patch.object(helper, "get_setting_value") as mock_fallback:
         values = helper.get_setting_values_fresh(

@@ -12,7 +12,10 @@ import uuid
 import conf
 from const import fullConfPath, fullConfFolder, default_tz, applicationPath
 from db.db_upgrade import ensure_views
-from helper import getBuildTimeStampAndVersion, collect_lang_strings, updateSubnets, generate_random_string, read_config_file, cors_origins_from_env
+from helper import (
+    getBuildTimeStampAndVersion, collect_lang_strings, updateSubnets, generate_random_string,
+    read_config_file, cors_origins_from_env, CORS_ORIGINS_DEFAULT, CORS_ORIGINS_WIDGET,
+)
 from utils.datetime_utils import timeNowUTC, ensure_future_datetime
 from app_state import updateState
 from logger import mylog
@@ -46,17 +49,6 @@ def _load_language_display_names():
     except Exception as e:
         mylog("none", [f"[languages] Failed to load languages.json, using fallback: {e}"])
         return '["English (en_us)"]'
-
-
-#: Permissive default kept deliberately for a documented migration window, so
-#: nothing relying on today's undocumented behaviour breaks on upgrade. Note
-#: that once this release writes it into an instance's own app.conf, that saved
-#: value wins over any later change to this literal - tightening it for an
-#: already-upgraded instance needs a real migration, not just a new default.
-CORS_ORIGINS_DEFAULT = ["*"]
-
-#: Settings-UI widget for CORS_ORIGINS: an editable list of origin strings.
-CORS_ORIGINS_WIDGET = '{"dataType":"array","elements":[{"elementType":"input","elementOptions":[{"placeholder":"https://example.com"},{"suffix":"_in"},{"cssClasses":"col-sm-10"},{"prefillValue":"null"}],"transformers":[]},{"elementType":"button","elementOptions":[{"sourceSuffixes":["_in"]},{"separator":""},{"cssClasses":"col-xs-12"},{"onClick":"addList(this,false)"},{"getStringKey":"Gen_Add"}],"transformers":[]},{"elementType":"select","elementHasInputValue":1,"elementOptions":[{"multiple":"true"},{"readonly":"true"},{"editable":"true"}],"transformers":[]},{"elementType":"button","elementOptions":[{"sourceSuffixes":[]},{"separator":""},{"cssClasses":"col-xs-6"},{"onClick":"removeAllOptions(this)"},{"getStringKey":"Gen_Remove_All"}],"transformers":[]},{"elementType":"button","elementOptions":[{"sourceSuffixes":[]},{"separator":""},{"cssClasses":"col-xs-6"},{"onClick":"removeFromList(this)"},{"getStringKey":"Gen_Remove_Last"}],"transformers":[]}]}'   # noqa: E501 - inline JSON
 
 
 # ===============================================================================
