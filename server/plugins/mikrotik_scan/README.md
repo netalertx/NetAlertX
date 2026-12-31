@@ -15,6 +15,7 @@ In the Settings section of NetAlertX, provide the following parameters:
 
 - **MTSCAN_MT_HOST**: IP address of the MikroTik router (default: `192.168.88.1`).
 - **MTSCAN_MT_PORT**: Port for the MikroTik API (default: `8728`).
+- **MTSCAN_MT_USE_SSL**: Connect over TLS via the router's `api-ssl` service (default: `false`). When enabled, set **MTSCAN_MT_PORT** to `8729`. The router's self-signed certificate is not verified.
 - **MTSCAN_MT_USER**: Username for the MikroTik router.
 - **MTSCAN_MT_PASS**: Password for the MikroTik router.
 

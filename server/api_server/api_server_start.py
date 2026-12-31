@@ -752,7 +752,7 @@ def api_reset_device_props(mac, payload=None):
 @validate_request(
     operation_id="copy_device",
     summary="Copy Device Settings",
-    description="Copy settings and history from one device MAC address to another.",
+    description="Copy settings from one device MAC address to another.",
     request_model=CopyDeviceRequest,
     response_model=BaseResponse,
     tags=["devices"],

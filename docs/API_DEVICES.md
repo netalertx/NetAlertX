@@ -135,7 +135,7 @@ The Devices Collection API provides operations to **retrieve, manage, import/exp
 ### 6. Import Devices from CSV
 
 * **POST** `/devices/import`
-  Imports devices from an uploaded CSV or base64-encoded CSV content.
+  Replaces all devices with the ones from an uploaded CSV or base64-encoded CSV content. If any line can't be imported, no devices are changed. Empty lines are skipped.
 
 **Request Body** (multipart file or JSON with `content` field):
 
@@ -158,7 +158,7 @@ The Devices Collection API provides operations to **retrieve, manage, import/exp
 **Error Responses**:
 
 * Missing file or content → HTTP 400 / 404
-* CSV malformed → HTTP 400
+* CSV malformed, unknown columns or no devices in it → HTTP 400
 
 ---
 

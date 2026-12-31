@@ -357,7 +357,8 @@ class DeviceInstance:
 
     def importCSV(self, file_storage=None, json_content=None):
         """
-        Import devices from CSV.
+        Replace all devices with the ones from a CSV. If any line can't be
+        imported, nothing is changed and an error is returned.
         - json_content: base64-encoded CSV string
         - file_storage: uploaded file object
         - fallback: read from config/devices.csv
@@ -395,36 +396,60 @@ class DeviceInstance:
         # --- Clean up newlines inside quoted fields ---
         data = re.sub(r'"([^"]*)"', lambda m: m.group(0).replace("\n", " "), data)
 
-        # --- Parse CSV ---
-        lines = data.splitlines()
-        reader = csv.reader(lines)
+        # --- Parse the whole CSV before touching the database ---
+        reader = csv.reader(data.removeprefix("\ufeff").splitlines())
         try:
             header = [h.strip() for h in next(reader)]
+            rows = [[col.strip() for col in row] for row in reader]
         except StopIteration:
             return {"success": False, "error": "CSV missing header"}
+        except csv.Error as e:
+            return {"success": False, "error": f"CSV could not be read, no devices were changed: {e}"}
 
-        # --- Wipe Devices table ---
         conn = get_temp_db_connection()
         sql = conn.cursor()
-        sql.execute("DELETE FROM Devices")
+
+        def reject(reason):
+            """Undo the import and return the reason."""
+            conn.rollback()
+            conn.close()
+            mylog("none", [f"[ImportCSV] Import rejected: {reason}"])
+            return {"success": False, "error": f"No devices were changed. {reason}"}
+
+        # --- Check header ---
+        columns = {row["name"].lower() for row in sql.execute("PRAGMA table_info(Devices)")}
+        unknown = [h for h in header if h.lower() not in columns]
+        if unknown:
+            return reject(f"Unknown columns in the CSV header (columns must be separated by commas): {', '.join(unknown)[:200]}")
 
         # --- Prepare insert ---
         placeholders = ",".join(["?"] * len(header))
         insert_sql = f"INSERT INTO Devices ({', '.join(header)}) VALUES ({placeholders})"
 
+        # --- Replace all devices in one transaction ---
         row_count = 0
-        for idx, row in enumerate(reader, start=1):
-            if len(row) != len(header):
-                skipped.append(idx)
-                continue
-            try:
-                sql.execute(insert_sql, [col.strip() for col in row])
-                row_count += 1
-            except sqlite3.Error as e:
-                mylog("error", [f"[ImportCSV] SQL ERROR row {idx}: {e}"])
-                skipped.append(idx)
+        try:
+            sql.execute("BEGIN IMMEDIATE")
+            sql.execute("DELETE FROM Devices")
 
-        conn.commit()
+            for idx, row in enumerate(rows, start=1):
+                if not any(row):
+                    skipped.append(idx)
+                    continue
+                if len(row) != len(header):
+                    return reject(f"Line {idx + 1} has {len(row)} values, but the header has {len(header)} columns.")
+                try:
+                    sql.execute(insert_sql, row)
+                    row_count += 1
+                except sqlite3.Error as e:
+                    return reject(f"Line {idx + 1} could not be imported: {e}")
+
+            if row_count == 0:
+                return reject("The CSV contains no devices.")
+
+            conn.commit()
+        except sqlite3.Error as e:
+            return reject(f"Database error: {e}")
         conn.close()
 
         return {"success": True, "inserted": row_count, "skipped_lines": skipped}
@@ -1031,33 +1056,78 @@ class DeviceInstance:
         return result
 
     def copyDevice(self, mac_from, mac_to):
-        """Copy a device entry from one MAC to another."""
+        """Copy all values of a device to another MAC, except its devGUID. An
+        existing target is updated and keeps its devGUID, unless that is empty or
+        shared with another device. In that case, and if there is no target, the
+        copy gets a new devGUID. A target above the source in the network keeps
+        its devParent* fields as well. A device copied onto itself keeps any
+        devGUID that is not empty."""
         conn = get_temp_db_connection()
         cur = conn.cursor()
 
         try:
-            # Drop temporary table if exists
-            cur.execute("DROP TABLE IF EXISTS temp_devices")
-
-            # Create temporary table with source device
             cur.execute(
-                "CREATE TABLE temp_devices AS SELECT * FROM Devices WHERE devMac = ?",
-                (mac_from,),
+                """
+                SELECT devGUID, EXISTS (
+                    SELECT 1 FROM Devices AS other
+                    WHERE other.devGUID = target.devGUID
+                      AND other.devMac != target.devMac
+                ) AS guidIsShared
+                FROM Devices AS target
+                WHERE devMac = ?
+                """,
+                (mac_to,),
             )
+            target = cur.fetchone()
+            is_same_device = mac_from.lower() == mac_to.lower()
+            if target and target["devGUID"] and (is_same_device or not target["guidIsShared"]):
+                guid = target["devGUID"]
+            else:
+                guid = str(uuid.uuid4())
 
-            # Update temporary table to target MAC
-            cur.execute("UPDATE temp_devices SET devMac = ?", (mac_to,))
+            cur.execute("SELECT * FROM Devices LIMIT 0")
+            columns = [
+                col[0] for col in cur.description if col[0] not in ("devMac", "devGUID")
+            ]
 
-            # Delete previous entry with target MAC
-            cur.execute("DELETE FROM Devices WHERE devMac = ?", (mac_to,))
+            if target:
+                # A target above the source in the network keeps its own parent, or
+                # it would end up below itself
+                cur.execute(
+                    """
+                    WITH RECURSIVE parents(mac) AS (
+                        SELECT devParentMAC FROM Devices WHERE devMac = ?
+                        UNION
+                        SELECT Devices.devParentMAC FROM Devices
+                        JOIN parents ON Devices.devMac = parents.mac
+                    )
+                    SELECT 1 FROM parents WHERE LOWER(mac) = LOWER(?)
+                    """,
+                    (mac_from, mac_to),
+                )
+                if cur.fetchone():
+                    columns = [col for col in columns if not col.startswith("devParent")]
 
-            # Insert new entry from temporary table
-            cur.execute(
-                "INSERT INTO Devices SELECT * FROM temp_devices WHERE devMac = ?", (mac_to,)
-            )
-
-            # Drop temporary table
-            cur.execute("DROP TABLE temp_devices")
+                # Not DELETE and INSERT: the delete event would carry the GUID that
+                # the copy keeps, so workflows for deleted devices would act on it
+                values = ", ".join(f"{col} = source.{col}" for col in columns)
+                cur.execute(
+                    f"""
+                    UPDATE Devices SET devGUID = ?, {values}
+                    FROM Devices AS source
+                    WHERE Devices.devMac = ? AND source.devMac = ?
+                    """,
+                    (guid, mac_to, mac_from),
+                )
+            else:
+                values = ", ".join(columns)
+                cur.execute(
+                    f"""
+                    INSERT INTO Devices (devMac, devGUID, {values})
+                    SELECT ?, ?, {values} FROM Devices WHERE devMac = ?
+                    """,
+                    (mac_to, guid, mac_from),
+                )
 
             conn.commit()
             return {

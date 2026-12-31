@@ -120,6 +120,10 @@ CREATE TABLE Plugins_Objects(
     scanLastConnection TEXT,
     scanLastQuery TEXT,
     scanSyncHubNode TEXT,
+    scanFavorite TEXT,
+    scanStaticIP TEXT,
+    scanIsNew TEXT,
+    scanIsArchived TEXT,
     PRIMARY KEY("index" AUTOINCREMENT)
 );
 CREATE TABLE Plugins_Events(
@@ -157,6 +161,10 @@ CREATE TABLE Plugins_Events(
     scanLastConnection TEXT,
     scanLastQuery TEXT,
     scanSyncHubNode TEXT,
+    scanFavorite TEXT,
+    scanStaticIP TEXT,
+    scanIsNew TEXT,
+    scanIsArchived TEXT,
     PRIMARY KEY("index" AUTOINCREMENT)
 );
 CREATE TABLE Plugins_History(
@@ -194,6 +202,10 @@ CREATE TABLE Plugins_History(
     scanLastConnection TEXT,
     scanLastQuery TEXT,
     scanSyncHubNode TEXT,
+    scanFavorite TEXT,
+    scanStaticIP TEXT,
+    scanIsNew TEXT,
+    scanIsArchived TEXT,
     PRIMARY KEY("index" AUTOINCREMENT)
 );
 -- END GENERATED Plugins_* tables
@@ -223,7 +235,11 @@ CREATE TABLE CurrentScan (
                                 scanType STRING(250),
                                 scanCreatesDevice BOOLEAN NOT NULL DEFAULT (1) CHECK (scanCreatesDevice IN (0, 1)),
                                 scanNotificationMode STRING(10) NOT NULL DEFAULT ('normal'),
-                                scanPresence BOOLEAN NOT NULL DEFAULT (1) CHECK (scanPresence IN (0, 1))
+                                scanPresence BOOLEAN NOT NULL DEFAULT (1) CHECK (scanPresence IN (0, 1)),
+                                scanFavorite BOOLEAN CHECK (scanFavorite IN (0, 1)),
+                                scanStaticIP BOOLEAN CHECK (scanStaticIP IN (0, 1)),
+                                scanIsNew BOOLEAN CHECK (scanIsNew IN (0, 1)),
+                                scanIsArchived BOOLEAN CHECK (scanIsArchived IN (0, 1))
                             );
 CREATE INDEX idx_currentscan_scanmac ON CurrentScan(scanMac);
 CREATE TABLE IF NOT EXISTS AppEvents (
