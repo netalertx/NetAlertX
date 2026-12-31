@@ -316,3 +316,43 @@ def test_delete_test_devices(client, api_token):
     resp = client.delete("/devices", json={"macs": ["aa:bb:cc:*"]}, headers=auth_headers(api_token))
     assert resp.status_code == 200
     assert resp.json.get("success") is True
+
+
+def test_devices_search_by_vendor(client, api_token, test_mac):
+    """POST /devices/search must match on devVendor, not only MAC, name and
+    IP. Regression test for #1966."""
+    create_dummy(client, api_token, test_mac)  # devVendor == "TestVendor"
+    try:
+        resp = client.post(
+            "/devices/search",
+            json={"query": "TestVendor"},
+            headers=auth_headers(api_token),
+        )
+        assert resp.status_code == 200
+        assert resp.json.get("success") is True
+        devices = resp.json.get("devices")
+        assert isinstance(devices, list)
+        assert any(d["devMac"] == test_mac for d in devices)
+    finally:
+        delete_dummy(client, api_token, test_mac)
+
+
+def test_devices_search_respects_limit(client, api_token):
+    """POST /devices/search must cap the result count at the requested
+    limit. Regression test for #1966."""
+    macs = [f"aa:bb:cc:dd:ee:1{i}" for i in (1, 2, 3)]
+    for mac in macs:
+        create_dummy(client, api_token, mac)  # devName == "Test Device"
+    try:
+        resp = client.post(
+            "/devices/search",
+            json={"query": "Test Device", "limit": 2},
+            headers=auth_headers(api_token),
+        )
+        assert resp.status_code == 200
+        devices = resp.json.get("devices")
+        assert isinstance(devices, list)
+        assert len(devices) <= 2
+    finally:
+        for mac in macs:
+            delete_dummy(client, api_token, mac)
