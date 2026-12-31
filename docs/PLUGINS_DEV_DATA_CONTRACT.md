@@ -112,7 +112,7 @@ Eighteen optional columns let a plugin fill a named `CurrentScan` column directl
 | 29 | `isNew` | `scanIsNew` | `scanIsNew` | `1`, `0`, `null` |
 | 30 | `isArchived` | `scanIsArchived` | `scanIsArchived` | `1`, `0`, `null` |
 
-The last four (`favorite`, `staticIP`, `isNew`, `isArchived`) are **creation-time flags**: they seed the matching `Devices` column (`devFavorite`, `devStaticIP`, `devIsNew`, `devIsArchived`) only when a device is first created from the row, and are never applied to a device that already exists. `null` (not supplied) means "use the `NEWDEV_*` setting" - for `staticIP`, which has no `NEWDEV_*` setting, `0`. An explicit `0` is a real value and overrides a `NEWDEV_*` default of `1`. When several plugins report the same new MAC in one scan cycle, the rows that can create the device are combined: any `1` wins, `null` is ignored, and a flag no row supplied falls back to the setting. `isNew` and `isArchived` do not suppress the `New Device` event; use `notificationMode` for that. They are independent of `notificationMode`, so both can apply to the same device.
+The last four (`favorite`, `staticIP`, `isNew`, `isArchived`) are **creation-time flags**: they seed the matching `Devices` column (`devFavorite`, `devStaticIP`, `devIsNew`, `devIsArchived`) only when a device is first created from the row, and are never applied to a device that already exists. `null` (not supplied) means "use the `NEWDEV_*` setting" (`NEWDEV_devFavorite`, `NEWDEV_devStaticIP`, `NEWDEV_devIsNew`, `NEWDEV_devIsArchived`). An explicit `0` is a real value and overrides a `NEWDEV_*` default of `1`. When several plugins report the same new MAC in one scan cycle, only the rows with `createsDevice` set are combined: any `1` wins, `null` is ignored, and a flag no creating row supplied falls back to the setting. Rows that cannot create the device (`createsDevice=0`) do not contribute. `isNew` and `isArchived` never suppress the `New Device` event, which is always recorded; `notificationMode` (`quiet`) only stops it from being sent as a notification. The two are independent, so both can apply to the same device.
 
 > [!NOTE]
 > A line may be 27 columns (the first 14 scan fields only) or 31 columns; a 27-column line is read as if the four creation-time flags were `null`. A hub receiving results from nodes must be upgraded before its nodes, because an older hub rejects a 31-column line.
@@ -135,7 +135,7 @@ plugin_objects.add_object(
 )
 ```
 
-`presence=True` is written as `1` and `False` as `0`; every attribute left out is written as `null`. Passing `scan_fields` at all makes the line 27 columns (any unused helper is written as empty), or 31 columns when any of `favorite`, `staticIP`, `isNew` or `isArchived` is set; a 27-column line is also still valid and treats those four as `null`.
+`presence=True` is written as `1` and `False` as `0`; every attribute left out is written as `null`. Passing `scan_fields` at all makes the line 31 columns (any unused helper is written as empty, every unset scan attribute as `null`). When reading, a 27-column line is also valid and treats `favorite`, `staticIP`, `isNew` and `isArchived` as `null`.
 
 See [Recommended pattern](#recommended-pattern) for when to use these instead of a helper slot.
 
@@ -378,7 +378,7 @@ Before writing your plugin's `script.py`, ensure:
 - [ ] **Null values as literal string** `null` (not empty string or special chars)
 - [ ] **No extra pipes or misaligned columns**
 - [ ] **If using optional helpers** (columns 9–12), all 4 must be present
-- [ ] **If using dedicated scan fields** (columns 13–30), all 18 must be present (use `null` for the ones you don't have)
+- [ ] **If using dedicated scan fields** (columns 13–30), `Plugin_Object.write()` emits all 18 (`null` for the ones you don't have); a hand-written line must carry either the first 14 (27 columns) or all 18 (31 columns)
 - [ ] **File written to** `/tmp/log/plugins/last_result.<PREFIX>.log`
 - [ ] **One record per line** (newline-delimited)
 - [ ] **No header row** (data only)

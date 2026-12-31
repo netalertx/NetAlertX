@@ -477,6 +477,7 @@ class Plugin_Object:
         helpVal4="",
         scan_fields: Optional[ScanFields] = None,
     ):
+        """Hold one plugin result row; helpVal*/watched* keep a real 0/False, and scan_fields (if given) adds the dedicated scan columns."""
         self.pluginPref = ""
         self.primaryId = primaryId
         self.secondaryId = secondaryId

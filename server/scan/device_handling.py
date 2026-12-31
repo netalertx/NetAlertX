@@ -699,7 +699,7 @@ def _collect_flag_overrides(sql):
     """
     Return {lowercase MAC: {Devices column: 0|1}} for the creation-time flags a
     plugin supplied, resolved in one GROUP BY pass over the creating rows.
-    MAX() per MAC means any 1 wins, NULL (not supplied) is ignored, and a flag
+    MAX() per MAC means any 1 wins among rows with scanCreatesDevice = 1, NULL (not supplied) is ignored, and a flag
     no row supplied is left out so the NEWDEV_* default applies.
     """
     maxima = ", ".join(f"MAX({column})" for column in NEW_DEVICE_FLAG_COLUMNS)
@@ -810,7 +810,7 @@ def create_new_devices(db):
         "devCustomProps": f"'{sanitize_SQL_input(get_setting_value('NEWDEV_devCustomProps'))}'",
         "devParentRelType": f"'{sanitize_SQL_input(get_setting_value('NEWDEV_devParentRelType'))}'",
         "devReqNicsOnline": safe_int("NEWDEV_devReqNicsOnline"),
-        "devStaticIP": 0,
+        "devStaticIP": safe_int("NEWDEV_devStaticIP"),
     }
 
     # A quiet MAC is seeded with devAlertDown/devAlertEvents = 0 instead of the

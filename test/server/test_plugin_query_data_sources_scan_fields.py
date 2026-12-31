@@ -87,35 +87,41 @@ DATA_SOURCES = ["app-db-query", "sqlite-db-query"]
 @pytest.mark.parametrize("data_source", DATA_SOURCES)
 class TestQueryRowShapes:
     def test_nine_column_row_carries_no_helpers_and_no_scan_values(self, captured, data_source):
+        """A 9-column row is padded so helpers and every scan value read "null"."""
         (event,) = captured(data_source, [list(_BASE_ROW)])
         assert len(event) == 19 + SCAN_COUNT
         assert event[15:19] == ("null",) * 4
         assert event[19:] == ("null",) * SCAN_COUNT
 
     def test_thirteen_column_row_keeps_helpers_and_has_no_scan_values(self, captured, data_source):
+        """A 13-column row keeps its helpVal values and pads every scan value with "null"."""
         (event,) = captured(data_source, [_BASE_ROW + _HELP_VALUES])
         assert len(event) == 19 + SCAN_COUNT
         assert event[15:19] == tuple(_HELP_VALUES)
         assert event[19:] == ("null",) * SCAN_COUNT
 
     def test_full_scan_row_keeps_helpers_and_scan_values(self, captured, data_source):
+        """A row carrying the first 14 scan values keeps them and pads the remaining flags with "null"."""
         (event,) = captured(data_source, [_BASE_ROW + _HELP_VALUES + _SCAN_VALUES])
         assert len(event) == 19 + SCAN_COUNT
         assert event[15:19] == tuple(_HELP_VALUES)
         assert event[19:] == tuple(_SCAN_VALUES)
 
     def test_event_is_readable_by_plugin_object_class(self, captured, data_source):
+        """The captured event maps onto plugin_object_class attributes in SCAN_FIELDS_NAMES order."""
         (event,) = captured(data_source, [_BASE_ROW + _HELP_VALUES + _SCAN_VALUES])
         obj = plugin_object_class(_plugin_dict(data_source), event)
         for name, value in zip(SCAN_FIELDS_NAMES, _SCAN_VALUES):
             assert getattr(obj, name) == value
 
     def test_thirtyone_column_row_accepted_with_new_flag_values(self, captured, data_source):
+        """A 31-column row is accepted and all 18 scan values, flags included, are kept."""
         (event,) = captured(data_source, [_BASE_ROW + _HELP_VALUES + FULL_SCAN_VALUES])
         assert len(event) == 19 + 18
         assert event[19:] == tuple(FULL_SCAN_VALUES)
 
     def test_twentyseven_column_row_still_accepted_and_pads_four_nulls(self, captured, data_source):
+        """A 27-column row is still accepted and the four creation-time flags read "null"."""
         (event,) = captured(data_source, [_BASE_ROW + _HELP_VALUES + ORIGINAL_SCAN_VALUES])
         assert len(event) == 19 + 18
         assert event[19:19 + ORIGINAL_SCAN_COUNT] == tuple(ORIGINAL_SCAN_VALUES)
@@ -123,10 +129,12 @@ class TestQueryRowShapes:
 
     @pytest.mark.parametrize("bad_length", [8, 10, 12, 14, 26, 28, 29, 30, 32])
     def test_row_with_any_other_length_is_skipped(self, captured, data_source, bad_length):
+        """A row whose column count is not 9, 13, 27 or 31 is dropped."""
         row = (_BASE_ROW + _HELP_VALUES + FULL_SCAN_VALUES + ["x"])[:bad_length]
         assert captured(data_source, [row]) == []
 
     @pytest.mark.parametrize("primary_id", ["", "null"])
     def test_row_without_primary_id_is_skipped(self, captured, data_source, primary_id):
+        """A row with an empty or "null" primaryId is dropped."""
         row = [primary_id] + _BASE_ROW[1:]
         assert captured(data_source, [row]) == []

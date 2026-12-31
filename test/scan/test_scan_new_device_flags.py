@@ -7,7 +7,7 @@ setting". A non-NULL value overrides that setting for a device being created.
 The flags are creation-time-only: an already-existing device is never touched,
 and the "New Device" event is written regardless of devIsNew/devIsArchived.
 Several plugins reporting the same new MAC resolve with MAX() over the
-creating rows: any 1 wins, NULL is ignored, all-NULL falls back to the setting.
+rows with scanCreatesDevice = 1: any 1 wins, NULL is ignored, all-NULL falls back to the setting.
 """
 
 import os
@@ -38,6 +38,7 @@ SETTINGS = {
     "NEWDEV_devSkipRepeated": 0,
     "NEWDEV_devScan": 0,
     "NEWDEV_devFavorite": 0,
+    "NEWDEV_devStaticIP": 0,
     "NEWDEV_devLogEvents": 0,
     "NEWDEV_devReqNicsOnline": 0,
 }
@@ -85,8 +86,21 @@ class TestStaticIP:
         _, flags = _create([make_current_scan_dict(MAC, scanStaticIP=1)])
         assert flags[1] == 1
 
-    def test_static_ip_unset_keeps_column_default_zero(self):
+    def test_static_ip_unset_uses_newdev_default_zero(self):
+        """An omitted staticIP with NEWDEV_devStaticIP=0 creates a non-static device."""
         _, flags = _create([make_current_scan_dict(MAC)])
+        assert flags[1] == 0
+
+    def test_static_ip_unset_uses_newdev_setting_one(self, newdev):
+        """An omitted staticIP follows NEWDEV_devStaticIP=1."""
+        newdev["NEWDEV_devStaticIP"] = 1
+        _, flags = _create([make_current_scan_dict(MAC)])
+        assert flags[1] == 1
+
+    def test_static_ip_zero_overrides_newdev_setting_one(self, newdev):
+        """An explicit staticIP=0 beats NEWDEV_devStaticIP=1."""
+        newdev["NEWDEV_devStaticIP"] = 1
+        _, flags = _create([make_current_scan_dict(MAC, scanStaticIP=0)])
         assert flags[1] == 0
 
     def test_static_ip_zero_stays_zero(self):
@@ -115,10 +129,11 @@ class TestFlagsOverrideNewDevSettings:
 
     def test_unset_flags_keep_the_newdev_defaults(self, newdev):
         newdev["NEWDEV_devFavorite"] = 1
+        newdev["NEWDEV_devStaticIP"] = 1
         newdev["NEWDEV_devIsNew"] = 1
         newdev["NEWDEV_devIsArchived"] = 1
         _, flags = _create([make_current_scan_dict(MAC)])
-        assert flags == (1, 0, 1, 1)
+        assert flags == (1, 1, 1, 1)
 
     def test_each_flag_is_independent(self, newdev):
         newdev["NEWDEV_devIsNew"] = 1

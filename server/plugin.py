@@ -1519,6 +1519,7 @@ _SANITIZE_COLUMN_MAP = {
 # -------------------------------------------------------------------------------
 class plugin_object_class:
     def __init__(self, plugin, objDbRow):
+        """Wrap one Plugins_Objects row (base columns, helpVal1-4, then the ScanFields values) as attributes."""
         self.index = objDbRow[0]
         self.pluginPref = objDbRow[1]
         self.primaryId = objDbRow[2]
