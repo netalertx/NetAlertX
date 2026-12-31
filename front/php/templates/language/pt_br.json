@@ -229,6 +229,7 @@
     "Device_NoData_Scanning": "Aguarde a primeira varredura - isso pode levar vários minutos após a configuração inicial.",
     "Device_NoData_Title": "Ainda não foram encontrados nenhum dispositivo",
     "Device_NoMatch_Title": "",
+    "Device_RefreshStillRunning": "",
     "Device_Save_Failed": "",
     "Device_Save_Unauthorized": "",
     "Device_Saved_Success": "",

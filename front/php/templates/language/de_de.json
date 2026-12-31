@@ -233,6 +233,7 @@
     "Device_NoData_Scanning": "Warten auf den ersten Scan – dies kann nach der Ersteinrichtung einige Minuten dauern.",
     "Device_NoData_Title": "Noch keine Geräte gefunden",
     "Device_NoMatch_Title": "Es wurden keine Geräte gefunden, die dem aktuellen Filter entsprechen",
+    "Device_RefreshStillRunning": "",
     "Device_Save_Failed": "Das Speichern des Geräts ist fehlgeschlagen",
     "Device_Save_Unauthorized": "Nicht autorisiert – ungültiger API-Token",
     "Device_Saved_Success": "Gerät erfolgreich gespeichert",

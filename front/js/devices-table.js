@@ -643,9 +643,19 @@ const DEVICES_QUEUE_MAX_OVERLAY_MS = 60000
 const DEVICES_QUEUE_MAX_RETRIES = 3
 const devicesQueuePoll = {
   timer: null,
+  deadlineTimer: null,
   request: null,
   startedAt: 0,
   failures: 0,
+}
+
+function clearDevicesQueueDeadline()
+{
+  if (devicesQueuePoll.deadlineTimer !== null)
+  {
+    clearTimeout(devicesQueuePoll.deadlineTimer)
+    devicesQueuePoll.deadlineTimer = null
+  }
 }
 
 function stopDevicesQueuePoll()
@@ -672,10 +682,36 @@ function devicesQueueOverlayExpired()
   return devicesQueuePoll.startedAt !== 0 && devicesQueueNow() - devicesQueuePoll.startedAt >= DEVICES_QUEUE_MAX_OVERLAY_MS
 }
 
+function ensureDevicesQueueDeadlineTimer()
+{
+  if (devicesQueuePoll.deadlineTimer !== null)
+  {
+    return
+  }
+  const remaining = DEVICES_QUEUE_MAX_OVERLAY_MS - (devicesQueueNow() - devicesQueuePoll.startedAt)
+  if (remaining <= 0)
+  {
+    finishDevicesQueueOverlay()
+    return
+  }
+  devicesQueuePoll.deadlineTimer = setTimeout(() => {
+    devicesQueuePoll.deadlineTimer = null
+    finishDevicesQueueOverlay()
+  }, remaining)
+}
+
+function resetDevicesQueuePollState()
+{
+  clearDevicesQueueDeadline()
+  devicesQueuePoll.startedAt = 0
+  devicesQueuePoll.failures = 0
+}
+
 function finishDevicesQueueOverlay()
 {
   const request = devicesQueuePoll.request
   devicesQueuePoll.request = null
+  clearDevicesQueueDeadline()
   if (devicesQueuePoll.timer !== null)
   {
     clearTimeout(devicesQueuePoll.timer)
@@ -701,7 +737,7 @@ function showDevicesQueueRetryNotice()
   hideSpinner()
   if (typeof showMessage === 'function')
   {
-    showMessage('The device list is still refreshing. Refresh the page to try again.')
+    showMessage(getString('Device_RefreshStillRunning') + ' ' + getString('Gen_RefreshToRetry'))
   }
 }
 
@@ -716,6 +752,7 @@ function handleLoadingDialog(needsReload = false)
     finishDevicesQueueOverlay()
     return
   }
+  ensureDevicesQueueDeadlineTimer()
 
   stopDevicesQueuePoll()
   devicesQueuePoll.request = $.ajax({
@@ -736,10 +773,13 @@ function handleLoadingDialog(needsReload = false)
       showSpinner('devices_old')
       scheduleDevicesQueuePoll(true, DEVICES_QUEUE_POLL_MS)
     }
-    else if (needsReload)
+    else
     {
-      devicesQueuePoll.startedAt = 0
-      location.reload()
+      resetDevicesQueuePollState()
+      if (needsReload)
+      {
+        location.reload()
+      }
     }
   })
   devicesQueuePoll.request.fail(function(jqXHR, textStatus) {

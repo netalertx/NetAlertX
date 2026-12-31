@@ -229,6 +229,7 @@
     "Device_NoData_Scanning": "Esperant el primer scan - això pot trigar alguns minuts desprès de la configuració inicial.",
     "Device_NoData_Title": "Encara no s'han trobat dispositius",
     "Device_NoMatch_Title": "No hi ha cap dispositiu que compleixi el filtre",
+    "Device_RefreshStillRunning": "",
     "Device_Save_Failed": "Problemes guardant el dispositiu",
     "Device_Save_Unauthorized": "Token invàlid - No autoritzat",
     "Device_Saved_Success": "S'ha guardat el dispositiu",

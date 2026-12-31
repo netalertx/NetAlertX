@@ -229,6 +229,7 @@
     "Device_NoData_Scanning": "等待首次扫描 - 这在初始设置后可能需要几分钟时间.",
     "Device_NoData_Title": "没有找到设备",
     "Device_NoMatch_Title": "没有设备符合当前过滤选项",
+    "Device_RefreshStillRunning": "",
     "Device_Save_Failed": "保存设备失败",
     "Device_Save_Unauthorized": "未授权 - API 令牌无效",
     "Device_Saved_Success": "设备保存成功",

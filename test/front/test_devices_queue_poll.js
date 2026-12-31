@@ -99,6 +99,7 @@ function loadPoll(clock) {
     showSpinner(key) { state.spinner.push(key) },
     hideSpinner() { state.spinner.push('hide') },
     showMessage(text) { state.messages.push(text) },
+    getString(key) { return key },
     location: { reload() { state.reloads += 1 } },
   }
   vm.createContext(context)
@@ -118,7 +119,9 @@ function loadPoll(clock) {
     reset() {
       vm.runInContext(`
 clearTimeout(devicesQueuePoll.timer)
+clearTimeout(devicesQueuePoll.deadlineTimer)
 devicesQueuePoll.timer = null
+devicesQueuePoll.deadlineTimer = null
 devicesQueuePoll.request = null
 devicesQueuePoll.startedAt = 0
 devicesQueuePoll.failures = 0
@@ -154,14 +157,19 @@ async function reloadsOnceTheQueueClears(clock) {
 }
 
 async function stopsTheOverlayAfterOneMinute(clock) {
+  clock.reset()
   const poll = loadPoll(clock)
   poll.start()
   assert.strictEqual(poll.requests.length, 1)
   clock.advance(60000)
+  assert.strictEqual(poll.state.messages.length, 1)
+  assert.ok(poll.state.messages[0].includes('Device_RefreshStillRunning'))
+  assert.ok(poll.state.messages[0].includes('Gen_RefreshToRetry'))
+  assert.ok(poll.state.spinner.includes('hide'))
+  assert.strictEqual(poll.state.aborts, 1)
   await poll.answer(0, { status: 'ok', body: 'update_api|devices' })
   assert.strictEqual(poll.requests.length, 1)
   assert.strictEqual(poll.state.messages.length, 1)
-  assert.ok(poll.state.spinner.includes('hide'))
 }
 
 async function keepsASinglePollingChain(clock) {

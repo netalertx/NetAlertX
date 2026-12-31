@@ -229,6 +229,7 @@
     "Device_NoData_Scanning": "Čeká se na první sken – po počátečním nastavení toto může trvat několik minut.",
     "Device_NoData_Title": "Zatím nenalezena žádná zařízení",
     "Device_NoMatch_Title": "Stávajícímu filtru zatím neodpovídají žádná zařízení",
+    "Device_RefreshStillRunning": "",
     "Device_Save_Failed": "Zařízení se nepodařilo uložit",
     "Device_Save_Unauthorized": "Neautorizováno – neplatný token k API",
     "Device_Saved_Success": "Zařízení úspěšně uloženo",

@@ -229,6 +229,7 @@
     "Device_NoData_Scanning": "Ожидание первого сканирования — это может занять несколько минут после первоначальной настройки.",
     "Device_NoData_Title": "Устройства пока не найдены",
     "Device_NoMatch_Title": "Нет устройств, соответствующих текущему фильтру",
+    "Device_RefreshStillRunning": "",
     "Device_Save_Failed": "Не удалось сохранить устройство",
     "Device_Save_Unauthorized": "Не авторизован - недействительный токен API",
     "Device_Saved_Success": "Устройство успешно сохранено",
