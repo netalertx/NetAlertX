@@ -690,7 +690,11 @@ def ensure_CurrentScan(sql) -> bool:
                                 scanType STRING(250),
                                 scanCreatesDevice BOOLEAN NOT NULL DEFAULT (1) CHECK (scanCreatesDevice IN (0, 1)),
                                 scanNotificationMode STRING(10) NOT NULL DEFAULT ('normal'),
-                                scanPresence BOOLEAN NOT NULL DEFAULT (1) CHECK (scanPresence IN (0, 1))
+                                scanPresence BOOLEAN NOT NULL DEFAULT (1) CHECK (scanPresence IN (0, 1)),
+                                scanFavorite BOOLEAN CHECK (scanFavorite IN (0, 1)),
+                                scanStaticIP BOOLEAN CHECK (scanStaticIP IN (0, 1)),
+                                scanIsNew BOOLEAN CHECK (scanIsNew IN (0, 1)),
+                                scanIsArchived BOOLEAN CHECK (scanIsArchived IN (0, 1))
                             );
                         """)
     # scanMac has no uniqueness constraint - multiple plugins commonly report

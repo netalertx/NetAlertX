@@ -13,7 +13,7 @@ Plugins communicate with NetAlertX by writing results to a **pipe-delimited log 
 
 **Format:** Pipe-delimited (`|`), one record per line. Values cannot contain `|`, carriage returns, or newlines; `Plugin_Objects` replaces these delimiter characters with spaces when serializing rows.
 
-**Columns:** 9 (mandatory), or 13 (+ 4 optional helper columns), or 27 (+ 14 optional dedicated scan fields). No other column count is accepted.
+**Columns:** 9 (mandatory), or 13 (+ 4 optional helper columns), or 27 (+ 14 optional dedicated scan fields), or 31 (+ 4 more creation-time flags). No other column count is accepted.
 
 
 ## Using `plugin_helper.py`
@@ -60,7 +60,7 @@ The library automatically:
 ## Column Specification
 
 > [!NOTE]
-> The order of columns is **FIXED** and cannot be changed. All 9 mandatory columns must be provided. Optional columns are all-or-nothing per group: if you use any helper column (`helpVal1`), supply `helpVal1` through `helpVal4`; if you use any dedicated scan field, supply all 14 (and therefore the 4 helpers before them). A line with any other column count (e.g. 10, 12, 14 or 26) is rejected.
+> The order of columns is **FIXED** and cannot be changed. All 9 mandatory columns must be provided. Optional columns are all-or-nothing per group: if you use any helper column (`helpVal1`), supply `helpVal1` through `helpVal4`; if you use any dedicated scan field, supply the 4 helpers before them and either the first 14 (27 columns) or all 18 (31 columns). A line with any other column count (e.g. 10, 12, 14, 26 or 30) is rejected.
 
 ### Mandatory Columns (0–8)
 
@@ -87,9 +87,9 @@ The library automatically:
 
 > **Note:** `plugin_helper.py`'s `Plugin_Object.__init__` defaults an omitted/`None` `helpVal1-4` to `""` - a real `0` or `False` you pass explicitly is preserved as-is (checked via `is not None`, not truthiness), same as `watchedValue1-4`.
 
-### Dedicated Scan Fields (13–26)
+### Dedicated Scan Fields (13–30)
 
-Fourteen optional columns let a plugin fill a named `CurrentScan` column directly, instead of squatting on a generic `helpVal1-4` / `watchedValue1-4` slot and mapping it with `mapped_to_column`. They follow `helpVal4` in this fixed order:
+Eighteen optional columns let a plugin fill a named `CurrentScan` column directly, instead of squatting on a generic `helpVal1-4` / `watchedValue1-4` slot and mapping it with `mapped_to_column`. They follow `helpVal4` in this fixed order:
 
 | Order | `ScanFields` attribute | Stored in column | Feeds `CurrentScan` column | Wire values |
 |-------|------------------------|------------------|----------------------------|-------------|
@@ -107,6 +107,15 @@ Fourteen optional columns let a plugin fill a named `CurrentScan` column directl
 | 24 | `lastConnection` | `scanLastConnection` | `scanLastConnection` | text, `null` |
 | 25 | `lastQuery` | `scanLastQuery` | `scanLastQuery` | text, `null` |
 | 26 | `syncHubNode` | `scanSyncHubNode` | `scanSyncHubNode` | text, `null` |
+| 27 | `favorite` | `scanFavorite` | `scanFavorite` | `1`, `0`, `null` |
+| 28 | `staticIP` | `scanStaticIP` | `scanStaticIP` | `1`, `0`, `null` |
+| 29 | `isNew` | `scanIsNew` | `scanIsNew` | `1`, `0`, `null` |
+| 30 | `isArchived` | `scanIsArchived` | `scanIsArchived` | `1`, `0`, `null` |
+
+The last four (`favorite`, `staticIP`, `isNew`, `isArchived`) are **creation-time flags**: they seed the matching `Devices` column (`devFavorite`, `devStaticIP`, `devIsNew`, `devIsArchived`) only when a device is first created from the row, and are never applied to a device that already exists. `null` (not supplied) means "use the `NEWDEV_*` setting" (`NEWDEV_devFavorite`, `NEWDEV_devStaticIP`, `NEWDEV_devIsNew`, `NEWDEV_devIsArchived`). An explicit `0` is a real value and overrides a `NEWDEV_*` default of `1`. When several plugins report the same new MAC in one scan cycle, only the rows with `createsDevice` set are combined: any `1` wins, `null` is ignored, and a flag no creating row supplied falls back to the setting. Rows that cannot create the device (`createsDevice=0`) do not contribute. `isNew` and `isArchived` never suppress the `New Device` event, which is always recorded; `notificationMode` (`quiet`) only stops it from being sent as a notification. The two are independent, so both can apply to the same device.
+
+> [!NOTE]
+> A line may be 27 columns (the first 14 scan fields only) or 31 columns; a 27-column line is read as if the four creation-time flags were `null`. A hub receiving results from nodes must be upgraded before its nodes, because an older hub rejects a 31-column line.
 
 With `plugin_helper.py` you never build the line by hand - pass a `ScanFields` and leave out what you don't have:
 
@@ -126,7 +135,7 @@ plugin_objects.add_object(
 )
 ```
 
-`presence=True` is written as `1` and `False` as `0`; every attribute left out is written as `null`. Passing `scan_fields` at all makes the line 27 columns (any unused helper is written as empty).
+`presence=True` is written as `1` and `False` as `0`; every attribute left out is written as `null`. Passing `scan_fields` at all makes the line 31 columns (any unused helper is written as empty, every unset scan attribute as `null`). When reading, a 27-column line is also valid and treats `favorite`, `staticIP`, `isNew` and `isArchived` as `null`.
 
 See [Recommended pattern](#recommended-pattern) for when to use these instead of a helper slot.
 
@@ -195,7 +204,11 @@ CREATE TABLE CurrentScan (
                                 scanType STRING(250),
                                 scanCreatesDevice BOOLEAN NOT NULL DEFAULT (1) CHECK (scanCreatesDevice IN (0, 1)),
                                 scanNotificationMode STRING(10) NOT NULL DEFAULT ('normal'),
-                                scanPresence BOOLEAN NOT NULL DEFAULT (1) CHECK (scanPresence IN (0, 1))
+                                scanPresence BOOLEAN NOT NULL DEFAULT (1) CHECK (scanPresence IN (0, 1)),
+                                scanFavorite BOOLEAN CHECK (scanFavorite IN (0, 1)),
+                                scanStaticIP BOOLEAN CHECK (scanStaticIP IN (0, 1)),
+                                scanIsNew BOOLEAN CHECK (scanIsNew IN (0, 1)),
+                                scanIsArchived BOOLEAN CHECK (scanIsArchived IN (0, 1))
 )
 ```
 
@@ -277,13 +290,13 @@ service-api|192.168.1.100:8080|2023-01-02 15:56:30|200|45ms|true|null|Responding
 host-web-1|10.0.0.20|2023-01-02 15:56:30|active|256GB|online|ok|Production server|null|cpu:80|mem:92|disk:45|alerts:0
 ```
 
-### Valid Data (27 columns, with helpers and dedicated scan fields)
+### Valid Data (27 columns, with helpers and the first 14 dedicated scan fields)
 
 ```csv
 samsung-tv|192.168.1.20|2023-01-02 15:56:30|online|null|null|null|null|aa:bb:cc:dd:ee:ff|null|null|null|null|1|null|null|null|null|null|Samsung|Living room TV|null|null|null|null|null|null
 ```
 
-The 14 values after the helpers are `presence`, `createsDevice`, `notificationMode`, `site`, `parentMAC`, `parentPort`, `vendor`, `name`, `type`, `ssid`, `vlan`, `lastConnection`, `lastQuery`, `syncHubNode`.
+The 14 values after the helpers are `presence`, `createsDevice`, `notificationMode`, `site`, `parentMAC`, `parentPort`, `vendor`, `name`, `type`, `ssid`, `vlan`, `lastConnection`, `lastQuery`, `syncHubNode`. A 31-column line appends `favorite`, `staticIP`, `isNew`, `isArchived` after them.
 
 ### Invalid Data (Common Errors)
 
@@ -357,7 +370,7 @@ date '+%Y-%m-%d %H:%M:%S'
 
 Before writing your plugin's `script.py`, ensure:
 
-- [ ] **9, 13 or 27 columns** in each output line (8, 12 or 26 pipe separators)
+- [ ] **9, 13, 27 or 31 columns** in each output line (8, 12, 26 or 30 pipe separators)
 - [ ] **Mandatory columns filled:**
   - Column 0: `objectPrimaryId` (not null)
   - Column 2: `DateTime` in `YYYY-MM-DD HH:MM:SS` format
@@ -365,7 +378,7 @@ Before writing your plugin's `script.py`, ensure:
 - [ ] **Null values as literal string** `null` (not empty string or special chars)
 - [ ] **No extra pipes or misaligned columns**
 - [ ] **If using optional helpers** (columns 9–12), all 4 must be present
-- [ ] **If using dedicated scan fields** (columns 13–26), all 14 must be present (use `null` for the ones you don't have)
+- [ ] **If using dedicated scan fields** (columns 13–30), `Plugin_Object.write()` emits all 18 (`null` for the ones you don't have); a hand-written line must carry either the first 14 (27 columns) or all 18 (31 columns)
 - [ ] **File written to** `/tmp/log/plugins/last_result.<PREFIX>.log`
 - [ ] **One record per line** (newline-delimited)
 - [ ] **No header row** (data only)
@@ -382,10 +395,10 @@ cat /tmp/log/plugins/last_result.YOURPREFIX.log
 wc -l /tmp/log/plugins/last_result.YOURPREFIX.log
 ```
 
-**Validate column count (should be 8, 12 or 26 pipes per line):**
+**Validate column count (should be 8, 12, 26 or 30 pipes per line):**
 ```bash
 cat /tmp/log/plugins/last_result.YOURPREFIX.log | awk -F'|' '{print NF}' | sort | uniq
-# Output: 9 (minimal), 13 (with helpers) or 27 (with helpers and scan fields)
+# Output: 9 (minimal), 13 (with helpers), 27 (with helpers and scan fields) or 31 (also with the creation-time flags)
 ```
 
 **Check core processing in logs:**

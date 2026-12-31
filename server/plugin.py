@@ -34,12 +34,15 @@ from utils.crypto_utils import generate_deterministic_guid
 from plugin_helper import (
     normalize_mac,
     sanitize_plugin_text,
+    RESULT_COLUMN_COUNTS,
+    RESULT_HELP_COLUMNS,
+    scan_values_from_columns,
     SCAN_FIELDS_DB_COLUMNS,
     SCAN_FIELDS_NAMES,
     SCAN_FIELDS_TO_CURRENTSCAN_COLUMN,
 )
 
-# SQL fragments for the fourteen scan* columns on Plugins_Objects,
+# SQL fragments for the eighteen scan* columns on Plugins_Objects,
 # Plugins_Events and Plugins_History. Built from SCAN_FIELDS_DB_COLUMNS so all four
 # INSERT/UPDATE statements below list the same columns in the same order.
 _SCAN_FIELDS_COLUMNS_SQL = ", ".join(f'"{column}"' for column in SCAN_FIELDS_DB_COLUMNS)
@@ -527,14 +530,14 @@ def resolve_duplicate_identities(pluginEvents: list, pluginPref: str) -> list:
 def _query_row_to_event_params(plugin, row):
     """Build the event tuple for one app-db-query / sqlite-db-query result row.
 
-    A row has 9, 13 or 27 columns (the same three shapes a script plugin may
-    print: the 9 mandatory ones, plus helpVal1-4, plus the fourteen ScanFields
-    values). The tuple has the 19 base values followed by the fourteen scan
-    values, ready for plugin_object_class; values a row does not carry are the
-    "null" (not supplied) sentinel. Returns None for a row of any other length
-    or without a primary id.
+    A row has 9, 13, 27 or 31 columns (the same shapes a script plugin may
+    print: the 9 mandatory ones, plus helpVal1-4, plus the ScanFields values -
+    the first fourteen, or all eighteen). The tuple has the 19 base values
+    followed by the eighteen scan values, ready for plugin_object_class; values
+    a row does not carry are the "null" (not supplied) sentinel. Returns None
+    for a row of any other length or without a primary id.
     """
-    if len(row) not in [9, 13, 27] or row[0] in ["", "null"]:
+    if len(row) not in RESULT_COLUMN_COUNTS or row[0] in ["", "null"]:
         return None
 
     base_params = [
@@ -555,15 +558,12 @@ def _query_row_to_event_params(plugin, row):
         "null",  # "syncHubNodeName" - only supported with scripts
     ]
 
-    if len(row) >= 13:
-        base_params.extend(row[9:13])  # "helpVal1-4"
+    if len(row) >= RESULT_HELP_COLUMNS:
+        base_params.extend(row[9:RESULT_HELP_COLUMNS])  # "helpVal1-4"
     else:
         base_params.extend(["null"] * 4)
 
-    if len(row) == 27:
-        base_params.extend(row[13:27])  # ScanFields values
-    else:
-        base_params.extend(["null"] * len(SCAN_FIELDS_NAMES))
+    base_params.extend(scan_values_from_columns(row))
 
     return tuple(base_params)
 
@@ -711,11 +711,12 @@ def execute_plugin(db, all_plugins, plugin):
 
                 for line in newLines:
                     columns = line.split("|")
-                    # A line has 9, 13 or 27 columns (27 = the 13 plus the fourteen
-                    # ScanFields values, in SCAN_FIELDS_NAMES order). Any other
-                    # length is a corrupted line: log it and skip it.
-                    if len(columns) not in [9, 13, 27]:
-                        mylog("none", f"[Plugins] Wrong number of input values, must be 9, 13 or 27, got {len(columns)} from: {line}")
+                    # A line has 9, 13, 27 or 31 columns (27 and 31 = the 13 plus
+                    # the first fourteen / all eighteen ScanFields values, in
+                    # SCAN_FIELDS_NAMES order). Any other length is a corrupted
+                    # line: log it and skip it.
+                    if len(columns) not in RESULT_COLUMN_COUNTS:
+                        mylog("none", f"[Plugins] Wrong number of input values, must be 9, 13, 27 or 31, got {len(columns)} from: {line}")
                         continue  # Skip lines with incorrect number of columns
 
                     # Common part of the SQL parameters
@@ -739,8 +740,8 @@ def execute_plugin(db, all_plugins, plugin):
                         tmp_SyncHubNodeName,  # Sync Hub Node name
                     ]
 
-                    # Extend the common part with the helpVal values if there are 13 or 27 columns
-                    if len(columns) in (13, 27):
+                    # Extend the common part with the helpVal values if there are 13 or more columns
+                    if len(columns) >= RESULT_HELP_COLUMNS:
                         base_params.extend(
                             [
                                 columns[9],  # "HelpVal1" value from columns list
@@ -760,12 +761,10 @@ def execute_plugin(db, all_plugins, plugin):
                             ]
                         )
 
-                    # Add the fourteen ScanFields values. A 9/13-column line carries
-                    # none, so they are "null" (meaning "not supplied", not "empty").
-                    if len(columns) == 27:
-                        base_params.extend(columns[13:27])
-                    else:
-                        base_params.extend(["null"] * len(SCAN_FIELDS_NAMES))
+                    # Add the eighteen ScanFields values. A line carries none (9/13)
+                    # or only the first fourteen (27); the rest are "null" (meaning
+                    # "not supplied", not "empty").
+                    base_params.extend(scan_values_from_columns(columns))
 
                     # Create a tuple containing values to be inserted into the database.
                     # Each value corresponds to a column in the table in the order of the columns.
@@ -1065,7 +1064,7 @@ def process_plugin_events(db, plugin, plugEventsArr, local_collection_ok: bool =
                 createdTime = (
                     plugObj.changed if plugObj.status == "new" and not plugObj.index else plugObj.created
                 )
-                # Column order: the 18 base values, the fourteen ScanFields
+                # Column order: the 18 base values, the eighteen ScanFields
                 # values, then objectGuid (no Index).
                 scan_field_values = tuple(getattr(plugObj, name) for name in SCAN_FIELDS_NAMES)
 
@@ -1292,7 +1291,7 @@ def process_plugin_events(db, plugin, plugEventsArr, local_collection_ok: bool =
 
 
 # Maps a database_column_definitions "column" name to the plugin_object_class
-# attribute that holds its value. The fourteen scan* columns (scanName, ...)
+# attribute that holds its value. The eighteen scan* columns (scanName, ...)
 # map to the ScanFields attribute that feeds them (name, ...).
 _COLUMN_ATTR_MAP = {
     "index": "index",
@@ -1325,11 +1324,16 @@ _IMPORT_BEHAVIOR_DEFAULTS = {
 }
 
 
+# The four new-device flag columns are nullable with no default: NULL means "use
+# the NEWDEV_* setting" (see PLUGINS_IMPORT_BEHAVIOR.md).
+_NULLABLE_FLAG_COLUMNS = ("scanFavorite", "scanStaticIP", "scanIsNew", "scanIsArchived")
+
+
 def _group_definitions_by_target(column_definitions):
     """Return {target column: [definitions feeding it]} for the entries that map to a table column.
 
     A definition's target is its explicit "mapped_to_column", or, for one of
-    the fourteen scan* columns (scanName, ...), the CurrentScan column of the
+    the eighteen scan* columns (scanName, ...), the CurrentScan column of the
     same name. Definitions with neither are not mapped and are skipped.
     """
     definitions_by_target = {}
@@ -1413,8 +1417,17 @@ def _resolve_target_values(plugin_pref, target, definitions, plgEv, warned_targe
     must fail the column's CHECK and drop that one row, the same safe
     failure mode an invalid legacy value already gets, not be silently
     rescued into the most-permissive default (presence=1/createsDevice=1).
+
+    A new-device flag column (scanFavorite, scanStaticIP, scanIsNew,
+    scanIsArchived) has no default to substitute: a value that is "null" or
+    "" reaches the INSERT as SQL NULL, meaning "not supplied". Unlike the
+    import-behavior columns "" counts as not supplied here too, since these
+    columns have no earlier semantics to preserve.
     """
     values = _select_target_values(plugin_pref, target, definitions, plgEv, warned_targets)
+
+    if target in _NULLABLE_FLAG_COLUMNS:
+        return [None if value in ("null", "") else value for value in values]
 
     fed_only_by_dedicated_fields = all(d["column"] in SCAN_FIELDS_DB_COLUMNS for d in definitions)
 
@@ -1506,6 +1519,7 @@ _SANITIZE_COLUMN_MAP = {
 # -------------------------------------------------------------------------------
 class plugin_object_class:
     def __init__(self, plugin, objDbRow):
+        """Wrap one Plugins_Objects row (base columns, helpVal1-4, then the ScanFields values) as attributes."""
         self.index = objDbRow[0]
         self.pluginPref = objDbRow[1]
         self.primaryId = objDbRow[2]
@@ -1528,7 +1542,7 @@ class plugin_object_class:
         self.helpVal3 = objDbRow[17]
         self.helpVal4 = objDbRow[18]
 
-        # ScanFields values sit at positions 19-32, in SCAN_FIELDS_NAMES order.
+        # ScanFields values sit at positions 19-36, in SCAN_FIELDS_NAMES order.
         # Each is "null" (not supplied), "0"/"1" (presence/createsDevice) or a
         # string. A row stored before the scan* columns existed holds SQL NULL,
         # which reads as "null" too.

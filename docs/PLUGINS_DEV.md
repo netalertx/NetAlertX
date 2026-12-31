@@ -23,7 +23,7 @@ NetAlertX comes with a plugin system to feed events from third-party scripts int
 - **[Development Environment Setup](./DEV_ENV_SETUP.md)** - Set up your local development environment
 
 ### 📚 Core Concepts
-- **[Data Contract](PLUGINS_DEV_DATA_CONTRACT.md)** - The exact output format plugins must follow (9, 13 or 27 columns, pipe-delimited)
+- **[Data Contract](PLUGINS_DEV_DATA_CONTRACT.md)** - The exact output format plugins must follow (9, 13, 27 or 31 columns, pipe-delimited)
 - **[Data Sources](PLUGINS_DEV_DATASOURCES.md)** - How plugins retrieve data (scripts, databases, templates)
 - **[Plugin Settings System](PLUGINS_DEV_SETTINGS.md)** - Let users configure your plugin via the UI
 - **[UI Components](PLUGINS_DEV_UI_COMPONENTS.md)** - Display plugin results with color coding, links, and more
@@ -345,7 +345,7 @@ Restrict this to types that are never rendered as HTML; see the Conventions Chec
 
 Three optional columns on `CurrentScan` control what happens once a row reaches it — see [Plugin Import Behavior](PLUGINS_IMPORT_BEHAVIOR.md) for the full contract (allowed values, defaults, downstream effects). All three default to today's behavior if never mapped, so existing plugins need no changes.
 
-The recommended way to set them (and any other `CurrentScan` field such as name, vendor or type) is a dedicated scan field - see [Dedicated Scan Fields](PLUGINS_DEV_DATA_CONTRACT.md#dedicated-scan-fields-1326). It needs no `mapped_to_column`, and the same `config.json` entry can show the value in the Plugin View:
+The recommended way to set them (and any other `CurrentScan` field such as name, vendor or type) is a dedicated scan field - see [Dedicated Scan Fields](PLUGINS_DEV_DATA_CONTRACT.md#dedicated-scan-fields-1330). It needs no `mapped_to_column`, and the same `config.json` entry can show the value in the Plugin View:
 
 ```python
 from plugin_helper import ScanFields
