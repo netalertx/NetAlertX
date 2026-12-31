@@ -262,26 +262,40 @@ def _read_app_conf_override():
 
 # -------------------------------------------------------------------------------
 def _registered_default_value(key, default):
-    """Resolve *key*'s registered value straight from get_setting()
-    (table_settings.json), bypassing conf.mySettings entirely.
+    """Resolve *key*'s registered default straight from its plugin's
+    config.json on disk, bypassing both conf.mySettings and
+    get_setting()/table_settings.json.
 
     Used only by _fresh_value_from_snapshot() for a key already confirmed
-    absent from a successfully-read app.conf. get_setting_value() isn't
-    safe for that case even with use_cache=False: use_cache only gates its
-    SETTINGS_SECONDARYCACHE read, not its first, unconditional loop over
-    conf.mySettings - and conf.mySettings is its own separate snapshot,
-    rebuilt only once per main-loop cycle (importConfigs(), every 5-20s).
-    If the key was present in app.conf moments ago and just got removed,
-    conf.mySettings can still carry that stale pre-removal entry until its
-    next rebuild, which get_setting_value() would return outright without
-    ever reaching its own get_setting() fallback. This function never
-    consults conf.mySettings, so it can't return that stale value.
+    absent from a successfully-read app.conf. Neither get_setting_value()
+    nor get_setting() is safe for that case: get_setting_value() checks
+    conf.mySettings before its own fallback, and get_setting()'s
+    table_settings.json export is written by the exact same ccd() call
+    that rebuilds conf.mySettings (server/initialise.py) - so
+    get_setting()["setValue"] is the last *imported* value (the user's
+    app.conf value when it was present), not the registered default, and
+    carries the identical one-main-loop-cycle staleness. If the key was
+    present in app.conf moments ago and just got removed, both sources
+    can still read back that stale pre-removal value until the next
+    importConfigs() cycle re-exports them. Reading config.json directly
+    (via get_plugins_configs(), which re-reads every plugin folder from
+    disk on each call - plugin definitions are static, so there's nothing
+    for it to cache or lag behind) is the only source with no import-cycle
+    dependency at all.
+
+    Local import: utils.plugin_utils already imports from this module, so
+    a top-level import here would be circular (same pattern already used
+    by server/database.py and server/db/db_helper.py to resolve a
+    different helper.py circular-import case).
     """
-    setting = get_setting(key)
-    if setting is None:
-        return default
-    overridden_by_env = bool(setting.get("setOverriddenByEnv", False))
-    return setting_value_to_python_type(setting["setType"], setting["setValue"], overridden_by_env)
+    from utils.plugin_utils import get_plugins_configs
+
+    for plugin in get_plugins_configs(True):
+        prefix = plugin["unique_prefix"]
+        for setting in plugin["settings"]:
+            if f"{prefix}_{setting['function']}" == key:
+                return setting_value_to_python_type(setting["type"], setting["default_value"])
+    return default
 
 
 # -------------------------------------------------------------------------------

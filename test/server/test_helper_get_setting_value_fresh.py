@@ -30,6 +30,14 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "server")
 import conf  # noqa: E402
 import helper  # noqa: E402
 
+_BOOLEAN_SET_TYPE = {"dataType": "boolean", "elements": [{"elementType": "input", "elementOptions": [{"type": "checkbox"}], "transformers": []}]}
+
+
+def _fake_plugin_configs(prefix, function, default_value):
+    """A get_plugins_configs()-shaped fixture with a single boolean setting,
+    for mocking the registered-default lookup without real plugin folders."""
+    return [{"unique_prefix": prefix, "settings": [{"function": function, "type": _BOOLEAN_SET_TYPE, "default_value": default_value}]}]
+
 
 def test_reads_app_conf_directly_not_the_stale_conf_mysettings_path():
     """Mocking get_setting_value() to the *opposite* answer than the
@@ -54,36 +62,34 @@ def test_falls_back_to_get_setting_value_on_file_read_failure():
 
 def test_resolves_the_registered_default_when_key_is_absent_from_app_conf():
     """A key genuinely missing from the direct read (not a read failure)
-    must resolve to its own registered default (get_setting()), not fall
-    through to get_setting_value() - the direct read succeeding with an
-    incomplete dict is a different case from it failing outright, and
-    both must still resolve to something sensible rather than returning
-    None silently. get_setting_value() is deliberately not used here: it
-    checks conf.mySettings before its own get_setting() fallback, and
-    conf.mySettings can still carry a stale pre-removal value for a key
-    that was just removed from app.conf (see the dedicated staleness test
-    below) - resolving the registered default directly sidesteps that
-    regardless of which sub-case this is. This is also the behavior that
-    protects against app.conf being observed mid-truncation during a
-    settings save (saveSettings() truncates the whole file before writing
-    its replacement): compile("") succeeds with an empty dict rather than
-    raising, so every key looks "absent", not "failed to read"."""
-    boolean_set_type = '{"dataType": "boolean", "elements": [{"elementType": "input", "elementOptions": [{"type": "checkbox"}], "transformers": []}]}'
+    must resolve to its config.json-declared default, not fall through to
+    get_setting_value() or get_setting() - both of those are populated by
+    the same ccd() import cycle that rebuilds conf.mySettings, so both can
+    carry a stale pre-removal value for a key that was just removed from
+    app.conf (see the dedicated staleness test below, which proves this
+    end-to-end rather than just asserting a mock wasn't called). This is
+    also the behavior that protects against app.conf being observed
+    mid-truncation during a settings save (saveSettings() truncates the
+    whole file before writing its replacement): compile("") succeeds with
+    an empty dict rather than raising, so every key looks "absent", not
+    "failed to read"."""
     with patch.object(helper, "_read_app_conf_override", return_value={}), \
          patch.object(helper, "read_config_file", return_value={}), \
-         patch.object(helper, "get_setting", return_value={"setType": boolean_set_type, "setValue": False, "setOverriddenByEnv": False}), \
-         patch.object(helper, "get_setting_value") as mock_fallback:
-        assert helper.get_setting_value_fresh("SOME_OTHER_KEY", default="x") is False
-    mock_fallback.assert_not_called()
+         patch("utils.plugin_utils.get_plugins_configs", return_value=_fake_plugin_configs("LDAP", "enabled", False)), \
+         patch.object(helper, "get_setting_value") as mock_get_setting_value, \
+         patch.object(helper, "get_setting") as mock_get_setting:
+        assert helper.get_setting_value_fresh("LDAP_enabled", default="x") is False
+    mock_get_setting_value.assert_not_called()
+    mock_get_setting.assert_not_called()
 
 
 def test_falls_back_to_the_passed_default_when_key_is_not_even_a_registered_setting():
-    """A key absent from app.conf AND unknown to get_setting() (no
-    registered default to resolve) must fall back to the caller's own
+    """A key absent from app.conf AND unknown to any plugin's config.json
+    (no registered default to resolve) must fall back to the caller's own
     *default* argument, not None and not get_setting_value()."""
     with patch.object(helper, "_read_app_conf_override", return_value={}), \
          patch.object(helper, "read_config_file", return_value={}), \
-         patch.object(helper, "get_setting", return_value=None), \
+         patch("utils.plugin_utils.get_plugins_configs", return_value=_fake_plugin_configs("LDAP", "enabled", False)), \
          patch.object(helper, "get_setting_value") as mock_fallback:
         assert helper.get_setting_value_fresh("NOT_A_REAL_SETTING", default="x") == "x"
     mock_fallback.assert_not_called()
@@ -91,23 +97,26 @@ def test_falls_back_to_the_passed_default_when_key_is_not_even_a_registered_sett
 
 def test_resolves_the_registered_default_not_a_stale_conf_mysettings_value():
     """Regression for a key that WAS set and then removed from app.conf -
-    distinct from the merely-never-set case above. conf.mySettings is its
-    own separate snapshot, rebuilt only once per main-loop cycle
-    (importConfigs()); it can still carry the key's stale pre-removal
-    value well after the direct read above already confirmed it's gone
-    from app.conf. get_setting_value() would return that stale value
-    outright - it matches conf.mySettings before ever reaching its own
-    get_setting() fallback - so this exercises the real get_setting_value()
-    (not mocked away) against a real stale conf.mySettings entry, to prove
-    the fix actually bypasses it rather than just asserting a mock wasn't
-    called."""
-    boolean_set_type = '{"dataType": "boolean", "elements": [{"elementType": "input", "elementOptions": [{"type": "checkbox"}], "transformers": []}]}'
-    stale_entry = ("LDAP_enabled", "config", "General", boolean_set_type, "", True, "", "", False)
+    distinct from the merely-never-set case above. conf.mySettings AND
+    get_setting()'s table_settings.json export are both rebuilt by the
+    same ccd() import cycle, so both can still carry the key's stale
+    pre-removal value (True) well after the direct read above already
+    confirmed it's gone from app.conf - get_setting_value() would return
+    that stale True outright, and (before this fix) so would the
+    get_setting()-based resolver. This exercises the real
+    get_setting_value() and get_setting() (not mocked away) against a
+    stale conf.mySettings/table_settings.json pair both still holding
+    True, to prove the fix gets the registered default (False) from
+    config.json independently of either."""
+    stale_entry = ("LDAP_enabled", "config", "General", str(_BOOLEAN_SET_TYPE), "", True, "", "", False)
+    stale_exported_setting = {"setType": str(_BOOLEAN_SET_TYPE), "setValue": True, "setOverriddenByEnv": False}
     with patch.object(helper, "_read_app_conf_override", return_value={}), \
          patch.object(helper, "read_config_file", return_value={}), \
          patch.object(conf, "mySettings", [stale_entry]), \
-         patch.object(helper, "get_setting", return_value={"setType": boolean_set_type, "setValue": False, "setOverriddenByEnv": False}):
+         patch.object(helper, "get_setting", return_value=stale_exported_setting), \
+         patch("utils.plugin_utils.get_plugins_configs", return_value=_fake_plugin_configs("LDAP", "enabled", False)):
         assert helper.get_setting_value_fresh("LDAP_enabled") is False
+        assert helper.get_setting_values_fresh(["LDAP_enabled"], fallback_to_cache=False) == {"LDAP_enabled": False}
 
 
 def test_use_cache_parameter_is_forwarded_to_the_fallback():
@@ -223,15 +232,14 @@ def test_get_setting_values_fresh_resolves_a_key_genuinely_absent_from_app_conf_
     staleness risk the way a read failure is: the file was read
     successfully and completely, so "absent" is the real, current answer,
     not a stale one. This must resolve through the registered-default
-    pipeline (get_setting(), not get_setting_value() - see
-    server/helper.py's _registered_default_value() for why) regardless of
-    fallback_to_cache - returning None here would make every session fail
-    validation on any installation that has never saved these settings at
-    least once."""
-    boolean_set_type = '{"dataType": "boolean", "elements": [{"elementType": "input", "elementOptions": [{"type": "checkbox"}], "transformers": []}]}'
+    pipeline (config.json via get_plugins_configs(), not get_setting_value()
+    or get_setting() - see server/helper.py's _registered_default_value()
+    for why) regardless of fallback_to_cache - returning None here would
+    make every session fail validation on any installation that has never
+    saved these settings at least once."""
     with patch.object(helper, "_read_app_conf_override", return_value={}), \
          patch.object(helper, "read_config_file", return_value={}), \
-         patch.object(helper, "get_setting", return_value={"setType": boolean_set_type, "setValue": False, "setOverriddenByEnv": False}), \
+         patch("utils.plugin_utils.get_plugins_configs", return_value=_fake_plugin_configs("SETPWD", "enable_password", False)), \
          patch.object(helper, "get_setting_value") as mock_fallback:
         values = helper.get_setting_values_fresh(
             ["SETPWD_enable_password"],
