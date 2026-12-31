@@ -494,6 +494,7 @@ def get_setting_values_fresh(keys, defaults=None, use_cache=True, fallback_to_ca
     registry_box = []
 
     def get_registry():
+        """Lazily build and memoize the registered-defaults registry for this one batch call."""
         if not registry_box:
             registry_box.append(_registered_defaults_by_key())
         return registry_box[0]

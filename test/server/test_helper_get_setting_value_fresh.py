@@ -120,20 +120,9 @@ def test_resolves_the_registered_default_not_a_stale_conf_mysettings_value():
 
 
 def test_an_empty_but_successfully_parsed_app_conf_is_treated_as_a_read_failure():
-    """Security regression: saveSettings()'s single-file-bind-mount fallback
-    (front/php/server/util.php) truncates app.conf in place before writing
-    its replacement - a reader catching that window sees a successful parse
-    of zero bytes, i.e. compile("") succeeding with an empty dict, not an
-    exception. Before this fix, every key "looked absent" from that empty
-    dict and resolved to its registered default - for
-    SETPWD_enable_password/LDAP_enabled, both False, which makes the
-    password-protected-login-gate caller (_is_password_protection_enabled())
-    issue a credential-free admin session during a race on a settings save
-    that has nothing to do with either setting. An empty parse must be
-    treated the same as a genuine read failure instead: with
-    fallback_to_cache=False, that's None (fail closed), never a registered
-    default resolved from a config this code can't actually trust is
-    complete."""
+    """A successfully-parsed but entirely empty app.conf (every key absent)
+    must resolve each requested key to None when fallback_to_cache=False,
+    the same as a genuine read failure - never to a registered default."""
     with patch.object(helper, "_read_app_conf_override", return_value={}), \
          patch.object(helper, "read_config_file", return_value={}), \
          patch("utils.plugin_utils.get_plugins_configs") as mock_get_plugins_configs:
