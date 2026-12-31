@@ -285,6 +285,7 @@ query GetPluginObjects($options: PluginQueryOptionsInput) {
       scanPresence scanCreatesDevice scanNotificationMode scanSite
       scanParentMAC scanParentPort scanVendor scanName scanType
       scanSSID scanVlan scanLastConnection scanLastQuery scanSyncHubNode
+      scanFavorite scanStaticIP scanIsNew scanIsArchived
     }
   }
 }

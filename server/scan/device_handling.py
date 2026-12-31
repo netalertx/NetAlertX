@@ -686,6 +686,40 @@ def print_scan_stats(db):
 
 
 # -------------------------------------------------------------------------------
+# CurrentScan column -> Devices column for the per-plugin creation-time flags
+NEW_DEVICE_FLAG_COLUMNS = {
+    "scanFavorite": "devFavorite",
+    "scanStaticIP": "devStaticIP",
+    "scanIsNew": "devIsNew",
+    "scanIsArchived": "devIsArchived",
+}
+
+
+def _collect_flag_overrides(sql):
+    """
+    Return {lowercase MAC: {Devices column: 0|1}} for the creation-time flags a
+    plugin supplied, resolved in one GROUP BY pass over the creating rows.
+    MAX() per MAC means any 1 wins, NULL (not supplied) is ignored, and a flag
+    no row supplied is left out so the NEWDEV_* default applies.
+    """
+    maxima = ", ".join(f"MAX({column})" for column in NEW_DEVICE_FLAG_COLUMNS)
+    rows = sql.execute(
+        f"SELECT scanMac, {maxima} FROM CurrentScan WHERE scanCreatesDevice = 1 GROUP BY scanMac"
+    ).fetchall()
+
+    overrides = {}
+    for row in rows:
+        supplied = {
+            dev_column: int(value)
+            for dev_column, value in zip(NEW_DEVICE_FLAG_COLUMNS.values(), row[1:])
+            if value is not None
+        }
+        if supplied:
+            overrides[str(row[0]).lower()] = supplied
+    return overrides
+
+
+# -------------------------------------------------------------------------------
 def create_new_devices(db):
     sql = db.sql  # TO-DO
     startTime = timeNowUTC()
@@ -757,67 +791,34 @@ def create_new_devices(db):
     # Create new devices from CurrentScan
     mylog("debug", "[New Devices] 2 Create devices")
 
-    # default New Device values preparation
-    newDevColumns = """devAlertEvents,
-                        devAlertDown,
-                        devPresentLastScan,
-                        devIsArchived,
-                        devIsNew,
-                        devSkipRepeated,
-                        devScan,
-                        devOwner,
-                        devFavorite,
-                        devGroup,
-                        devComments,
-                        devLogEvents,
-                        devLocation,
-                        devCustomProps,
-                        devParentRelType,
-                        devReqNicsOnline
-                        """
+    # Default New Device values, as column -> SQL literal. Insertion order is
+    # the column order of the INSERT below.
+    base_defaults = {
+        "devAlertEvents": safe_int("NEWDEV_devAlertEvents"),
+        "devAlertDown": safe_int("NEWDEV_devAlertDown"),
+        "devPresentLastScan": safe_int("NEWDEV_devPresentLastScan"),
+        "devIsArchived": safe_int("NEWDEV_devIsArchived"),
+        "devIsNew": safe_int("NEWDEV_devIsNew"),
+        "devSkipRepeated": safe_int("NEWDEV_devSkipRepeated"),
+        "devScan": safe_int("NEWDEV_devScan"),
+        "devOwner": f"'{sanitize_SQL_input(get_setting_value('NEWDEV_devOwner'))}'",
+        "devFavorite": safe_int("NEWDEV_devFavorite"),
+        "devGroup": f"'{sanitize_SQL_input(get_setting_value('NEWDEV_devGroup'))}'",
+        "devComments": f"'{sanitize_SQL_input(get_setting_value('NEWDEV_devComments'))}'",
+        "devLogEvents": safe_int("NEWDEV_devLogEvents"),
+        "devLocation": f"'{sanitize_SQL_input(get_setting_value('NEWDEV_devLocation'))}'",
+        "devCustomProps": f"'{sanitize_SQL_input(get_setting_value('NEWDEV_devCustomProps'))}'",
+        "devParentRelType": f"'{sanitize_SQL_input(get_setting_value('NEWDEV_devParentRelType'))}'",
+        "devReqNicsOnline": safe_int("NEWDEV_devReqNicsOnline"),
+        "devStaticIP": 0,
+    }
 
-    # Two variants of the same defaults, differing only in the alert-related
-    # leading two fields - devAlertDown/devAlertEvents are seeded to 0 instead
-    # of the NEWDEV_* globals when this MAC is quiet, so Down/Disconnected
-    # notifications are suppressed for the device's whole lifecycle "for free"
-    # through the existing devAlertDown/devAlertEvents gates in insert_events(),
-    # without needing an ongoing per-cycle re-classification (creation-time-only
-    # "quiet", not an import-owned ongoing policy - see the PRD's decision on this).
-    newDevDefaults_normal = f"""{safe_int("NEWDEV_devAlertEvents")},
-                        {safe_int("NEWDEV_devAlertDown")},
-                        {safe_int("NEWDEV_devPresentLastScan")},
-                        {safe_int("NEWDEV_devIsArchived")},
-                        {safe_int("NEWDEV_devIsNew")},
-                        {safe_int("NEWDEV_devSkipRepeated")},
-                        {safe_int("NEWDEV_devScan")},
-                        '{sanitize_SQL_input(get_setting_value("NEWDEV_devOwner"))}',
-                        {safe_int("NEWDEV_devFavorite")},
-                        '{sanitize_SQL_input(get_setting_value("NEWDEV_devGroup"))}',
-                        '{sanitize_SQL_input(get_setting_value("NEWDEV_devComments"))}',
-                        {safe_int("NEWDEV_devLogEvents")},
-                        '{sanitize_SQL_input(get_setting_value("NEWDEV_devLocation"))}',
-                        '{sanitize_SQL_input(get_setting_value("NEWDEV_devCustomProps"))}',
-                        '{sanitize_SQL_input(get_setting_value("NEWDEV_devParentRelType"))}',
-                        {safe_int("NEWDEV_devReqNicsOnline")}
-                        """
-
-    newDevDefaults_quiet = f"""0,
-                        0,
-                        {safe_int("NEWDEV_devPresentLastScan")},
-                        {safe_int("NEWDEV_devIsArchived")},
-                        {safe_int("NEWDEV_devIsNew")},
-                        {safe_int("NEWDEV_devSkipRepeated")},
-                        {safe_int("NEWDEV_devScan")},
-                        '{sanitize_SQL_input(get_setting_value("NEWDEV_devOwner"))}',
-                        {safe_int("NEWDEV_devFavorite")},
-                        '{sanitize_SQL_input(get_setting_value("NEWDEV_devGroup"))}',
-                        '{sanitize_SQL_input(get_setting_value("NEWDEV_devComments"))}',
-                        {safe_int("NEWDEV_devLogEvents")},
-                        '{sanitize_SQL_input(get_setting_value("NEWDEV_devLocation"))}',
-                        '{sanitize_SQL_input(get_setting_value("NEWDEV_devCustomProps"))}',
-                        '{sanitize_SQL_input(get_setting_value("NEWDEV_devParentRelType"))}',
-                        {safe_int("NEWDEV_devReqNicsOnline")}
-                        """
+    # A quiet MAC is seeded with devAlertDown/devAlertEvents = 0 instead of the
+    # NEWDEV_* globals, so Down/Disconnected notifications are suppressed for the
+    # device's whole lifecycle through the existing devAlertDown/devAlertEvents
+    # gates in insert_events(), with no per-cycle re-classification
+    # (creation-time-only, not an import-owned ongoing policy).
+    quiet_defaults = {"devAlertEvents": 0, "devAlertDown": 0}
 
     # Most-restrictive-wins across every row for a MAC, one GROUP BY pass -
     # matches the aggregate used for the "New Device" Events insert above.
@@ -830,6 +831,8 @@ def create_new_devices(db):
             HAVING SUM(CASE WHEN scanNotificationMode = 'quiet' THEN 1 ELSE 0 END) > 0
         """).fetchall()
     }
+
+    flag_overrides_by_mac = _collect_flag_overrides(sql)
 
     # Fetch data from CurrentScan skipping ignored devices by IP and MAC.
     # scanCreatesDevice = 1 filter is most-permissive-wins: a MAC with at
@@ -878,9 +881,15 @@ def create_new_devices(db):
             scanType,
         ) = row
 
-        newDevDefaults = (
-            newDevDefaults_quiet if scanMac.lower() in quiet_macs else newDevDefaults_normal
-        )
+        mac_key = scanMac.lower()
+        quiet_override = quiet_defaults if mac_key in quiet_macs else {}
+        new_dev_values = {
+            **base_defaults,
+            **quiet_override,
+            **flag_overrides_by_mac.get(mac_key, {}),
+        }
+        newDevColumns = ", ".join(new_dev_values)
+        newDevDefaults = ", ".join(str(value) for value in new_dev_values.values())
 
         # Preserve raw values to determine source attribution
         raw_name = str(scanName).strip() if scanName else ""

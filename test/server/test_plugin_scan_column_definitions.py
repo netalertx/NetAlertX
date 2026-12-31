@@ -92,6 +92,43 @@ class TestNotSuppliedImportBehaviorValues:
         assert _resolve_target_values("TST", column, [{"column": column}], event, set()) == [""]
 
 
+NEW_FLAG_COLUMNS = [
+    ("favorite", "scanFavorite"),
+    ("staticIP", "scanStaticIP"),
+    ("isNew", "scanIsNew"),
+    ("isArchived", "scanIsArchived"),
+]
+
+
+@pytest.mark.parametrize("attribute,column", NEW_FLAG_COLUMNS)
+class TestNewDeviceFlagValues:
+    """The four new-device flag columns are nullable, with no default to substitute.
+
+    A not-supplied value must reach the INSERT as SQL NULL (meaning "use the
+    NEWDEV_* setting"), never the text "null", which fails the column's CHECK
+    and makes "INSERT OR IGNORE" drop the whole row. Unlike the import-behavior
+    columns, "" counts as not supplied too: there is no legacy semantics to
+    preserve for a column that did not exist before.
+    """
+
+    def _resolve(self, attribute, column, value):
+        event = _event(**{attribute: value})
+        return _resolve_target_values("TST", column, [{"column": column}], event, set())
+
+    @pytest.mark.parametrize("not_supplied", ["null", ""])
+    def test_not_supplied_value_becomes_sql_null(self, attribute, column, not_supplied):
+        assert self._resolve(attribute, column, not_supplied) == [None]
+
+    @pytest.mark.parametrize("value", ["1", "0"])
+    def test_supplied_value_is_kept(self, attribute, column, value):
+        assert self._resolve(attribute, column, value) == [value]
+
+    def test_dedicated_and_legacy_conflict_still_resolves_to_one_value(self, attribute, column):
+        legacy = {"column": "helpVal1", "mapped_to_column": column}
+        event = _event(**{attribute: "null"}, helpVal1="1")
+        assert _resolve_target_values("TST", column, [legacy, {"column": column}], event, set()) == ["1"]
+
+
 class TestLegacyImportBehaviorMapping:
     """An import-behavior column fed only by a legacy helpVal slot keeps its pre-ScanFields semantics.
 

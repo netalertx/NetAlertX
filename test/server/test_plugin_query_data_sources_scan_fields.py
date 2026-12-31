@@ -2,10 +2,11 @@
 Tests for the rows execute_plugin() builds from the "app-db-query" and
 "sqlite-db-query" data sources.
 
-A query row has 9, 13 or 27 columns (27 = the 13 plus the fourteen ScanFields
-values, in SCAN_FIELDS_NAMES order), the same shapes a script plugin may print.
-Whatever the length, the event tuple handed on to process_plugin_events() must
-be one plugin_object_class can read: 19 base values, then the 14 scan values.
+A query row has 9, 13, 27 or 31 columns (27 = the 13 plus the fourteen original
+ScanFields values, 31 = the 13 plus all eighteen, in SCAN_FIELDS_NAMES order),
+the same shapes a script plugin may print. Whatever the length, the event tuple
+handed on to process_plugin_events() must be one plugin_object_class can read:
+19 base values, then the 18 scan values.
 """
 
 import os
@@ -29,6 +30,11 @@ from db_test_helpers import (  # noqa: E402
 
 PREFIX = "TESTQRY"
 SCAN_COUNT = len(SCAN_FIELDS_NAMES)
+
+ORIGINAL_SCAN_COUNT = 14
+ORIGINAL_SCAN_VALUES = [f"scan-{name}" for name in SCAN_FIELDS_NAMES[:ORIGINAL_SCAN_COUNT]]
+NEW_FLAG_VALUES = ["1", "0", "null", "1"]
+FULL_SCAN_VALUES = ORIGINAL_SCAN_VALUES + NEW_FLAG_VALUES
 
 
 class _FakeSql:
@@ -92,7 +98,7 @@ class TestQueryRowShapes:
         assert event[15:19] == tuple(_HELP_VALUES)
         assert event[19:] == ("null",) * SCAN_COUNT
 
-    def test_twentyseven_column_row_keeps_helpers_and_scan_values(self, captured, data_source):
+    def test_full_scan_row_keeps_helpers_and_scan_values(self, captured, data_source):
         (event,) = captured(data_source, [_BASE_ROW + _HELP_VALUES + _SCAN_VALUES])
         assert len(event) == 19 + SCAN_COUNT
         assert event[15:19] == tuple(_HELP_VALUES)
@@ -104,9 +110,20 @@ class TestQueryRowShapes:
         for name, value in zip(SCAN_FIELDS_NAMES, _SCAN_VALUES):
             assert getattr(obj, name) == value
 
-    @pytest.mark.parametrize("bad_length", [8, 10, 12, 14, 26, 28])
+    def test_thirtyone_column_row_accepted_with_new_flag_values(self, captured, data_source):
+        (event,) = captured(data_source, [_BASE_ROW + _HELP_VALUES + FULL_SCAN_VALUES])
+        assert len(event) == 19 + 18
+        assert event[19:] == tuple(FULL_SCAN_VALUES)
+
+    def test_twentyseven_column_row_still_accepted_and_pads_four_nulls(self, captured, data_source):
+        (event,) = captured(data_source, [_BASE_ROW + _HELP_VALUES + ORIGINAL_SCAN_VALUES])
+        assert len(event) == 19 + 18
+        assert event[19:19 + ORIGINAL_SCAN_COUNT] == tuple(ORIGINAL_SCAN_VALUES)
+        assert event[19 + ORIGINAL_SCAN_COUNT:] == ("null",) * 4
+
+    @pytest.mark.parametrize("bad_length", [8, 10, 12, 14, 26, 28, 29, 30, 32])
     def test_row_with_any_other_length_is_skipped(self, captured, data_source, bad_length):
-        row = (_BASE_ROW + _HELP_VALUES + _SCAN_VALUES + ["x"])[:bad_length]
+        row = (_BASE_ROW + _HELP_VALUES + FULL_SCAN_VALUES + ["x"])[:bad_length]
         assert captured(data_source, [row]) == []
 
     @pytest.mark.parametrize("primary_id", ["", "null"])

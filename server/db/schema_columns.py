@@ -127,6 +127,10 @@ PLUGINS_COLUMN_SPEC = (
     ("scanLastConnection", "TEXT", ""),
     ("scanLastQuery", "TEXT", ""),
     ("scanSyncHubNode", "TEXT", ""),
+    ("scanFavorite", "TEXT", ""),
+    ("scanStaticIP", "TEXT", ""),
+    ("scanIsNew", "TEXT", ""),
+    ("scanIsArchived", "TEXT", ""),
 )
 
 PLUGINS_COLUMNS = {name: column_type for name, column_type, _ in PLUGINS_COLUMN_SPEC}

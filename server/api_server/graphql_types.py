@@ -222,6 +222,10 @@ class PluginEntry(ObjectType):
     scanLastConnection   = String(description="ScanFields last connection")
     scanLastQuery        = String(description="ScanFields last query")
     scanSyncHubNode      = String(description="ScanFields sync hub node")
+    scanFavorite         = String(description="ScanFields favorite at device creation")
+    scanStaticIP         = String(description="ScanFields static IP at device creation")
+    scanIsNew            = String(description="ScanFields new-device flag at device creation")
+    scanIsArchived       = String(description="ScanFields archived at device creation")
 
 
 class PluginsObjectsResult(ObjectType):
