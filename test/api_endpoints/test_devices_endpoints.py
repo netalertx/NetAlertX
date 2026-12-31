@@ -322,7 +322,8 @@ def test_search_devices_by_vendor(client, api_token):
     endpoint description says. The names and the vendor are unique to this
     test, so the result doesn't depend on what else is in the DB."""
     macs = [f"aa:bb:cc:dd:a1:0{i}" for i in (1, 2, 3)]
-    for i, mac in enumerate(macs, start=1):
+    # Created in reverse, so devMac order isn't the order of insertion.
+    for i, mac in enumerate(reversed(macs), start=1):
         create_dummy(client, api_token, mac, devName=f"srch-vendor-cam-{i}", devVendor="Srchvendor Labs")
 
     try:
@@ -343,7 +344,8 @@ def test_search_devices_limit(client, api_token):
     """`limit` must cap the result, taking the first matches in devMac
     order, and out-of-range values must be rejected, not clamped."""
     macs = [f"aa:bb:cc:dd:a2:0{i}" for i in (1, 2, 3)]
-    for i, mac in enumerate(macs, start=1):
+    # Created in reverse, so devMac order isn't the order of insertion.
+    for i, mac in enumerate(reversed(macs), start=1):
         create_dummy(client, api_token, mac, devName=f"srch-limit-cam-{i}")
 
     try:
@@ -365,7 +367,8 @@ def test_search_devices_default_limit(client, api_token):
     """Without `limit`, a search returns at most the 50 devices the request
     schema gives as its default."""
     macs = [f"aa:bb:cc:dd:a3:{i:02x}" for i in range(51)]
-    for mac in macs:
+    # Created in reverse, so devMac order isn't the order of insertion.
+    for mac in reversed(macs):
         create_dummy(client, api_token, mac, devName="srch-default-cam")
 
     try:
