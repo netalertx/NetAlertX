@@ -1,6 +1,7 @@
 import sys
 import sqlite3
 import os
+from contextlib import contextmanager
 
 # Register NetAlertX directories
 INSTALL_PATH = os.getenv("NETALERTX_APP", "/app")
@@ -9,6 +10,26 @@ sys.path.extend([f"{INSTALL_PATH}/server"])
 from helper import if_byte_then_to_str, get_setting_value  # noqa: E402 [flake8 lint suppression]
 from logger import mylog  # noqa: E402 [flake8 lint suppression]
 from const import NULL_EQUIVALENTS_SQL  # noqa: E402 [flake8 lint suppression]
+
+
+@contextmanager
+def write_transaction(conn):
+    """Batch writes in autocommit mode without committing a caller's transaction."""
+    nested = conn.in_transaction
+    conn.execute("SAVEPOINT write_batch" if nested else "BEGIN IMMEDIATE")
+    try:
+        yield
+        if nested:
+            conn.execute("RELEASE write_batch")
+        else:
+            conn.commit()
+    except BaseException:
+        if not nested:
+            conn.rollback()
+        elif conn.in_transaction:
+            conn.execute("ROLLBACK TO write_batch")
+            conn.execute("RELEASE write_batch")
+        raise
 
 
 def get_device_conditions():

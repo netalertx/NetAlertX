@@ -43,6 +43,7 @@ plugin_objects = Plugin_Objects(RESULT_FILE)
 
 
 def main():
+    """Read the plugin settings, collect device data and write it to the plugin result file."""
     mylog('verbose', [f'[{pluginName}] In script'])
 
     # Retrieve configuration settings
@@ -90,7 +91,9 @@ def main():
                 #
                 # Optional dedicated CurrentScan fields (name, vendor, type, presence, createsDevice,
                 # notificationMode, site, parentMAC, parentPort, ssid, vlan, lastConnection, lastQuery,
-                # syncHubNode). Set only what you have - anything left out stays 'null' (not supplied).
+                # syncHubNode) and the creation-time flags (favorite, staticIP, isNew, isArchived - applied
+                # only when the device is first created). Set only what you have - anything left out stays
+                # 'null' (not supplied).
                 # Add a comma after foreignKey above when enabling it. Docs:
                 # https://docs.netalertx.com/PLUGINS_DEV_DATA_CONTRACT
                 # scan_fields = ScanFields(name=device['hostname'], vendor=device['vendor'], presence=True),

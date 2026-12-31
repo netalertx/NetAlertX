@@ -8,7 +8,7 @@ Import from any test subdirectory with:
     from db_test_helpers import make_db, insert_device, minutes_ago, DummyDB, down_event_macs, make_device_dict, sync_insert_devices
     from db_test_helpers import make_current_scan_dict, insert_current_scan_row_from_dict
     from db_test_helpers import make_plugin_db, make_plugin_dict, make_plugin_event_row, seed_plugin_object, plugin_history_rows, plugin_objects_rows, PluginFakeDB
-    from db_test_helpers import make_history_db
+    from db_test_helpers import make_history_db, make_app_db
     from db_test_helpers import APP_SQL_PATH, no_report_on, PLUGIN_RESULT_BASE_ROW, PLUGIN_RESULT_HELP_VALUES, PLUGIN_RESULT_SCAN_VALUES
 """
 
@@ -48,7 +48,7 @@ CREATE_DEVICES = """
         devPrimaryIPv6         TEXT,
         devVlan                TEXT,
         devForceStatus         TEXT,
-        devStaticIP            TEXT,
+        devStaticIP            BOOLEAN DEFAULT (0) NOT NULL CHECK (devStaticIP IN (0, 1)),
         devScan                INTEGER DEFAULT 1,
         devLogEvents           INTEGER DEFAULT 1,
         devAlertEvents         INTEGER DEFAULT 1,
@@ -115,7 +115,11 @@ CREATE_CURRENT_SCAN = """
         scanType             TEXT,
         scanCreatesDevice    INTEGER NOT NULL DEFAULT 1,
         scanNotificationMode TEXT NOT NULL DEFAULT 'normal',
-        scanPresence         INTEGER NOT NULL DEFAULT 1 CHECK (scanPresence IN (0, 1))
+        scanPresence         INTEGER NOT NULL DEFAULT 1 CHECK (scanPresence IN (0, 1)),
+        scanFavorite         BOOLEAN CHECK (scanFavorite IN (0, 1)),
+        scanStaticIP         BOOLEAN CHECK (scanStaticIP IN (0, 1)),
+        scanIsNew            BOOLEAN CHECK (scanIsNew IN (0, 1)),
+        scanIsArchived       BOOLEAN CHECK (scanIsArchived IN (0, 1))
     )
 """
 
@@ -242,6 +246,19 @@ def make_history_db(dev_hist_days: int = 14,
     conn.commit()
     ensure_deviceshistory_triggers(cur)
     conn.commit()
+    return conn
+
+
+def make_app_db(path: str) -> sqlite3.Connection:
+    """
+    Create a database file with the real schema from app.sql and return a connection.
+
+    For tests that depend on the real constraints, or on code that opens the
+    database by its path.
+    """
+    conn = sqlite3.connect(path)
+    with open(APP_SQL_PATH, encoding="utf-8") as f:
+        conn.executescript(f.read())
     return conn
 
 
@@ -379,7 +396,7 @@ def make_device_dict(mac: str = "aa:bb:cc:dd:ee:ff", **overrides) -> dict:
         "devPrimaryIPv6":         "",
         "devVlan":                "",
         "devForceStatus":         "",
-        "devStaticIP":            "",
+        "devStaticIP":            0,
         "devScan":                1,
         "devLogEvents":           1,
         "devAlertEvents":         1,
@@ -643,7 +660,7 @@ class DummyDB:
 # test/db/test_plugins_tables_scan_columns.py).
 APP_SQL_PATH = os.path.join(os.path.dirname(__file__), "..", "server", "db", "schema", "app.sql")
 
-# Shared row-shape fixtures for the 9/13/27-column contract execute_plugin()
+# Shared row-shape fixtures for the 9/13/27/31-column contract execute_plugin()
 # parses from both a script's result file and an app-db-query/sqlite-db-query
 # result set - used by test/server/test_plugin_script_result_scan_fields.py
 # and test_plugin_query_data_sources_scan_fields.py, which exercise the same

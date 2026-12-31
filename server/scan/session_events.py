@@ -15,7 +15,7 @@ from scan.device_handling import (
 )
 from helper import get_setting_value
 from scan.presence import current_scan_presence_condition, nic_derived_presence_condition
-from db.db_helper import print_table_schema, get_device_condition_clause
+from db.db_helper import print_table_schema, get_device_condition_clause, write_transaction
 from db.plugin_field_views import get_plugin_columns_for_field
 from utils.datetime_utils import timeNowUTC
 from logger import mylog, Logger
@@ -213,19 +213,33 @@ def pair_sessions_events(db):
 
 # -------------------------------------------------------------------------------
 def create_sessions_snapshot(db):
-    sql = db.sql  # TO-DO
-
-    # Clean sessions snapshot
-    mylog("debug", "[Sessions Snapshot] - 1 Clean")
-    sql.execute("DELETE FROM SESSIONS")
-
-    # Insert sessions
-    mylog("debug", "[Sessions Snapshot] - 2 Insert")
-    sql.execute("""INSERT INTO Sessions
-                    SELECT * FROM Convert_Events_to_Sessions""")
+    sql = db.sql
+    # Keep one matching row per session so unchanged history and its indexes
+    # stay out of the WAL. Open and unpaired sessions have NULL endpoints.
+    with write_transaction(sql.connection):
+        sql.execute("""CREATE TEMP TABLE session_snapshot AS
+                       SELECT e.*, (
+                           SELECT s.rowid FROM Sessions AS s
+                           WHERE s.sesMac IS e.eveMac
+                             AND s.sesDateTimeConnection IS e.eveDateTimeConnection
+                             AND s.sesDateTimeDisconnection IS e.eveDateTimeDisconnection
+                             AND s.sesStillConnected IS e.eveStillConnected
+                             AND s.sesIp IS e.eveIp
+                             AND s.sesEventTypeConnection IS e.eveEventTypeConnection
+                             AND s.sesEventTypeDisconnection IS e.eveEventTypeDisconnection
+                             AND s.sesAdditionalInfo IS e.eveAdditionalInfo
+                       ) AS existing_rowid
+                       FROM Convert_Events_to_Sessions AS e""")
+        sql.execute("""DELETE FROM Sessions WHERE rowid NOT IN (
+                           SELECT existing_rowid FROM session_snapshot WHERE existing_rowid IS NOT NULL
+                       )""")
+        sql.execute("""INSERT INTO Sessions
+                       SELECT eveMac, eveIp, eveEventTypeConnection, eveDateTimeConnection,
+                              eveEventTypeDisconnection, eveDateTimeDisconnection, eveStillConnected, eveAdditionalInfo
+                       FROM session_snapshot WHERE existing_rowid IS NULL""")
+        sql.execute("DROP TABLE temp.session_snapshot")
 
     mylog("debug", "[Sessions Snapshot] Sessions end")
-    db.commitDB()
 
 
 # -------------------------------------------------------------------------------

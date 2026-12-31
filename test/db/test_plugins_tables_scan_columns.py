@@ -1,5 +1,5 @@
 """
-Tests for the fourteen ScanFields columns on Plugins_Objects, Plugins_Events
+Tests for the eighteen ScanFields columns on Plugins_Objects, Plugins_Events
 and Plugins_History.
 
 - The columns are named after the CurrentScan column they feed (scanName, ...).
@@ -19,7 +19,7 @@ INSTALL_PATH = os.getenv("NETALERTX_APP", "/app")
 sys.path.extend([f"{INSTALL_PATH}/server/plugins", f"{INSTALL_PATH}/server"])
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from db.db_upgrade import ensure_plugins_tables  # noqa: E402
+from db.db_upgrade import ensure_CurrentScan, ensure_plugins_tables  # noqa: E402
 from db.schema_columns import TABLE_COLUMNS  # noqa: E402
 from db_test_helpers import (  # noqa: E402
     APP_SQL_PATH as _APP_SQL_PATH,
@@ -43,6 +43,7 @@ from plugin_helper import (  # noqa: E402
 
 PLUGIN_TABLES = ("Plugins_Objects", "Plugins_Events", "Plugins_History")
 PREFIX = "TESTPLG"
+NEW_FLAG_COLUMNS = ("scanFavorite", "scanStaticIP", "scanIsNew", "scanIsArchived")
 
 _BASE_COLUMNS_BEFORE_SCAN_FIELDS = (
     '"index" INTEGER, plugin TEXT NOT NULL, objectPrimaryId TEXT NOT NULL, '
@@ -104,6 +105,69 @@ class TestColumnNames:
     def test_schema_registry_lists_the_same_scan_columns(self, table):
         registered = [c for c in TABLE_COLUMNS[table] if c.startswith("scan")]
         assert registered == list(SCAN_FIELDS_DB_COLUMNS)
+
+
+class TestNewDeviceFlagColumns:
+    """scanFavorite / scanStaticIP / scanIsNew / scanIsArchived: nullable, 0/1-checked, no default."""
+
+    @pytest.fixture
+    def currentscan_conn(self):
+        """In-memory DB whose CurrentScan was created by ensure_CurrentScan()."""
+        conn = sqlite3.connect(":memory:")
+        assert ensure_CurrentScan(conn.cursor())
+        yield conn
+        conn.close()
+
+    def test_new_columns_are_the_last_four_scan_field_columns(self):
+        assert SCAN_FIELDS_DB_COLUMNS[-4:] == NEW_FLAG_COLUMNS
+
+    @pytest.mark.parametrize("table", PLUGIN_TABLES)
+    def test_plugins_tables_have_the_new_columns(self, fresh_conn, table):
+        assert set(NEW_FLAG_COLUMNS) <= set(_column_names(fresh_conn, table))
+
+    def test_app_sql_currentscan_has_the_new_columns(self):
+        conn = sqlite3.connect(":memory:")
+        conn.executescript(open(_APP_SQL_PATH).read())
+        columns = set(_column_names(conn, "CurrentScan"))
+        conn.close()
+        assert set(NEW_FLAG_COLUMNS) <= columns
+
+    def test_ensure_currentscan_has_the_new_columns(self, currentscan_conn):
+        assert set(NEW_FLAG_COLUMNS) <= set(_column_names(currentscan_conn, "CurrentScan"))
+
+    def test_omitted_flags_store_null_not_a_default(self, currentscan_conn):
+        currentscan_conn.execute(
+            "INSERT INTO CurrentScan (scanMac, scanLastIP) VALUES ('aa:bb:cc:dd:ee:01', '10.0.0.1')"
+        )
+        row = currentscan_conn.execute(
+            "SELECT scanFavorite, scanStaticIP, scanIsNew, scanIsArchived FROM CurrentScan"
+        ).fetchone()
+        assert row == (None, None, None, None)
+
+    @pytest.mark.parametrize("column", NEW_FLAG_COLUMNS)
+    def test_value_other_than_0_or_1_is_rejected(self, currentscan_conn, column):
+        cur = currentscan_conn.cursor()
+        cur.execute(
+            f"INSERT OR IGNORE INTO CurrentScan (scanMac, scanLastIP, {column}) VALUES ('aa:bb:cc:dd:ee:01', '10.0.0.1', 2)"
+        )
+        assert cur.rowcount == 0
+
+    @pytest.mark.parametrize("column", NEW_FLAG_COLUMNS)
+    @pytest.mark.parametrize("value", [0, 1])
+    def test_0_and_1_are_accepted(self, currentscan_conn, column, value):
+        currentscan_conn.execute(
+            f"INSERT INTO CurrentScan (scanMac, scanLastIP, {column}) VALUES ('aa:bb:cc:dd:ee:01', '10.0.0.1', {value})"
+        )
+        stored = currentscan_conn.execute(f"SELECT {column} FROM CurrentScan").fetchone()[0]
+        assert stored == value
+
+    def test_existing_plugins_objects_rows_read_null_after_backfill(self, upgraded_conn):
+        seed_plugin_object(upgraded_conn.cursor(), PREFIX, "device_A")
+        upgraded_conn.commit()
+        assert ensure_plugins_tables(upgraded_conn.cursor())
+        columns = ", ".join(NEW_FLAG_COLUMNS)
+        rows = upgraded_conn.execute(f"SELECT {columns} FROM Plugins_Objects").fetchall()
+        assert rows == [(None, None, None, None)]
 
 
 class TestColumnOrder:
