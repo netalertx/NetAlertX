@@ -19,7 +19,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
     if ($file) {
         // Define the folder where files are located
         $configRoot = getenv('NETALERTX_CONFIG') ?: '/data/config';
-        $filePath = rtrim($configRoot, '/') . "/" . basename($file);
+        $requestedFile = basename($file);
+        $filePath = rtrim($configRoot, '/') . "/" . $requestedFile;
+
+        // Filenames that must never be served through this generic config-file
+        // reader, even though they live in the same directory as app.conf.
+        // auth_session_secret signs every browser session cookie
+        // (server/auth/session.py) - unlike app.conf's own API_TOKEN, knowing
+        // it lets an authenticated caller forge admin sessions that keep
+        // working after API_TOKEN is rotated, since session validation never
+        // consults API_TOKEN at all.
+        $blockedConfigFiles = ['auth_session_secret'];
+
+        if (in_array($requestedFile, $blockedConfigFiles, true)) {
+            http_response_code(403);
+            header('Content-Type: application/json');
+            echo json_encode(["error" => "Access to this file is not permitted"]);
+            exit;
+        }
 
         // Check if the file exists and is readable
         if (file_exists($filePath) && is_readable($filePath)) {

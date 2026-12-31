@@ -16,10 +16,10 @@ Two independent checks:
 2. Content drift (CONTENT_MATCH_GROUPS only): the groups the skills index
    explicitly documents as "All three cover [the same things]" should have
    byte-identical bodies (frontmatter excluded - `name`/`description` are
-   allowed to differ per assistant). `settings`/`settings-management`,
-   `mcp-activation`, `project-navigation`, and the three devcontainer-
-   management targets are deliberately NOT in this list - the skills index
-   documents them as intentionally different in depth/scope, not drifted.
+   allowed to differ per assistant). `mcp-activation`, `project-navigation`,
+   and the three devcontainer-management targets are deliberately NOT in
+   this list - the skills index documents them as intentionally different
+   in depth/scope, not drifted.
 
 Exit non-zero (but the CI step calling this is non-blocking) when either
 check finds something.
@@ -46,7 +46,9 @@ GROUPS = [
     [".gemini/skills/skill-hygiene/SKILL.md", ".github/skills/skill-hygiene/SKILL.md", ".claude/skills/skill-hygiene/SKILL.md"],
     [".gemini/skills/plugin-review/SKILL.md", ".github/skills/plugin-review/SKILL.md", ".claude/skills/plugin-review/SKILL.md"],
     [".gemini/skills/install-scripts/SKILL.md", ".github/skills/install-scripts/SKILL.md", ".claude/skills/install-scripts/SKILL.md"],
-    [".gemini/skills/settings/SKILL.md", ".github/skills/settings-management/SKILL.md"],
+    [".gemini/skills/settings-management/SKILL.md", ".github/skills/settings-management/SKILL.md", ".claude/skills/settings-management/SKILL.md"],
+    [".gemini/skills/authentication/SKILL.md", ".github/skills/authentication/SKILL.md", ".claude/skills/authentication/SKILL.md"],
+    [".gemini/skills/security-review/SKILL.md", ".github/skills/security-review/SKILL.md", ".claude/skills/security-review/SKILL.md"],
     [".gemini/skills/mcp-activation/SKILL.md", ".github/skills/mcp-activation/SKILL.md"],
     [".gemini/skills/project-navigation/SKILL.md", ".github/skills/project-navigation/SKILL.md"],
     [".gemini/skills/logging-standards/SKILL.md", ".github/skills/logging-standards/SKILL.md"],
@@ -60,9 +62,9 @@ GROUPS = [
 # Subset of GROUPS (by first-member path) the skills index documents as
 # covering identical content across every member - everything else in
 # GROUPS is documented there as intentionally different in depth/scope
-# (settings, mcp-activation, project-navigation) or intentionally partial
-# (the three devcontainer-management targets, each covering only part of
-# the Gemini file).
+# (mcp-activation, project-navigation) or intentionally partial (the three
+# devcontainer-management targets, each covering only part of the Gemini
+# file).
 CONTENT_MATCH_GROUP_KEYS = {
     ".gemini/skills/plugin-development/plugin-skill.md",
     ".gemini/skills/plugin-readme/plugin-readme-skill.md",
@@ -79,6 +81,9 @@ CONTENT_MATCH_GROUP_KEYS = {
     ".gemini/skills/logging-standards/SKILL.md",
     ".gemini/skills/phased-migration/SKILL.md",
     ".gemini/skills/dry-review/SKILL.md",
+    ".gemini/skills/settings-management/SKILL.md",
+    ".gemini/skills/authentication/SKILL.md",
+    ".gemini/skills/security-review/SKILL.md",
 }
 
 

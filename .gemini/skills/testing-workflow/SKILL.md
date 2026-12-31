@@ -4,9 +4,8 @@ description: Read before running tests. Detailed instructions for single, standa
 ---
 
 # Testing Workflow
-After code is developed, tests must be run to ensure the integrity of the final result.
 
-**Crucial:** Tests MUST be run inside the container to access the correct runtime environment (DB, Config, Dependencies).
+**Crucial:** Tests MUST be run inside the devcontainer to access the correct runtime environment (DB, config, dependencies).
 
 ## 0. Pre-requisites: Environment Check
 
@@ -16,97 +15,77 @@ Before running any tests, verify you are inside the development container:
 ls -d /workspaces/NetAlertX
 ```
 
-**IF** this directory does not exist, you are likely on the host machine. You **MUST** immediately activate the `devcontainer-management` skill to enter the container or run commands inside it.
+If this directory does not exist, you are likely on the host machine - load the `devcontainer-management` skill (Gemini) or `devcontainer-services`/`devcontainer-setup`/`devcontainer-configs` (Copilot) to enter the container or run commands inside it. Claude Code has no dedicated devcontainer skill - run the equivalent `docker exec`/compose commands directly instead.
 
-```text
-activate_skill("devcontainer-management")
+## 1. Check for Pre-Existing Failures First
+
+Before making any edits, run the baseline once - at the same scope you're about to work in (the full suite by default, or the narrower scope if the user asked for fast/specific tests) - and record the complete result, not just a tail of it: a baseline with more than 20 failure lines would otherwise lose the earlier ones, making it useless for a later full comparison.
+
+```bash
+cd /workspaces/NetAlertX; pytest test/ --tb=no -q > /tmp/baseline_failures.txt 2>&1; tail -20 /tmp/baseline_failures.txt
+# or, for a narrower request: pytest test/<path_to_test> --tb=no -q > /tmp/baseline_failures.txt 2>&1; tail -20 /tmp/baseline_failures.txt
 ```
 
-## 1. Full Test Suite (MANDATORY DEFAULT)
+The `tail -20` above is only for a quick glance at the moment you run it - `/tmp/baseline_failures.txt` keeps the full output available for comparison later. Compare failures after your change against that recorded baseline, not a fresh re-run - a working tree mid-edit can already contain your own changes, so re-running instead of comparing against what you recorded before touching anything risks mislabeling a regression you just introduced as "pre-existing." Do not fix pre-existing failures unless that is the explicit goal.
 
-Unless the user **explicitly** requests "fast" or "quick" tests, you **MUST** run the full test suite. **Do not** optimize for time. Comprehensive coverage is the priority over speed.
+## 2. Full Test Suite (default)
+
+Unless the user explicitly asks for "fast"/"quick" tests, run the full suite. Don't optimize for time - comprehensive coverage is the priority.
 
 ```bash
 cd /workspaces/NetAlertX; pytest test/
 ```
 
-## 2. Fast Unit Tests (Conditional)
+## 3. Fast Unit Tests (only when explicitly requested)
 
-**ONLY** use this if the user explicitly asks for "fast tests", "quick tests", or "unit tests only". This **excludes** slow tests marked with `docker` or `feature_complete`.
+Excludes tests marked `docker` or `feature_complete`:
 
 ```bash
 cd /workspaces/NetAlertX; pytest test/ -m 'not docker and not feature_complete'
 ```
 
-## 3. Running Specific Tests
-
-To run a specific file or folder:
+## 4. Running Specific Tests
 
 ```bash
 cd /workspaces/NetAlertX; pytest test/<path_to_test>
+# e.g. pytest test/api_endpoints/test_mcp_extended_endpoints.py
+# or a single test: pytest test/plugins/test_adguard_export.py::TestManagedNames::test_round_trip
 ```
-
-*Example:*
-```bash
-cd /workspaces/NetAlertX; pytest test/api_endpoints/test_mcp_extended_endpoints.py
-```
-
-## Authentication & Environment Reset
-
-Authentication tokens are required to perform certain operations such as manual testing or crafting expressions to work with the web APIs. After making code changes, you MUST reset the environment to ensure the new code is running and verify you have the latest `API_TOKEN`.
-
-1. **Reset Environment:** Run the setup script inside the container.
-   ```bash
-   bash /workspaces/NetAlertX/.devcontainer/scripts/setup.sh
-   ```
-2. **Wait for Stabilization:** Wait at least 5 seconds for services (nginx, python server, etc.) to start.
-   ```bash
-   sleep 5
-   ```
-3. **Obtain Token:** Retrieve the current token from the container.
-   ```bash
-   python3 -c "from helper import get_setting_value; print(get_setting_value('API_TOKEN'))"
-   ```
-
-The retrieved token MUST be used in all subsequent API or test calls requiring authentication.
-
-### Troubleshooting
-
-If tests fail with 403 Forbidden or empty tokens:
-1. Verify server is running and use the setup script (`/workspaces/NetAlertX/.devcontainer/scripts/setup.sh`) if required.
-2. Verify `app.conf` inside the container: `cat /data/config/app.conf`
-
-## Check for Pre-Existing Failures
-
-Before attributing failures to your changes, check what was already broken:
-
-```bash
-cd /workspaces/NetAlertX; pytest test/ --tb=no -q 2>&1 | tail -20
-```
-
-Do not fix pre-existing failures unless that is the explicit goal.
 
 ## PYTHONPATH
 
-The test environment is pre-configured with:
-- `/app` — primary location where Python runs in production
-- `/app/server` — symlink to `/workspaces/NetAlertX/server`
-- `/app/server/plugins` — symlink to `/workspaces/NetAlertX/server/plugins`
-- `/opt/venv/lib/pythonX.Y/site-packages`
-- `/workspaces/NetAlertX/test`
-- `/workspaces/NetAlertX/server`
-- `/workspaces/NetAlertX`
-- `/usr/lib/pythonX.Y/site-packages`
+Pre-configured with:
+- `/app` - primary location where Python runs in production
+- `/app/server`, `/app/server/plugins` - symlinks to `/workspaces/NetAlertX/server[/plugins]`
+- `/opt/venv/lib/pythonX.Y/site-packages`, `/usr/lib/pythonX.Y/site-packages`
+- `/workspaces/NetAlertX`, `/workspaces/NetAlertX/server`, `/workspaces/NetAlertX/test`
+
+## Authentication & Environment Reset
+
+After making code changes, reset the environment to pick up the new code and get a fresh `API_TOKEN`:
+
+```bash
+bash /workspaces/NetAlertX/.devcontainer/scripts/setup.sh
+sleep 5   # let nginx/python server/etc. stabilize
+python3 -c "from helper import get_setting_value; print(get_setting_value('API_TOKEN'))"
+```
+
+Use the retrieved token for any subsequent authenticated API/test calls.
+
+### Troubleshooting 403 Forbidden / empty token
+
+1. Confirm the server is running; re-run `setup.sh` if needed.
+2. Verify config loaded: `cat "$NETALERTX_CONFIG/app.conf"` (defaults to `/data/config/app.conf`), or `get_setting_value("API_TOKEN")` returns non-empty.
 
 ## Docker Test Image
 
-If the Dockerfile or dependencies changed, rebuild the test image before running:
+If the Dockerfile or dependencies changed, rebuild before running tests:
 
 ```bash
 docker buildx build -t netalertx-test .
 ```
 
-Takes ~30 seconds; ~90 seconds if the venv stage changed.
+~30 seconds normally, ~90 seconds if the venv stage changed.
 
 ## Pitfall: `sys.modules` Stubbing Leaks Across Test Files
 
@@ -115,13 +94,13 @@ modules (`conf`, `helper`, `models.notification_instance`, etc.) via
 `sys.modules[name] = fake_module` so the plugin script can be imported standalone,
 outside the container. Because `sys.modules` is a single process-wide cache shared
 by the whole pytest session, a fake module inserted by one test file silently
-shadows the real module for every other test file collected afterwards — pytest
+shadows the real module for every other test file collected afterwards - pytest
 imports all test files during collection, before any test runs, so this can happen
 regardless of alphabetical/directory order.
 
 Symptom: `AttributeError: <module 'models.notification_instance'> does not have
 the attribute 'get_setting_value'` (or similar) in an unrelated test file, where
-the module repr has no `from '<path>'` suffix — a giveaway that a stub, not the
+the module repr has no `from '<path>'` suffix - a giveaway that a stub, not the
 real module, was resolved.
 
 Fix pattern: track which module names your stub actually inserted, and pop them

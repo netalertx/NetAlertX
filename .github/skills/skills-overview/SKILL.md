@@ -20,7 +20,9 @@ Skills with the same purpose exist in more than one, sometimes under different n
 | Topic | Copilot Skill | Gemini Skill | Claude Skill | Notes |
 |-------|--------------|--------------|--------------|-------|
 | Testing | `testing-workflow` | `testing-workflow` | `testing-workflow` | All three cover the full-suite-by-default rule, PYTHONPATH, auth/token retrieval, and the `sys.modules` stubbing pitfall |
-| Settings & config | `settings-management` | `settings` | — | Gemini version is more comprehensive (22-point guide + PR checklist); Copilot version covers `ccd()` and `get_setting_value()` usage |
+| Settings & config | `settings-management` | `settings-management` | `settings-management` | All three identical (same name, same body). Covers the full setting-authoring lifecycle plus `get_setting_value_fresh()`/`get_setting_values_fresh()` (`server/helper.py`) - when `use_cache=False` alone isn't fresh enough, the TOCTOU gap of reading several related settings independently, the `fallback_to_cache=False` option for security-critical comparisons, and the `APP_CONF_OVERRIDE`-vs-`CORS_ORIGINS`-env-var precedence a direct `app.conf` read can silently miss (the env var is checked separately by `cors_utils.py`, not by the fresh-read helpers themselves). |
+| Authentication | `authentication` | `authentication` | `authentication` | All three identical. API tokens (`API_TOKEN`) and 401/403 debugging for the Bearer path; the session-cookie path (`/api/auth/login`/`server/auth/session.py`), including that a session is bound to the SETPWD_enable_password/LDAP_enabled policy in effect at issuance - toggling either invalidates a session issued under the old policy almost immediately (reported as a routine expiry, not tampering), with two documented edge cases (a pre-existing session with no fingerprint; a policy changed back to its original combination before the session expires). |
+| Security review | `security-review` | `security-review` | `security-review` | All three identical. Adversarial-review brief for auth/session/CORS/settings-gating changes: 9 concrete bug classes mined from real findings in this codebase (TOCTOU on combined settings, `use_cache=False` not being fresh, override/env-var precedence dropped by a naive direct read, untyped raw override values, sessions not bound to their issuing policy, asymmetric checks between sibling endpoints, one credential reachable through another's trusted surface, shared-bucket rate limiting, comment-satisfiable tests), plus a live-verification/CONFIRMED-vs-SUSPECTED discipline. |
 | MCP activation | `mcp-activation` | `mcp-activation` | — | Copilot version covers VS Code window reload; Gemini version covers Gemini CLI session restart |
 | Project navigation | `project-navigation` | `project-navigation` | — | Copilot version has full path tables and env vars; Gemini version is a brief reference |
 | Plugin dev | `plugin-run-development` | `plugin-development` | `plugin-development` | All three cover data contract, phases, formats, the `RUN_TIMEOUT` kill-timer gotcha (`timeoutMultiplier`/`per_item_timeout()`), and a pre-PR pointer to the Conventions Checklist in `docs/PLUGINS_DEV.md` |
@@ -48,7 +50,6 @@ No Gemini equivalent yet:
 | Skill | Purpose |
 |-------|---------|
 | `api-development` | Creating REST API endpoints |
-| `authentication` | API tokens and 401/403 debugging |
 | `code-standards` | Coding conventions and style rules |
 | `database-reset` | Wipe and regenerate the database and config |
 | `docker-build` | Build Docker images for testing or production |

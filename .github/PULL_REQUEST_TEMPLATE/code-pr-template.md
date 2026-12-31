@@ -26,6 +26,22 @@ Please check the relevant option(s):
 
 ---
 
+## 🔎 Review
+
+<!-- Record the review result for this PR. Dimensions and tiers are defined in CLAUDE.md "Code conventions". Legend: Y checked, clean | F found an issue, fixed, re-verified | - not checked | n/a doesn't apply. Add a note for every F (what was found) and every - (why not checked). Say who reviewed: self / fresh subagent / /code-review ultra. -->
+
+| Dimension      | Result | Notes |
+|----------------|--------|-------|
+| Parity         |        |       |
+| Settings       |        |       |
+| DRY            |        |       |
+| Code standards |        |       |
+| Readability    |        |       |
+
+Reviewed by:
+
+---
+
 ## 📷 Screenshots or Logs (if applicable)
 
 <!-- Add screenshots, terminal output, logs, or anything that helps understand your change -->

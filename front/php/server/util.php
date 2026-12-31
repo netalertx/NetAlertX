@@ -185,13 +185,75 @@ function saveSettings()
   // Detect whether the frontend needs to block-wait for backend reload
   $requiresReloadWait = getReloadWaitRequired($decodedSettings);
 
-  // Open the file for writing without changing permissions
-  $file = fopen($fullConfPath, "w") or die("Unable to open file!");
-  fwrite($file, $txt);
-  fclose($file);
+  // Write to a temp file in the same directory, then rename() over the real
+  // path - rename() is atomic on the same filesystem, so a concurrent reader
+  // (server/helper.py's read_config_file(), called on every request that
+  // needs a fresh setting) only ever sees the complete old file or the
+  // complete new one, never an empty/truncated one. fopen($fullConfPath, "w")
+  // used to truncate the real file in place first, leaving a window where a
+  // concurrent read saw 0 bytes - a successful-but-empty parse, not a read
+  // failure, so it couldn't be told apart from a key that was simply never
+  // set.
+  $tmpPath = $fullConfPath . '.tmp-' . bin2hex(random_bytes(8));
+  $wroteAtomically = false;
+
+  if (writeFileFully($tmpPath, $txt, 0600)) {
+    $wroteAtomically = rename($tmpPath, $fullConfPath);
+  }
+  if (!$wroteAtomically) {
+    @unlink($tmpPath);
+  }
+
+  if (!$wroteAtomically) {
+    // Either the temp file couldn't be created/written in this config
+    // directory at all, or rename() failed - most likely with EBUSY,
+    // which Linux returns when $fullConfPath is itself a bind-mounted
+    // single file (docs/MIGRATION.md's "Example 2: Mapping files" pattern,
+    // still a supported layout) rather than a mounted directory: rename()
+    // requires relinking the destination's own directory entry, which the
+    // kernel refuses for an active mount point - confirmed live by
+    // reproducing it with a real bind mount before writing this fallback.
+    // Fall back to writing that mounted file's content directly, the same
+    // way every version before the atomic-write change did - this
+    // reintroduces that version's own TOCTOU window for this deployment
+    // shape specifically (an existing cost for it already, not a new
+    // regression), rather than breaking settings saves outright.
+    if (!writeFileFully($fullConfPath, $txt)) {
+      die("Unable to write file!");
+    }
+  }
 
   echo json_encode(['success' => true, 'requiresReloadWait' => $requiresReloadWait]);
 
+}
+
+// -------------------------------------------------------------------------------------------
+/**
+ * Write $txt to $path and return whether it was written completely and
+ * safely - not just whether fwrite()'s first call happened to return
+ * non-false. fwrite() can perform a short write (PHP's own docs note this
+ * is normally only observed on remote streams, but checking the returned
+ * byte count rather than assuming it matches is what actually verifies a
+ * complete write); fclose() can also report a deferred flush-to-disk
+ * failure that neither fwrite() nor fflush() surfaced. A caller passing a
+ * config file containing secrets (API_TOKEN, SETPWD_password) should
+ * also pass $mode so permissions are restricted immediately after
+ * creation, while the file is still empty, rather than after content -
+ * including those secrets - has already been written to it.
+ */
+function writeFileFully($path, $txt, $mode = null) {
+  $file = @fopen($path, "w");
+  if ($file === false) {
+    return false;
+  }
+  if ($mode !== null && !chmod($path, $mode)) {
+    fclose($file);
+    return false;
+  }
+  $bytesWritten = fwrite($file, $txt);
+  $flushedOk = $bytesWritten !== false && fflush($file);
+  $closedOk = fclose($file);
+  return $flushedOk && $bytesWritten === strlen($txt) && $closedOk;
 }
 
 // -------------------------------------------------------------------------------------------

@@ -11,6 +11,8 @@ from unittest.mock import patch
 INSTALL_PATH = os.getenv("NETALERTX_APP", "/app")
 sys.path.extend([f"{INSTALL_PATH}/server/plugins", f"{INSTALL_PATH}/server"])
 
+import conf  # noqa: E402
+import helper  # noqa: E402
 from helper import get_setting_value  # noqa: E402
 from auth import session as session_mod  # noqa: E402
 from api_server import api_server_start as api  # noqa: E402
@@ -94,6 +96,42 @@ def test_auth_ok(client, api_token):
     assert data is not None
     assert data.get("success") is True
     assert "successful" in data.get("message", "").lower()
+
+
+def test_auth_rejects_a_rotated_token_without_waiting_for_the_secondary_cache(client, api_token, monkeypatch):
+    """A just-rotated API_TOKEN must stop validating the old value immediately,
+    not after a cache-driven delay."""
+    # Isolated so this test's fake rotated token can't leak into
+    # SETTINGS_SECONDARYCACHE for the rest of the session - get_setting_value()
+    # writes to that cache unconditionally (even under use_cache=False), so
+    # restoring conf.mySettings alone at teardown isn't enough.
+    monkeypatch.setattr(helper, "SETTINGS_SECONDARYCACHE", {})
+
+    # Warm the cache with the current token, same as any ordinary request would.
+    client.get("/auth", headers=auth_headers(api_token))
+
+    rotated_token = api_token + "-rotated"
+    string_set_type = '{"dataType": "string", "elements": [{"elementType": "input", "elementOptions": [], "transformers": []}]}'
+    monkeypatch.setattr(
+        conf, "mySettings",
+        [("API_TOKEN", "config", "General", string_set_type, "", rotated_token, "", "", False)],
+    )
+
+    resp = client.get("/auth", headers=auth_headers(api_token))
+    assert resp.status_code == 403, "the old token must stop working the moment conf.mySettings carries the new one"
+
+    resp = client.get("/auth", headers=auth_headers(rotated_token))
+    assert resp.status_code == 200, "the newly rotated token must work immediately, not after a delay"
+
+
+def test_auth_rotation_test_does_not_leak_the_fake_token_into_the_cache(api_token):
+    """Regression guard for the isolation above: a cached (use_cache=True)
+    read of API_TOKEN, run after the rotation test elsewhere in this module,
+    must still resolve to the real token - not whatever this module's own
+    rotation test last wrote to SETTINGS_SECONDARYCACHE. The /auth endpoint
+    itself always reads with use_cache=False, so it can't detect this leak;
+    only a plain cached read (the vulnerable path) can."""
+    assert helper.get_setting_value("API_TOKEN") == api_token
 
 
 def test_auth_missing_token(client):

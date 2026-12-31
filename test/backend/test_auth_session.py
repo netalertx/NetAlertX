@@ -17,6 +17,7 @@ import os
 import stat
 import sys
 import threading
+from unittest.mock import patch
 
 import pytest
 
@@ -78,6 +79,28 @@ def isolated_secret(tmp_path, monkeypatch):
     load_session_secret(path=str(secret_path), force_reload=True)
     yield secret_path
     session_mod._session_secret = None
+
+
+@pytest.fixture(autouse=True)
+def stable_policy_fingerprint(monkeypatch):
+    """Pin get_setting_values_fresh() to a fixed, known answer by default,
+    regardless of fallback_to_cache.
+
+    create_session() calls it with the default fallback_to_cache=True;
+    validate_session() calls it with fallback_to_cache=False (see
+    _policy_fingerprint()/_policy_fingerprint_or_none()'s own docstrings
+    for why validation needs the no-fallback form). Both bind a session
+    to the protection policy in effect when it was issued - without
+    pinning this, every test calling create_session()/validate_session()
+    without caring about that would instead hit this devcontainer's own
+    real app.conf/app_conf_override.json, an unrelated and unstable
+    dependency for tests that aren't about policy binding at all. Tests
+    that *are* about it override this per-test.
+    """
+    monkeypatch.setattr(
+        session_mod, "get_setting_values_fresh",
+        lambda keys, defaults=None, use_cache=True, fallback_to_cache=True: {"SETPWD_enable_password": False, "LDAP_enabled": False},
+    )
 
 
 def _signed_cookie(payload: dict, secret: bytes) -> str:
@@ -248,6 +271,10 @@ def _schema_cases():
         ("non_integer_iat", {"username": "admin", "roles": ["admin"], "iat": "now", "exp": now + 60}),
         ("boolean_iat", {"username": "admin", "roles": ["admin"], "iat": True, "exp": now + 60}),
         ("future_iat", {"username": "admin", "roles": ["admin"], "iat": now + 600, "exp": now + 3600}),
+        ("non_string_policy", {"username": "admin", "roles": ["admin"], "iat": now, "exp": now + 60, "policy": 10}),
+        ("unexpected_extra_alongside_policy", {
+            "username": "admin", "roles": ["admin"], "iat": now, "exp": now + 60, "policy": "00", "extra": 1,
+        }),
     ]
 
 
@@ -274,6 +301,115 @@ def test_iat_within_the_clock_skew_allowance_is_accepted():
         session_mod._require_secret(),
     )
     assert validate_session(cookie).status is SessionStatus.VALID
+
+
+# ---------------------------------------------------------------------------
+# Policy-change invalidation: a session must be bound to the
+# SETPWD_enable_password/LDAP_enabled policy in effect when it was issued,
+# not just signed and unexpired - otherwise enabling protection has no
+# effect on a session issued while it was off, for that session's entire
+# remaining lifetime.
+# ---------------------------------------------------------------------------
+
+def _set_policy(monkeypatch, setpwd_enabled, ldap_enabled):
+    """Pin get_setting_values_fresh() to a specific policy for this test only."""
+    monkeypatch.setattr(
+        session_mod, "get_setting_values_fresh",
+        lambda keys, defaults=None, use_cache=True, fallback_to_cache=True: {
+            "SETPWD_enable_password": setpwd_enabled, "LDAP_enabled": ldap_enabled,
+        },
+    )
+
+
+def test_validate_sessions_policy_check_never_uses_the_secondary_cache(monkeypatch):
+    """_policy_fingerprint_or_none() (validation) must pass use_cache=False,
+    the same as _policy_fingerprint() (issuance) already does.
+
+    Without it, a key genuinely absent from app.conf still falls through
+    to get_setting_value(key, default, use_cache=use_cache) inside
+    _fresh_value_from_snapshot() - and use_cache=True there means a stale
+    SETTINGS_SECONDARYCACHE entry wins over the correct, current
+    registered default. Concretely: LDAP_enabled was True and got cached;
+    an operator removes the line from app.conf entirely (not just toggles
+    it) so its current authoritative default is False; a validation that
+    reads the stale cached True instead of the real False could accept a
+    session that should now be rejected, or vice versa. This only tests
+    that the *call* passes the right flag - test/server/
+    test_helper_get_setting_value_fresh.py already confirms use_cache=False
+    itself correctly bypasses a stale cache for an absent key."""
+    calls = []
+
+    def recording(keys, defaults=None, use_cache=True, fallback_to_cache=True):
+        calls.append(use_cache)
+        return {k: False for k in keys}
+
+    monkeypatch.setattr(session_mod, "get_setting_values_fresh", recording)
+    session_mod._policy_fingerprint_or_none()
+    assert calls == [False]
+
+
+def test_create_session_embeds_the_current_policy_fingerprint(monkeypatch):
+    """The signed payload must actually carry a policy claim - otherwise
+    validate_session() has nothing to compare against later."""
+    _set_policy(monkeypatch, setpwd_enabled=True, ldap_enabled=False)
+    cookie = create_session(Principal(username="admin"))
+    payload_segment = cookie.split(".")[0]
+    padded = payload_segment + "=" * (-len(payload_segment) % 4)
+    payload = json.loads(base64.urlsafe_b64decode(padded))
+    assert "policy" in payload and isinstance(payload["policy"], str)
+
+
+def test_validate_session_rejects_as_expired_once_the_policy_has_changed():
+    """The real exploit scenario: a session issued while protection was off
+    must stop being honored the moment an operator turns it on - EXPIRED,
+    not INVALID, since this is a routine, intentional transition, not
+    evidence of tampering."""
+    cookie = create_session(Principal(username="admin"))  # issued under the autouse fixture's (False, False)
+    with patch.object(
+        session_mod, "get_setting_values_fresh",
+        return_value={"SETPWD_enable_password": True, "LDAP_enabled": False},
+    ):
+        assert validate_session(cookie).status is SessionStatus.EXPIRED
+
+
+def test_validate_session_accepts_when_the_policy_still_matches():
+    """The common case: nothing changed, the session is still fully valid."""
+    cookie = create_session(Principal(username="admin"))  # issued under (False, False)
+    assert validate_session(cookie).status is SessionStatus.VALID
+
+
+def test_a_payload_with_no_policy_claim_at_all_is_still_honored():
+    """A session issued before this mechanism existed has no "policy" key
+    at all - it must keep validating normally (bound only by its own exp)
+    rather than being rejected outright, so deploying this fix doesn't
+    force every already-signed-in visitor to re-authenticate immediately."""
+    cookie = _signed_cookie(
+        {"username": "admin", "roles": ["admin"], "iat": _now(), "exp": _now() + 3600},
+        session_mod._require_secret(),
+    )
+    with patch.object(
+        session_mod, "get_setting_values_fresh",
+        return_value={"SETPWD_enable_password": True, "LDAP_enabled": True},
+    ):
+        assert validate_session(cookie).status is SessionStatus.VALID
+
+
+def test_validate_session_fails_closed_when_the_current_policy_cannot_be_established():
+    """If app.conf can't be read right now (most likely mid-rewrite during
+    a settings save - the exact moment a policy change might be landing),
+    the current policy is unknown. Falling back to a possibly-stale cached
+    value here would risk comparing a should-now-be-invalid session's
+    embedded fingerprint against yesterday's answer and finding a match -
+    the same staleness this whole mechanism exists to close. A session
+    carrying a policy claim must be rejected (EXPIRED, not silently
+    treated as still matching) whenever the current policy can't be
+    confirmed, not just when it's confirmed to differ."""
+    cookie = create_session(Principal(username="admin"))  # issued under (False, False), carries a real "policy" claim
+    with patch.object(
+        session_mod, "get_setting_values_fresh",
+        return_value={"SETPWD_enable_password": None, "LDAP_enabled": None},
+    ):
+        assert validate_session(cookie).status is SessionStatus.EXPIRED
 
 
 # ---------------------------------------------------------------------------

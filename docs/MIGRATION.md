@@ -114,7 +114,7 @@ services:
 ##### Example 2: Mapping files
 
 > [!NOTE]
-> The recommendation is to map folders as in Example 1, map files directly only when needed.
+> The recommendation is to map folders as in Example 1, map files directly only when needed. Mapping `app.conf` directly as a single file (rather than mapping its parent folder) means a settings save can't write it with an atomic rename - on Linux, `rename()` onto a bind-mounted file fails, since the destination is itself a mount point. Saving still works by writing that file's content directly instead, the same way it always has for this layout, but without the atomicity a folder mount gets: a reader could, in principle, observe the file mid-write. Prefer Example 1's folder mapping if that matters for your setup.
 
 ###### Old docker-compose.yml
 

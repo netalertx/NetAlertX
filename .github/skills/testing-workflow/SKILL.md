@@ -5,60 +5,87 @@ description: Run and debug tests in the NetAlertX devcontainer. Use this when as
 
 # Testing Workflow
 
-## Pre-Flight Check (MANDATORY)
+**Crucial:** Tests MUST be run inside the devcontainer to access the correct runtime environment (DB, config, dependencies).
 
-Before running any tests, always check for existing failures first:
+## 0. Pre-requisites: Environment Check
 
-1. Use the `testFailure` tool to gather current failure information
-2. Review the failures to understand what's already broken
-3. Only then proceed with test execution
+Before running any tests, verify you are inside the development container:
 
-## Running Tests
-
-Use VS Code's testing interface or the `runTests` tool with appropriate parameters:
-
-- To run all tests: invoke runTests without file filter
-- To run specific test file: invoke runTests with the test file path
-- To run failed tests only: invoke runTests with `--lf` flag
-
-## Test Location
-
-Tests live in `test/` directory. App code is under `server/`.
-
-PYTHONPATH is preconfigured to include the following which should meet all needs:
-- `/app` # the primary location where python runs in the production system
-- `/app/server` # symbolic link to /wprkspaces/NetAlertX/server
-- `/app/server/plugins` # symbolic link to /workspaces/NetAlertX/server/plugins
-- `/opt/venv/lib/pythonX.Y/site-packages`
-- `/workspaces/NetAlertX/test`
-- `/workspaces/NetAlertX/server`
-- `/workspaces/NetAlertX`
-- `/usr/lib/pythonX.Y/site-packages`
-
-## Authentication in Tests
-
-Retrieve `API_TOKEN` using Python (not shell):
-
-```python
-from helper import get_setting_value
-token = get_setting_value("API_TOKEN")
+```bash
+ls -d /workspaces/NetAlertX
 ```
 
-## Troubleshooting 403 Forbidden
+If this directory does not exist, you are likely on the host machine - load the `devcontainer-management` skill (Gemini) or `devcontainer-services`/`devcontainer-setup`/`devcontainer-configs` (Copilot) to enter the container or run commands inside it. Claude Code has no dedicated devcontainer skill - run the equivalent `docker exec`/compose commands directly instead.
 
-1. Ensure backend is running (use devcontainer-services skill)
-2. Verify config loaded: `get_setting_value("API_TOKEN")` returns non-empty
-3. Re-run startup if needed (use devcontainer-setup skill)
+## 1. Check for Pre-Existing Failures First
+
+Before making any edits, run the baseline once - at the same scope you're about to work in (the full suite by default, or the narrower scope if the user asked for fast/specific tests) - and record the complete result, not just a tail of it: a baseline with more than 20 failure lines would otherwise lose the earlier ones, making it useless for a later full comparison.
+
+```bash
+cd /workspaces/NetAlertX; pytest test/ --tb=no -q > /tmp/baseline_failures.txt 2>&1; tail -20 /tmp/baseline_failures.txt
+# or, for a narrower request: pytest test/<path_to_test> --tb=no -q > /tmp/baseline_failures.txt 2>&1; tail -20 /tmp/baseline_failures.txt
+```
+
+The `tail -20` above is only for a quick glance at the moment you run it - `/tmp/baseline_failures.txt` keeps the full output available for comparison later. Compare failures after your change against that recorded baseline, not a fresh re-run - a working tree mid-edit can already contain your own changes, so re-running instead of comparing against what you recorded before touching anything risks mislabeling a regression you just introduced as "pre-existing." Do not fix pre-existing failures unless that is the explicit goal.
+
+## 2. Full Test Suite (default)
+
+Unless the user explicitly asks for "fast"/"quick" tests, run the full suite. Don't optimize for time - comprehensive coverage is the priority.
+
+```bash
+cd /workspaces/NetAlertX; pytest test/
+```
+
+## 3. Fast Unit Tests (only when explicitly requested)
+
+Excludes tests marked `docker` or `feature_complete`:
+
+```bash
+cd /workspaces/NetAlertX; pytest test/ -m 'not docker and not feature_complete'
+```
+
+## 4. Running Specific Tests
+
+```bash
+cd /workspaces/NetAlertX; pytest test/<path_to_test>
+# e.g. pytest test/api_endpoints/test_mcp_extended_endpoints.py
+# or a single test: pytest test/plugins/test_adguard_export.py::TestManagedNames::test_round_trip
+```
+
+## PYTHONPATH
+
+Pre-configured with:
+- `/app` - primary location where Python runs in production
+- `/app/server`, `/app/server/plugins` - symlinks to `/workspaces/NetAlertX/server[/plugins]`
+- `/opt/venv/lib/pythonX.Y/site-packages`, `/usr/lib/pythonX.Y/site-packages`
+- `/workspaces/NetAlertX`, `/workspaces/NetAlertX/server`, `/workspaces/NetAlertX/test`
+
+## Authentication & Environment Reset
+
+After making code changes, reset the environment to pick up the new code and get a fresh `API_TOKEN`:
+
+```bash
+bash /workspaces/NetAlertX/.devcontainer/scripts/setup.sh
+sleep 5   # let nginx/python server/etc. stabilize
+python3 -c "from helper import get_setting_value; print(get_setting_value('API_TOKEN'))"
+```
+
+Use the retrieved token for any subsequent authenticated API/test calls.
+
+### Troubleshooting 403 Forbidden / empty token
+
+1. Confirm the server is running; re-run `setup.sh` if needed.
+2. Verify config loaded: `cat "$NETALERTX_CONFIG/app.conf"` (defaults to `/data/config/app.conf`), or `get_setting_value("API_TOKEN")` returns non-empty.
 
 ## Docker Test Image
 
-If container changes affect tests, rebuild the test image first:
+If the Dockerfile or dependencies changed, rebuild before running tests:
 
 ```bash
 docker buildx build -t netalertx-test .
 ```
 
-This takes ~30 seconds unless venv stage changes (~90s).
+~30 seconds normally, ~90 seconds if the venv stage changed.
 
 ## Pitfall: `sys.modules` Stubbing Leaks Across Test Files
 
@@ -67,13 +94,13 @@ modules (`conf`, `helper`, `models.notification_instance`, etc.) via
 `sys.modules[name] = fake_module` so the plugin script can be imported standalone,
 outside the container. Because `sys.modules` is a single process-wide cache shared
 by the whole pytest session, a fake module inserted by one test file silently
-shadows the real module for every other test file collected afterwards — pytest
+shadows the real module for every other test file collected afterwards - pytest
 imports all test files during collection, before any test runs, so this can happen
 regardless of alphabetical/directory order.
 
 Symptom: `AttributeError: <module 'models.notification_instance'> does not have
 the attribute 'get_setting_value'` (or similar) in an unrelated test file, where
-the module repr has no `from '<path>'` suffix — a giveaway that a stub, not the
+the module repr has no `from '<path>'` suffix - a giveaway that a stub, not the
 real module, was resolved.
 
 Fix pattern: track which module names your stub actually inserted, and pop them

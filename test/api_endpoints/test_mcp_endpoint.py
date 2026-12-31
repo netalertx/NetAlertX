@@ -18,12 +18,13 @@ def api_token():
     """Provide a synthetic API_TOKEN scoped to this module so tests never rely on installed config."""
     synthetic_token = "synthetic_mcp_test_token_12345"
 
-    def _get_setting(key):
+    def _get_setting(key, *args, **kwargs):
+        """Return the synthetic token/port for API_TOKEN/GRAPHQL_PORT, else delegate to the real get_setting_value()."""
         if key == "API_TOKEN":
             return synthetic_token
         if key == "GRAPHQL_PORT":
             return "20212"
-        return get_setting_value(key)
+        return get_setting_value(key, *args, **kwargs)
 
     with patch("api_server.mcp_endpoint.get_setting_value", side_effect=_get_setting), \
          patch("api_server.api_server_start.get_setting_value", side_effect=_get_setting):
@@ -405,11 +406,11 @@ def test_mcp_streamable_http_get_standalone_sse_stream(client, api_token):
     # Create session via initialize with a pinned 2-slot queue capacity
     current_get_setting = mcp_endpoint.get_setting_value
 
-    def _get_setting_with_queue_capacity(key):
+    def _get_setting_with_queue_capacity(key, *args, **kwargs):
         """Return a 2-slot MCP queue capacity and delegate all other settings."""
         if key == "MCP_QUEUE_MAXSIZE":
             return "2"
-        return current_get_setting(key)
+        return current_get_setting(key, *args, **kwargs)
 
     with patch("api_server.mcp_endpoint.get_setting_value", side_effect=_get_setting_with_queue_capacity):
         init_resp = client.post(
@@ -1535,7 +1536,7 @@ def test_mcp_round14_regression_guards(client, api_token):
     fake_route = {"path": "/devices", "method": "GET", "operation_id": "list_devices", "request_model": None}
     with patch(
         "api_server.mcp_endpoint.get_setting_value",
-        side_effect=lambda k: synth_token if k == "API_TOKEN" else ("20212" if k == "GRAPHQL_PORT" else get_setting_value(k)),
+        side_effect=lambda k, *a, **kw: synth_token if k == "API_TOKEN" else ("20212" if k == "GRAPHQL_PORT" else get_setting_value(k, *a, **kw)),
     ), \
          patch("api_server.mcp_endpoint.find_route_for_tool", return_value=fake_route), \
          patch("api_server.mcp_endpoint.is_tool_disabled", return_value=False), \

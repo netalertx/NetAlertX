@@ -133,9 +133,10 @@ function is_authenticated(): bool {
 }
 
 function login_user(): void {
-    global $nax_Password, $api_token, $configLines;
+    global $nax_Password, $api_token, $configLines, $nax_PolicyFingerprint;
 
     $_SESSION['login'] = 1;
+    $_SESSION['policy_fingerprint'] = $nax_PolicyFingerprint;
     session_regenerate_id(true);
     $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
 

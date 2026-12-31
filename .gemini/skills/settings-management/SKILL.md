@@ -1,5 +1,5 @@
 ---
-name: nax-settings-development
+name: settings-management
 description: Best practices for creating and maintaining NetAlertX settings (config.json), including UI, validation, localization, runtime behavior, and implementation consistency.
 ---
 
@@ -25,7 +25,7 @@ The goal is for every setting to be:
 from helper import get_setting_value
 value = get_setting_value('SETTING_NAME')
 ```
-Never read `app.conf` directly. Always use `get_setting_value()`.
+Never hand-roll your own `app.conf` parsing. Always use `get_setting_value()` — except for a setting whose change must take effect on the very next request, not whenever the next `importConfigs()` cycle runs (see §15).
 
 **Read a setting (frontend):**
 ```javascript
@@ -34,8 +34,17 @@ getSetting("SETTING_NAME")
 
 **Add a core setting** — use `ccd()` in `server/initialise.py`:
 ```python
-ccd('SETTING_NAME', 'default_value', 'description')
+conf.DEEP_SLEEP = ccd(
+    "DEEP_SLEEP",
+    False,
+    c_d,
+    "Deep Sleep",
+    """{"dataType": "boolean","elements": [{"elementType": "input","elementOptions": [{ "type": "checkbox" }],"transformers": []}]}""",
+    "[]",
+    "General",
+)
 ```
+(`key, default, config_dir, name, inputtype, options, group`, plus optional `events`/`desc`/... — see `ccd()`'s own signature in `server/initialise.py`.)
 
 **Add a plugin setting** — define in the plugin's `config.json` under the `settings` key.
 
@@ -44,7 +53,7 @@ ccd('SETTING_NAME', 'default_value', 'description')
 | `/data/config/app.conf` | Runtime config (source of truth) |
 | `back/app.conf` | Default config (template) |
 
-Use `APP_CONF_OVERRIDE` for settings that must be set before startup.
+Use `APP_CONF_OVERRIDE` for settings that must be set before startup. It's applied in memory on every `importConfigs()` cycle and always wins over `app.conf` — but is never written back into the file, so a direct `app.conf` read has no way to see it (see §15's exception).
 
 ---
 
@@ -257,6 +266,7 @@ Keep the following in mind:
 
 - User-defined values always come from `app.conf`.
 - Default values from `config.json` are only used when the setting is missing from `app.conf`.
+- This applies to the fresh-read helpers (§15) too, with one precedence layer ahead of it: an `APP_CONF_OVERRIDE` entry for the key still wins outright, same as when the key is present in `app.conf` (see §15's own override gotcha). Only once that's ruled out does a key absent from a successfully-read `app.conf` resolve straight to its registered `config.json` default, regardless of `fallback_to_cache` - never to `get_setting_value()`/`conf.mySettings`/`get_setting()`, all three of which can still hold a value stale from *before* an operator removed the key's line (`conf.mySettings` and `get_setting()`'s `table_settings.json` export are both rebuilt by the same once-per-main-loop-cycle `ccd()` import, so neither is any fresher than the other for this case). Only a failed read of the file itself (not a missing key within it) is what `fallback_to_cache=False` gates, returning `None` for that key instead.
 - Never assume settings are permanently stored in the database.
 
 ---
@@ -300,7 +310,7 @@ They are regenerated from `app.conf` during initialization.
 
 # 15. Access
 
-Code should never read `app.conf` directly.
+Code should never hand-roll its own `app.conf` parsing.
 
 In the Frontend, always retrieve settings through:
 
@@ -315,6 +325,13 @@ get_setting_value("SETTING_NAME")
 ```
 
 This guarantees the value comes from the generated settings API.
+
+**Exception — a setting where staleness is a real vulnerability, not just a UX delay** (password protection, LDAP toggles, CORS allowlists, anything gating who gets in): `get_setting_value(key, use_cache=False)` does **not** make the read instantly reflect a just-saved `app.conf` change. `use_cache=False` only skips `SETTINGS_SECONDARYCACHE`, a thin layer in front of `conf.mySettings`, itself a process-wide snapshot refreshed only by the main loop's own periodic `importConfigs()` cycle - confirmed live to lag a just-saved change by *minutes* under real load.
+
+For those settings, use `get_setting_value_fresh(key, default="", use_cache=True)` / `get_setting_values_fresh(keys, defaults=None, use_cache=True, fallback_to_cache=True)` (`server/helper.py`) instead - these read `app.conf` directly (no cache of its own). An `APP_CONF_OVERRIDE` entry for the key wins outright even when the key is absent from `app.conf` (checked first, before the absent-key case below - see the second gotcha). Only once that's ruled out does a key absent from a *successfully*-read file - whether never written (e.g. `LDAP_enabled`/`SETPWD_enable_password` on a fresh install, since `back/app.conf`'s own template ships with neither line at all) or just removed by an operator - always resolve straight to its registered default (`_registered_default_value()`, which reads the owning plugin's `config.json` directly via `get_plugins_configs()`), regardless of `fallback_to_cache`. It deliberately never falls back to `get_setting_value()` *or* `get_setting()` for this case: `get_setting_value()` checks `conf.mySettings` before its own `get_setting()` fallback, and `get_setting()`'s own `table_settings.json` export is written by the exact same `ccd()` import cycle that rebuilds `conf.mySettings` - so `get_setting()["setValue"]` is the last *imported* value, not the registered default, and carries the identical one-cycle staleness. For a key just removed, both can still hold the stale pre-removal value well after a fresh direct read already confirmed the key is gone; reading `config.json` is the only source with no import-cycle dependency at all. `fallback_to_cache=False` instead governs the one case that genuinely is a staleness risk: the read of the file itself failing outright (mid-rewrite truncation, a malformed file) - there it returns `None` per key instead of a possibly-pre-save cached guess. Use `fallback_to_cache=False` for a security-critical comparison where that guess would be actively misleading (e.g. validating a session's policy fingerprint against the *current* policy - see `server/auth/session.py`'s `_policy_fingerprint_or_none()`). Two gotchas:
+
+- **One decision depending on more than one such setting must use the batch form**, not two separate single-key calls - two independent reads straddling a settings save is a TOCTOU gap (each can see a different side of the save, combining old-plus-new into an answer neither the pre- nor post-save configuration would give). `get_setting_values_fresh()` takes one `app.conf` snapshot for the whole batch.
+- **`APP_CONF_OVERRIDE`/`app_conf_override.json` is never written back into `app.conf`** - `importConfigs()`'s own `ccd()` calls apply it in memory, always winning over the file, but a direct `app.conf` read can't see that on its own. Both fresh-read helpers already check the override file first; don't reimplement a parallel direct-read path that skips it. The dedicated `CORS_ORIGINS` environment variable is a *separate* mechanism the fresh-read helpers do **not** check themselves - `cors_utils.py` calls its own `cors_origins_from_env()` first and only falls through to a fresh-read helper when that env var isn't set; don't assume the fresh-read helpers alone give you the env var's value.
 
 ---
 

@@ -37,6 +37,7 @@ from enum import Enum
 from typing import Optional
 
 from const import configPath
+from helper import get_setting_values_fresh
 from logger import mylog
 from utils.datetime_utils import timeNowUTC
 
@@ -77,6 +78,12 @@ TRUSTED_LOCAL_PROXIES = frozenset({"127.0.0.1", "::1"})
 ADMIN_USERNAME = "admin"
 
 _REQUIRED_PAYLOAD_KEYS = frozenset({"username", "roles", "iat", "exp"})
+
+#: Present on every session issued since this policy-binding mechanism was
+#: added; absent on one issued before it. Not in _REQUIRED_PAYLOAD_KEYS -
+#: see _principal_from_payload()'s own comment for why a payload must be
+#: valid either with or without it.
+_OPTIONAL_PAYLOAD_KEYS = frozenset({"policy"})
 
 #: Populated once at startup by load_session_secret(); never loaded lazily.
 _session_secret: Optional[bytes] = None
@@ -323,8 +330,73 @@ def _b64url_decode(segment: str) -> bytes:
     return base64.urlsafe_b64decode(padded)
 
 
+def _policy_fingerprint() -> str:
+    """Return a short fingerprint of the password/LDAP protection policy
+    in effect right now, for use at session *issuance*.
+
+    get_setting_values_fresh() (not get_setting_value(), and not two
+    separate calls) is what makes this both instant (no main-loop-cycle
+    lag) and internally consistent (both settings read from the same
+    app.conf snapshot) - see that function's own docstring in helper.py.
+    Its cache fallback on a read failure is acceptable here: issuing a
+    session with an occasionally-stale fingerprint only means it might be
+    invalidated a little sooner or later than ideal, not a security
+    problem - see _policy_fingerprint_or_none()'s own docstring for why
+    *validation* needs the stricter, no-fallback variant instead.
+    """
+    values = get_setting_values_fresh(
+        ["SETPWD_enable_password", "LDAP_enabled"],
+        defaults={"SETPWD_enable_password": False, "LDAP_enabled": False},
+        use_cache=False,
+    )
+    return f"{int(bool(values['SETPWD_enable_password']))}{int(bool(values['LDAP_enabled']))}"
+
+
+def _policy_fingerprint_or_none() -> Optional[str]:
+    """Return the current policy fingerprint, or None if it can't be
+    established right now - for use at session *validation*.
+
+    validate_session() rejects a session whose embedded fingerprint no
+    longer matches this - otherwise a session issued while protection was
+    off would keep its full admin authority for its entire remaining
+    lifetime even after an operator turns protection on. Using
+    get_setting_values_fresh()'s default cache fallback here would
+    undermine exactly that: a direct app.conf read failure is most likely
+    during the narrow window app.conf is actually being rewritten (a
+    settings save in progress - the same scenario that function's own
+    docstring names), and the cache it would fall back to is the
+    *pre-save* snapshot - i.e. stale in exactly the direction that could
+    make a should-now-be-invalid session's embedded fingerprint still
+    match. fallback_to_cache=False means a None here instead, so
+    validate_session() can fail closed rather than guess the policy
+    still matches.
+
+    This only affects a genuine read failure, not a key that's simply
+    absent from a successfully-read app.conf - whether it was never
+    written at all (the normal state for LDAP_enabled on an install
+    that's never touched LDAP settings) or just removed by an operator.
+    get_setting_values_fresh() resolves that case straight from the
+    key's registered default (helper.py's _registered_default_value()),
+    never from conf.mySettings or SETTINGS_SECONDARYCACHE, so it can't
+    return a value stale from before the key existed or was removed, and
+    this never returns None just because a setting was never saved.
+
+    use_cache=False has no effect on that absent-key case above - it only
+    matters on the genuine-read-failure path this call disables via
+    fallback_to_cache=False, so with both set it's inert here specifically.
+    Passed anyway for consistency with _policy_fingerprint()'s matching
+    call above, which does rely on it (fallback_to_cache defaults to True
+    there, so its read-failure path still reaches get_setting_value()).
+    """
+    values = get_setting_values_fresh(["SETPWD_enable_password", "LDAP_enabled"], use_cache=False, fallback_to_cache=False)
+    if values["SETPWD_enable_password"] is None or values["LDAP_enabled"] is None:
+        return None
+    return f"{int(bool(values['SETPWD_enable_password']))}{int(bool(values['LDAP_enabled']))}"
+
+
 def create_session(principal: Principal) -> str:
-    """Return a signed cookie value carrying *principal* and a fixed expiry."""
+    """Return a signed cookie value carrying *principal*, a fixed expiry,
+    and the protection policy fingerprint in effect right now."""
     secret = _require_secret()
     issued_at = _now_epoch()
     payload = {
@@ -332,6 +404,7 @@ def create_session(principal: Principal) -> str:
         "roles": list(principal.roles),
         "iat": issued_at,
         "exp": issued_at + SESSION_LIFETIME_SECONDS,
+        "policy": _policy_fingerprint(),
     }
     payload_bytes = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
     signature = hmac.new(secret, payload_bytes, hashlib.sha256).digest()
@@ -344,8 +417,21 @@ def _principal_from_payload(payload) -> Optional[Principal]:
     Guards against this server's own future encoding bugs - an attacker cannot
     reach this function at all, since a tampered payload fails the signature
     check first.
+
+    The key-set check accepts a payload with or without the optional
+    "policy" key (present on every session issued since the policy-binding
+    mechanism was added; absent on one issued before it - see
+    validate_session()'s own handling of that) but still rejects any other
+    unrecognised key, same as before.
     """
-    if not isinstance(payload, dict) or set(payload) != _REQUIRED_PAYLOAD_KEYS:
+    if not isinstance(payload, dict):
+        return None
+    payload_keys = set(payload)
+    if not payload_keys.issuperset(_REQUIRED_PAYLOAD_KEYS):
+        return None
+    if payload_keys - _REQUIRED_PAYLOAD_KEYS - _OPTIONAL_PAYLOAD_KEYS:
+        return None
+    if "policy" in payload and (not isinstance(payload["policy"], str) or not payload["policy"]):
         return None
 
     username = payload["username"]
@@ -409,6 +495,23 @@ def validate_session(cookie_value: str) -> SessionResult:
 
     if payload["exp"] <= _now_epoch():
         return SessionResult(status=SessionStatus.EXPIRED)
+
+    # A session issued under a since-changed protection policy must stop
+    # being honored - EXPIRED, not INVALID, since this is a routine,
+    # intentional operator action (enabling/disabling password or LDAP
+    # protection), not evidence of tampering. A payload with no "policy"
+    # claim at all predates this mechanism - skip the check rather than
+    # reject it outright, so it keeps validating normally until its own
+    # exp, instead of every already-issued session suddenly failing the
+    # instant this code ships.
+    payload_policy = payload.get("policy")
+    if payload_policy is not None:
+        current_policy = _policy_fingerprint_or_none()
+        # None means the current policy couldn't be established right now
+        # (see _policy_fingerprint_or_none()'s own docstring) - fail closed
+        # rather than silently treat "unknown" as "unchanged".
+        if current_policy is None or payload_policy != current_policy:
+            return SessionResult(status=SessionStatus.EXPIRED)
 
     return SessionResult(status=SessionStatus.VALID, principal=principal)
 

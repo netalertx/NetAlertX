@@ -467,7 +467,13 @@ def is_authorized():
     if request.method == "OPTIONS":
         return True
 
-    raw_token = get_setting_value("API_TOKEN")
+    # use_cache=False: SETTINGS_SECONDARYCACHE (helper.py) only clears when some
+    # other get_setting() call happens to notice table_settings.json's mtime
+    # changed - nothing on this path does that, so a cached value never
+    # re-validates on its own. Skipping it bounds staleness to conf.mySettings'
+    # own refresh (the main loop's next importConfigs() cycle) instead of
+    # potentially forever once this key has been read once.
+    raw_token = get_setting_value("API_TOKEN", use_cache=False)
     raw_token_str = str(raw_token).strip() if raw_token is not None else ""
     if not raw_token_str or raw_token_str == "None":
         mylog("minimal", ["[api] CRITICAL: API_TOKEN is not configured. Access denied."])
