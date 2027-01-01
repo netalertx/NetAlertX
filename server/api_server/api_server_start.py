@@ -1340,7 +1340,7 @@ def api_devices_favorite(payload=None):
 
     if not favorite:
         return jsonify({"success": False, "message": "No devices found", "error": "No favorite devices found. Mark devices using `update_device_column`."}), 404
-    return jsonify([favorite])
+    return jsonify(favorite)
 
 
 @app.route('/devices/network/topology', methods=['GET'])

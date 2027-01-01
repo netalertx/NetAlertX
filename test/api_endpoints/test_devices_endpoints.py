@@ -386,3 +386,26 @@ def test_delete_test_devices(client, api_token):
     resp = client.delete("/devices", json={"macs": ["aa:bb:cc:*"]}, headers=auth_headers(api_token))
     assert resp.status_code == 200
     assert resp.json.get("success") is True
+
+
+def test_devices_favorite_returns_flat_list(client, api_token, test_mac):
+    """GET /devices/favorite must return a flat list of device rows, not a
+    list wrapped in another list. Regression test for #1968."""
+    create_dummy(client, api_token, test_mac)
+    try:
+        client.post(
+            f"/device/{test_mac}",
+            json={"devFavorite": 1},
+            headers=auth_headers(api_token),
+        )
+
+        resp = client.get("/devices/favorite", headers=auth_headers(api_token))
+        assert resp.status_code == 200
+
+        favorites = resp.json
+        assert isinstance(favorites, list)
+        # Every element must be a device object, never a nested list.
+        assert all(isinstance(d, dict) for d in favorites)
+        assert any(d.get("devMac") == test_mac for d in favorites)
+    finally:
+        delete_dummy(client, api_token, test_mac)
