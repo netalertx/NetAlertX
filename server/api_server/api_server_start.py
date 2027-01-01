@@ -1277,9 +1277,10 @@ def api_devices_by_status(payload: DeviceListRequest = None):
     }
 )
 def api_devices_search(payload=None):
-    """Device search: accepts 'query' in JSON and maps to device info/search."""
+    """Device search: accepts 'query' and an optional 'limit' in JSON and maps to device info/search."""
     data = request.get_json(silent=True) or {}
     query = data.get('query')
+    limit = payload.limit if payload else data.get('limit')
 
     if not query:
         return jsonify({"success": False, "message": "Missing 'query' parameter", "error": "Missing query"}), 400
@@ -1294,7 +1295,7 @@ def api_devices_search(payload=None):
         else:
             return jsonify({"success": False, "message": "Device not found", "error": "Device not found"}), 404
 
-    matches = device_handler.search(query)
+    matches = device_handler.search(query, limit)
 
     if not matches:
         return jsonify({"success": False, "message": "No devices found", "error": "No devices found"}), 404
@@ -1339,7 +1340,7 @@ def api_devices_favorite(payload=None):
 
     if not favorite:
         return jsonify({"success": False, "message": "No devices found", "error": "No favorite devices found. Mark devices using `update_device_column`."}), 404
-    return jsonify([favorite])
+    return jsonify(favorite)
 
 
 @app.route('/devices/network/topology', methods=['GET'])

@@ -125,14 +125,12 @@ def test_get_favorite_devices(mock_get, client, api_token):
     mock_get.return_value = [{"devMac": "00:11:22:33:44:55", "devFavorite": 1}]
     response = client.get('/devices/favorite', headers=auth_headers(api_token))
     assert response.status_code == 200
-    # API returns list of favorite devices (legacy: wrapped in a list -> [[{...}]])
+    # API returns a flat list of favorite device objects.
     assert isinstance(response.json, list)
     assert len(response.json) == 1
-    # Check inner list
-    inner = response.json[0]
-    assert isinstance(inner, list)
-    assert len(inner) == 1
-    assert inner[0]["devMac"] == "00:11:22:33:44:55"
+    device = response.json[0]
+    assert isinstance(device, dict)
+    assert device["devMac"] == "00:11:22:33:44:55"
 
 
 # =============================================================================

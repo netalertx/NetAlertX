@@ -184,12 +184,20 @@ class DeviceInstance:
         where = " AND ".join(clauses)
         return self._fetchall(f"SELECT * FROM Devices WHERE {where}", tuple(params))
 
-    def search(self, query):
+    def search(self, query, limit=None):
+        """Return devices whose MAC, name, last IP or vendor contains `query`,
+        ordered by devMac. Returns every match if limit is omitted."""
         like = f"%{query}%"
-        return self._fetchall("""
+        sql = """
             SELECT * FROM Devices
-            WHERE devMac LIKE ? OR devName LIKE ? OR devLastIP LIKE ?
-        """, (like, like, like))
+            WHERE devMac LIKE ? OR devName LIKE ? OR devLastIP LIKE ? OR devVendor LIKE ?
+            ORDER BY devMac
+        """
+        params = [like, like, like, like]
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(limit)
+        return self._fetchall(sql, params)
 
     def getLatest(self):
         return self._fetchone("""
