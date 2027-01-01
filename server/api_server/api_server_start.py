@@ -28,8 +28,8 @@ sys.path.extend([f"{INSTALL_PATH}/server/plugins", f"{INSTALL_PATH}/server"])
 from logger import mylog, sanitize_for_log  # noqa: E402 [flake8 lint suppression]
 from helper import (  # noqa: E402 [flake8 lint suppression]
     get_setting_value, get_setting_values_fresh, get_env_setting_value, getBuildTimeStampAndVersion,
-    export_app_conf, restore_app_conf, AppConfRestoreError,
 )
+from app_conf_restore import export_app_conf, restore_app_conf, AppConfRestoreError  # noqa: E402
 from db.db_helper import get_date_from_period  # noqa: E402 [flake8 lint suppression]
 from app_state import updateState  # noqa: E402 [flake8 lint suppression]
 from utils.datetime_utils import timeNowUTC  # noqa: E402 [flake8 lint suppression]
@@ -1190,11 +1190,16 @@ def _workflow_execution_shape_error(workflow):
     that crash now reaches the main loop immediately on the next event,
     not just at the next restart. An empty object (the supported
     no-op/disabled-workflow shape) defaults to "No" and needs no further
-    checks. Only once a workflow is actually enabled (`enabled` is "yes",
-    case-insensitively) are the fields its own execution path dereferences
-    directly - `trigger`, `conditions` (a list, execute_workflow()'s own
-    requirement), `actions` (a list, execute_actions()'s own requirement) -
-    required to be present at all.
+    checks - including an empty `trigger` object, which process_event()
+    never dereferences for a disabled workflow. Only once a workflow is
+    actually enabled (`enabled` is "yes", case-insensitively) are the
+    fields its own execution path dereferences directly required: `trigger`
+    must be an object carrying `object_type`/`event_type` (`Trigger.__init__`,
+    server/workflows/triggers.py, indexes both unconditionally - not just
+    when the trigger actually matches an event - so a present-but-malformed
+    trigger, e.g. `{}`, still KeyErrors on this workflow's very next event),
+    `conditions` must be a list (execute_workflow()'s own requirement), and
+    `actions` must be a list (execute_actions()'s own requirement).
     """
     enabled = workflow.get("enabled", "No")
     if not isinstance(enabled, str):
@@ -1203,8 +1208,13 @@ def _workflow_execution_shape_error(workflow):
     if enabled.lower() != "yes":
         return None
 
-    if "trigger" not in workflow:
-        return "an enabled workflow must have a 'trigger'"
+    trigger = workflow.get("trigger")
+    if not isinstance(trigger, dict):
+        return "an enabled workflow must have a 'trigger' object"
+    if not isinstance(trigger.get("object_type"), str) or not trigger.get("object_type"):
+        return "an enabled workflow's trigger must have a non-empty 'object_type'"
+    if not isinstance(trigger.get("event_type"), str) or not trigger.get("event_type"):
+        return "an enabled workflow's trigger must have a non-empty 'event_type'"
     if not isinstance(workflow.get("conditions"), list):
         return "an enabled workflow must have a 'conditions' list"
     if not isinstance(workflow.get("actions"), list):

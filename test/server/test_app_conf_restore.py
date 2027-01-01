@@ -1,10 +1,9 @@
-"""Regression tests for server/helper.py's export_app_conf()/restore_app_conf() -
-the Python-native replacement for front/php/server/query_config.php's and
-query_replace_config.php's own unvalidated app.conf export/restore.
-restore_app_conf() validates every line against conf.mySettings's own
-registered dataType before writing anything, the same way
-front/php/server/util.php's saveSettings() validates a settings-save
-request - just against a whole file instead of a POST body.
+"""Regression tests for server/app_conf_restore.py's
+export_app_conf()/restore_app_conf(). restore_app_conf() validates every
+line against conf.mySettings's own registered dataType before writing
+anything, the same way front/php/server/util.php's saveSettings()
+validates a settings-save request - just against a whole file instead of
+a POST body.
 """
 
 import json
@@ -12,9 +11,10 @@ import os
 
 import pytest
 
+import app_conf_restore as app_conf_restore_module
 import helper as helper_module
 import conf
-from helper import AppConfRestoreError, export_app_conf, restore_app_conf
+from app_conf_restore import AppConfRestoreError, export_app_conf, restore_app_conf
 
 
 def _set_type(data_type):
@@ -41,12 +41,12 @@ def _stub_environment(tmp_path, monkeypatch):
     touch the real execution_queue.log."""
     app_conf_path = tmp_path / "app.conf"
     app_conf_path.write_text("TIMEZONE='UTC'\n")
-    monkeypatch.setattr(helper_module, "fullConfPath", str(app_conf_path))
+    monkeypatch.setattr(app_conf_restore_module, "fullConfPath", str(app_conf_path))
     monkeypatch.setattr(conf, "mySettings", list(REAL_SCHEMA_SETTINGS), raising=False)
 
     queued = []
     monkeypatch.setattr(
-        helper_module.UserEventsQueueInstance,
+        app_conf_restore_module.UserEventsQueueInstance,
         "add_event",
         lambda self, action: queued.append(action) or (True, "ok"),
     )
@@ -269,7 +269,7 @@ def test_restore_surfaces_a_failed_restart_enqueue_but_the_file_is_already_resto
     above."""
     app_conf_path, queued = _stub_environment
     monkeypatch.setattr(
-        helper_module.UserEventsQueueInstance,
+        app_conf_restore_module.UserEventsQueueInstance,
         "add_event",
         lambda self, action: (False, "queue log is not writable"),
     )
@@ -293,13 +293,13 @@ def test_restore_accepts_a_setting_belonging_to_a_currently_disabled_plugin(_stu
     app_conf_path, queued = _stub_environment
 
     # DISABLED_KEY stands in for a disabled plugin's own setting - present
-    # in the config.json-derived registry (_registered_defaults_by_key())
+    # in the config.json-derived registry (helper.registered_defaults_by_key())
     # but deliberately absent from conf.mySettings (the fixture's own
     # REAL_SCHEMA_SETTINGS), mirroring exactly what importConfigs() does
     # for a real disabled plugin.
     monkeypatch.setattr(
         helper_module,
-        "_registered_defaults_by_key",
+        "registered_defaults_by_key",
         lambda: {"DISABLED_KEY": (_set_type("string"), "")},
     )
 
@@ -317,7 +317,7 @@ def test_restore_write_failure_leaves_the_original_untouched_and_no_orphan_temp(
         """Simulate write_file_atomically() itself failing."""
         raise OSError("disk full")
 
-    monkeypatch.setattr(helper_module, "write_file_atomically", _boom)
+    monkeypatch.setattr(app_conf_restore_module, "write_file_atomically", _boom)
 
     with pytest.raises(OSError):
         restore_app_conf("S_KEY='hello'\n")

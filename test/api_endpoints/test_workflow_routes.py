@@ -184,6 +184,54 @@ def test_import_rejects_an_enabled_workflow_missing_execution_fields(client, api
     assert (tmp_path / "workflows.json").read_text() == original_on_disk
 
 
+def test_import_rejects_an_enabled_workflow_with_a_malformed_trigger(client, api_token, fake_manager):
+    """A workflow with enabled="Yes", a real "conditions"/"actions" list,
+    but a trigger missing "object_type"/"event_type" (or not an object at
+    all) passes every existing shape check yet still KeyErrors inside
+    Trigger.__init__ (server/workflows/triggers.py) the moment process_event()
+    constructs it for this workflow on the very next event - rejected at
+    import time instead, for each malformed shape."""
+    manager, tmp_path = fake_manager
+    original_on_disk = (tmp_path / "workflows.json").read_text()
+    for bad_trigger in ({}, {"object_type": "Devices"}, {"event_type": "insert"}, "Devices", []):
+        bad_workflow = [{
+            "name": "uploaded",
+            "enabled": "Yes",
+            "trigger": bad_trigger,
+            "conditions": [],
+            "actions": [],
+        }]
+        resp = client.post(
+            "/config/workflows/import",
+            json={"content": base64.b64encode(json.dumps(bad_workflow).encode()).decode()},
+            headers={**auth_headers(api_token), "Content-Type": "application/json"},
+        )
+        assert resp.status_code == 400, bad_trigger
+        assert "trigger" in resp.json.get("error", ""), bad_trigger
+        assert manager.workflows == [{"name": "existing", "trigger": {}}]
+        assert (tmp_path / "workflows.json").read_text() == original_on_disk
+
+
+def test_import_accepts_an_enabled_workflow_with_a_well_formed_trigger(client, api_token, fake_manager):
+    """The positive case for the malformed-trigger check above - a real,
+    well-formed trigger object must still be accepted."""
+    manager, tmp_path = fake_manager
+    good_workflow = [{
+        "name": "uploaded",
+        "enabled": "Yes",
+        "trigger": {"object_type": "Devices", "event_type": "insert"},
+        "conditions": [],
+        "actions": [],
+    }]
+    resp = client.post(
+        "/config/workflows/import",
+        json={"content": base64.b64encode(json.dumps(good_workflow).encode()).decode()},
+        headers={**auth_headers(api_token), "Content-Type": "application/json"},
+    )
+    assert resp.status_code == 200
+    assert manager.workflows == good_workflow
+
+
 def test_import_accepts_a_disabled_workflow_with_no_execution_fields(client, api_token, fake_manager):
     """A disabled (or default-disabled, no "enabled" key at all) workflow
     never reaches process_event()'s enabled branch, so it legitimately

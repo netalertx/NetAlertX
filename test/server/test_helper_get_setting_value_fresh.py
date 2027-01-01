@@ -177,7 +177,7 @@ def test_registry_is_never_built_when_no_key_in_the_batch_needs_it():
 def test_cors_origins_core_default_resolves_without_a_plugin_config_json():
     """CORS_ORIGINS is registered directly via ccd() in
     server/initialise.py's register_cors_origins_setting(), not through any
-    plugin's config.json - _registered_defaults_by_key() must special-case
+    plugin's config.json - registered_defaults_by_key() must special-case
     it (CORS_ORIGINS_DEFAULT) rather than resolving to the caller's own
     (here, the empty-string) default when get_plugins_configs() has no
     entry for it at all."""

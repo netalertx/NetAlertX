@@ -12,7 +12,8 @@ import io
 import pytest
 
 import api_server.api_server_start as api_server_start
-from helper import AppConfRestoreError, get_setting_value
+from app_conf_restore import AppConfRestoreError
+from helper import get_setting_value
 
 
 @pytest.fixture(scope="session")
