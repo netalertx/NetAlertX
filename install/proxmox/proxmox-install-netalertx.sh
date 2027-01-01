@@ -361,19 +361,26 @@ umount "${INSTALL_DIR}/api" 2>/dev/null || true
 
 printf "%b\n" "Creating log api folders if they don't exist"
 mkdir -p "${INSTALL_DIR}/log"
-if [ -L "${INSTALL_DIR}/api" ]; then
+API_DIR="${INSTALL_DIR}/api"
+if [ -L "$API_DIR" ]; then
   # Git tracks api as a symlink to /tmp/api, whose target may not exist yet.
-  mkdir -p "$(readlink -m "${INSTALL_DIR}/api")"
+  api_target="$(readlink "$API_DIR")"
+  case "$api_target" in
+    /*) ;;
+    *) api_target="${INSTALL_DIR}/${api_target}" ;;
+  esac
+  mkdir -p "$api_target"
+  API_DIR="$api_target"
 else
-  mkdir -p "${INSTALL_DIR}/api"
+  mkdir -p "$API_DIR"
 fi
 
 printf "%b\n" "--------------------------------------------------------------------------"
 printf "%b\n" "${GREEN}[INSTALLING]                          ${RESET}Mounting log and api folders as tmpfs"
 printf "%b\n" "--------------------------------------------------------------------------"
 mountpoint -q "${INSTALL_DIR}/log" || mount -t tmpfs -o noexec,nosuid,nodev tmpfs "${INSTALL_DIR}/log"
-mountpoint -q "${INSTALL_DIR}/api" || mount -t tmpfs -o noexec,nosuid,nodev tmpfs "${INSTALL_DIR}/api"
-chown -R www-data:www-data "${INSTALL_DIR}/log" "${INSTALL_DIR}/api"
+mountpoint -q "${API_DIR}" || mount -t tmpfs -o noexec,nosuid,nodev tmpfs "${API_DIR}"
+chown -R www-data:www-data "${INSTALL_DIR}/log" "${API_DIR}"
 
 # Ensure plugins directory exists within the tmpfs mount
 mkdir -p "${INSTALL_DIR}"/log/plugins
@@ -381,23 +388,23 @@ chown -R www-data:www-data "${INSTALL_DIR}"/log/plugins
 
 # Create the execution_queue.log file if it doesn't exist
 touch ${INSTALL_DIR}/log/{app.log,execution_queue.log,app_front.log,app.php_errors.log,stderr.log,db_is_locked.log}
-touch ${INSTALL_DIR}/api/user_notifications.json
-chown -R www-data:www-data "${INSTALL_DIR}"/log "${INSTALL_DIR}"/api
-chmod -R ug+rwX "${INSTALL_DIR}"/log "${INSTALL_DIR}"/api
+touch ${API_DIR}/user_notifications.json
+chown -R www-data:www-data "${INSTALL_DIR}"/log "${API_DIR}"
+chmod -R ug+rwX "${INSTALL_DIR}"/log "${API_DIR}"
 
 # Set ownership of the tmpfs mountpoints first.
-chown www-data:www-data "${INSTALL_DIR}/log" "${INSTALL_DIR}/api"
+chown www-data:www-data "${INSTALL_DIR}/log" "${API_DIR}"
 
 # Ensure plugins directory exists within the tmpfs mount
 mkdir -p "${INSTALL_DIR}/log/plugins"
 
 # Create log and api files directly as the www-data user to ensure correct ownership from the start.
 sudo -u www-data touch ${INSTALL_DIR}/log/{app.log,execution_queue.log,app_front.log,app.php_errors.log,stderr.log,db_is_locked.log}
-sudo -u www-data touch ${INSTALL_DIR}/api/user_notifications.json
+sudo -u www-data touch ${API_DIR}/user_notifications.json
 
 # Set final permissions for all created files and directories.
-chown -R www-data:www-data "${INSTALL_DIR}/log" "${INSTALL_DIR}/api"
-chmod -R ug+rwX "${INSTALL_DIR}/log" "${INSTALL_DIR}/api"
+chown -R www-data:www-data "${INSTALL_DIR}/log" "${API_DIR}"
+chmod -R ug+rwX "${INSTALL_DIR}/log" "${API_DIR}"
 
 printf "%b\n" "--------------------------------------------------------------------------"
 printf "%b\n" "${GREEN}[INSTALLING]                          ${RESET}Setting up DB and CONF files"
