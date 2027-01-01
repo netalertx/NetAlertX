@@ -19,6 +19,8 @@ from pathlib import Path
 import conf
 from const import applicationPath, fullConfPath, fullConfFolder, fullDbPath, dbPath, confPath, apiPath
 from logger import mylog
+from models.user_events_queue_instance import UserEventsQueueInstance
+from utils.atomic_write import write_file_atomically
 
 # Register NetAlertX directories using runtime configuration
 INSTALL_PATH = applicationPath
@@ -210,6 +212,146 @@ def read_config_file(filename):
     confDict = {}  # config dictionary
     exec(code, {"__builtins__": {}}, confDict)
     return confDict
+
+
+class AppConfRestoreError(Exception):
+    """Raised by restore_app_conf() when the uploaded content fails
+    validation - the caller (the REST route) decides how to surface this;
+    nothing is ever written to app.conf when this is raised."""
+
+
+_APP_CONF_LINE_RE = re.compile(r'^([A-Za-z0-9_]+)=(.*)$')
+#: Same numeric shape saveSettings() itself validates against before writing
+#: an integer (front/php/server/util.php) - reused verbatim, not re-derived.
+_APP_CONF_INTEGER_RE = re.compile(r'^([+-]?)(?:0+(?=\d))?((?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)$', re.IGNORECASE)
+_APP_CONF_ARRAY_RE = re.compile(r"^\[('(?:[^']*)'(?:,'(?:[^']*)')*)\]$")
+_APP_CONF_QUOTED_ELEMENT_RE = re.compile(r"'([^']*)'")
+
+
+def _is_safe_python_string_literal_content(content):
+    """True if `content` could have been produced by the same single-quote
+    escaping saveSettings() uses when writing a string/array-element value
+    (front/php/server/util.php's encode_python_string()) - no literal "'"
+    (encode_python_string() always replaces one with the {s-quote}
+    placeholder instead) and no odd-length trailing run of "\\" (which
+    would "absorb" the closing quote restore_app_conf() wraps around this
+    content as an escaped-quote character instead of a string terminator,
+    letting the Python literal run past where it should end and merge into
+    whatever text follows)."""
+    if "'" in content:
+        return False
+    trailing_backslashes = re.search(r'\\*$', content)
+    return len(trailing_backslashes.group(0)) % 2 == 0
+
+
+def _parse_python_string_array_literal(raw_value):
+    """Parse raw_value as a Python list-of-single-quoted-strings literal in
+    exactly the shape saveSettings()'s own `array` branch writes - "[]", or
+    "[" + one or more "'content'" joined by a literal "," + "]". Returns the
+    list of element contents, or None if raw_value doesn't match that exact
+    shape (e.g. extra whitespace, a missing comma, an unterminated quote)."""
+    if raw_value == '[]':
+        return []
+    match = _APP_CONF_ARRAY_RE.match(raw_value)
+    if not match:
+        return None
+    return _APP_CONF_QUOTED_ELEMENT_RE.findall(match.group(1))
+
+
+def _settings_schema_from_conf():
+    """Build a {setKey: dataType} map from conf.mySettings - the same
+    already-in-process, already-resolved settings registry
+    get_setting_value() itself trusts, populated by ccd()/importConfigs()
+    with no file read needed here. Accessed fresh via the `conf` module
+    attribute (not a captured import) so this always sees the current
+    registry, not whatever it held at process start."""
+    schema = {}
+    for entry in conf.mySettings:
+        key = entry[0]
+        raw_set_type = entry[3]
+        try:
+            type_obj = parse_set_type_descriptor(raw_set_type)
+        except (json.JSONDecodeError, TypeError):
+            continue
+        if isinstance(type_obj, dict) and "dataType" in type_obj:
+            schema[key] = type_obj["dataType"]
+    return schema
+
+
+def export_app_conf():
+    """Return app.conf's current raw bytes, for the config-backup download
+    feature - replaces query_config.php's generic file-serving role for
+    this one file (05b's "replace data contracts, not PHP files" principle)."""
+    return Path(fullConfPath).read_bytes()
+
+
+def restore_app_conf(uploaded_text):
+    """Validate and, on success, atomically write `uploaded_text` as the new
+    app.conf - replacing query_replace_config.php's own unvalidated write
+    for this file. Every non-comment, non-blank line must name a key that's
+    currently registered (conf.mySettings), with no key repeated, and a
+    value matching that key's exact registered dataType's shape - the
+    literal inverse of saveSettings()'s own write branches
+    (front/php/server/util.php). Rejects the whole restore, writing
+    nothing, on the first problem found. A json-typed line (the only real
+    case is __metadata, which nothing ever reads back - see
+    loadSettingsSchema()'s own docstring on the PHP side) is always
+    rejected outright, never silently dropped: a legitimate export
+    (export_app_conf()) never emits one, so accepting and discarding it
+    would be indistinguishable from writing it unexamined. On success,
+    writes atomically and queues a backend restart, since a full app.conf
+    replacement can change anything a single settings save can (e.g.
+    LOADED_PLUGINS, CORS_ORIGINS).
+    """
+    schema = _settings_schema_from_conf()
+    seen_keys = set()
+
+    for line_number, raw_line in enumerate(uploaded_text.split("\n"), start=1):
+        line = raw_line.rstrip("\r")
+        stripped = line.strip()
+        if stripped == "" or stripped.startswith("#"):
+            continue
+
+        match = _APP_CONF_LINE_RE.match(line)
+        if not match:
+            raise AppConfRestoreError(f"line {line_number} is not a valid setting line")
+
+        key, raw_value = match.group(1), match.group(2)
+
+        if key in seen_keys:
+            raise AppConfRestoreError(f"{key} appears more than once")
+        seen_keys.add(key)
+
+        if key not in schema:
+            raise AppConfRestoreError(f"{key} is not a registered setting")
+
+        data_type = schema[key]
+
+        if data_type == "string":
+            is_quoted = len(raw_value) >= 2 and raw_value[0] == "'" and raw_value[-1] == "'"
+            if not is_quoted or not _is_safe_python_string_literal_content(raw_value[1:-1]):
+                raise AppConfRestoreError(f"{key}'s value is not a valid string literal")
+        elif data_type == "integer":
+            if not _APP_CONF_INTEGER_RE.match(raw_value):
+                raise AppConfRestoreError(f"{key}'s value is not a valid number")
+        elif data_type == "boolean":
+            if raw_value not in ("True", "False"):
+                raise AppConfRestoreError(f"{key}'s value is not a valid boolean")
+        elif data_type == "none":
+            if raw_value != "''":
+                raise AppConfRestoreError(f"{key}'s value is not the expected empty placeholder")
+        elif data_type == "array":
+            elements = _parse_python_string_array_literal(raw_value)
+            if elements is None or not all(_is_safe_python_string_literal_content(e) for e in elements):
+                raise AppConfRestoreError(f"{key}'s value is not a valid list literal")
+        else:
+            # json (always __metadata in practice) or any other registered
+            # type - never accepted in a restore, see this function's own
+            # docstring.
+            raise AppConfRestoreError(f"{key} cannot be restored (unsupported type)")
+
+    write_file_atomically(fullConfPath, uploaded_text, mode=0o600)
+    UserEventsQueueInstance().add_event("cron_restart_backend")
 
 
 #: Permissive default kept deliberately for a documented migration window, so
@@ -651,7 +793,36 @@ def decode_textarea_escapes(value):
 
 
 # -------------------------------------------------------------------------------
-#  Convert the setting value to the corresponding python type
+def parse_set_type_descriptor(set_type):
+    """Parse a setType descriptor in either of its two real quoting styles:
+    already-valid JSON (double-quoted - decoded directly, so a literal
+    apostrophe inside its own string content, e.g. "don't", is never
+    touched), or Python-dict-repr style (single-quoted, used by some
+    plugins' config.json). A blind global single-to-double-quote swap
+    corrupts the second style the moment any single-quoted value itself
+    contains a literal double quote (confirmed on a real setting:
+    CUSTPROP_actions's placeholder embeds raw HTML like
+    '<i class="far fa-trash-alt"></i>', and a global swap turns that into
+    three competing, prematurely-closing quotes). Only single quotes that
+    are themselves acting as a Python string delimiter are swapped (matched
+    pairwise, backslash-escape aware); any double quote found inside that
+    matched content is escaped first so it can't prematurely close the JSON
+    string it's about to become part of. Ported from
+    front/php/server/util.php's parseSetTypeDescriptor(), which already
+    fixes this same quoting ambiguity on the PHP side."""
+    try:
+        return json.loads(str(set_type))
+    except json.JSONDecodeError:
+        pass
+
+    def _repl(match):
+        inner = match.group(1).replace("\\'", "'").replace('"', '\\"')
+        return '"' + inner + '"'
+
+    candidate = re.sub(r"'((?:\\.|[^'\\])*)'", _repl, str(set_type))
+    return json.loads(candidate)
+
+
 def setting_value_to_python_type(set_type, set_value, skip_textarea_decode=False):
     """skip_textarea_decode must be True when set_value is known to not have
     come through settings_utils.js's save-time JSON escaping (currently:
@@ -665,7 +836,7 @@ def setting_value_to_python_type(set_type, set_value, skip_textarea_decode=False
 
     # "type": {"dataType":"array", "elements": [{"elementType" : "select", "elementOptions" : [{"multiple":"true"}] ,"transformers": []}]}
 
-    setTypJSN = json.loads(str(set_type).replace('"', '"').replace("'", '"'))
+    setTypJSN = parse_set_type_descriptor(set_type)
 
     # Handle different types of settings based on set_type dictionary
     dataType = setTypJSN.get("dataType", "")

@@ -4,7 +4,7 @@ Unit tests for Workflow Engine v2 — cross-device targeting.
 Covers:
   - interpolate_tokens()
   - WorkflowManager.VALID_DEVICE_COLUMNS token validation
-  - WorkflowManager._validate_workflow_tokens()
+  - WorkflowManager.validate_workflow_tokens()
   - WorkflowManager.load_workflows() rejects invalid-token workflows
   - DeviceInstance.queryByConditions()
   - UpdateFieldAction boolean column casting
@@ -101,12 +101,12 @@ class TestValidateWorkflowTokens(unittest.TestCase):
     def test_valid_token_passes(self):
         mgr = make_stub_manager()
         wf = {"name": "test", "actions": [{"value": "{{trigger.devLastIP}}"}]}
-        self.assertTrue(mgr._validate_workflow_tokens(wf))
+        self.assertTrue(mgr.validate_workflow_tokens(wf))
 
     def test_invalid_token_fails(self):
         mgr = make_stub_manager()
         wf = {"name": "test", "actions": [{"value": "{{trigger.ip_address}}"}]}
-        self.assertFalse(mgr._validate_workflow_tokens(wf))
+        self.assertFalse(mgr.validate_workflow_tokens(wf))
 
     def test_nested_invalid_token_fails(self):
         mgr = make_stub_manager()
@@ -118,12 +118,12 @@ class TestValidateWorkflowTokens(unittest.TestCase):
                 }
             }]
         }
-        self.assertFalse(mgr._validate_workflow_tokens(wf))
+        self.assertFalse(mgr.validate_workflow_tokens(wf))
 
     def test_no_tokens_passes(self):
         mgr = make_stub_manager()
         wf = {"name": "test", "conditions": [], "actions": [{"value": "static"}]}
-        self.assertTrue(mgr._validate_workflow_tokens(wf))
+        self.assertTrue(mgr.validate_workflow_tokens(wf))
 
 
 class TestLoadWorkflowsRejectsInvalidTokens(unittest.TestCase):

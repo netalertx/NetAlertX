@@ -3,8 +3,15 @@ import time
 import sys
 import os
 import re
+import json
+import base64
+import binascii
 import logging
 from datetime import timedelta
+
+import conf
+from const import fullConfFolder
+from utils.atomic_write import write_file_atomically
 
 # flake8: noqa: E402
 
@@ -19,7 +26,10 @@ INSTALL_PATH = os.getenv("NETALERTX_APP", "/app")
 sys.path.extend([f"{INSTALL_PATH}/server/plugins", f"{INSTALL_PATH}/server"])
 
 from logger import mylog, sanitize_for_log  # noqa: E402 [flake8 lint suppression]
-from helper import get_setting_value, get_setting_values_fresh, get_env_setting_value, getBuildTimeStampAndVersion  # noqa: E402 [flake8 lint suppression]
+from helper import (  # noqa: E402 [flake8 lint suppression]
+    get_setting_value, get_setting_values_fresh, get_env_setting_value, getBuildTimeStampAndVersion,
+    export_app_conf, restore_app_conf, AppConfRestoreError,
+)
 from db.db_helper import get_date_from_period  # noqa: E402 [flake8 lint suppression]
 from app_state import updateState  # noqa: E402 [flake8 lint suppression]
 from utils.datetime_utils import timeNowUTC  # noqa: E402 [flake8 lint suppression]
@@ -114,6 +124,8 @@ from .openapi.schemas import (  # noqa: E402 [flake8 lint suppression]
     PluginStatsResponse,
     LoginRequest, LoginResponse,
     SessionStatusResponse,
+    AppConfImportResponse,
+    WorkflowImportResponse,
 )
 
 from .sse_endpoint import (  # noqa: E402 [flake8 lint suppression]
@@ -1119,6 +1131,145 @@ def api_import_csv(payload=None):
         return jsonify(result), 400
 
     return jsonify(result)
+
+
+@app.route("/config/app-conf/export", methods=["GET"])
+@validate_request(
+    operation_id="export_app_conf",
+    summary="Export app.conf",
+    description="Download the current app.conf for backup.",
+    response_model=None,
+    tags=["config"],
+    auth_callable=is_authorized,
+    response_content_types=["application/octet-stream"]
+)
+def api_export_app_conf(payload=None):
+    return Response(
+        export_app_conf(),
+        mimetype="application/octet-stream",
+        headers={"Content-Disposition": "attachment; filename=app.conf"},
+    )
+
+
+@app.route("/config/app-conf/import", methods=["POST"])
+@validate_request(
+    operation_id="import_app_conf",
+    summary="Restore app.conf",
+    description="Restore app.conf from a base64-encoded or uploaded backup, validated against the registered settings schema.",
+    request_model=None,
+    response_model=AppConfImportResponse,
+    tags=["config"],
+    auth_callable=is_authorized,
+    allow_multipart_payload=True
+)
+def api_import_app_conf(payload=None):
+    if request.is_json and request.json.get("content"):
+        try:
+            uploaded_text = base64.b64decode(request.json.get("content"), validate=True).decode("utf-8")
+        except (binascii.Error, ValueError, UnicodeDecodeError) as e:
+            return jsonify({"success": False, "error": f"Base64 decode failed: {e}"}), 400
+    else:
+        file_storage = request.files.get("file")
+        if not file_storage:
+            return jsonify({"success": False, "error": "No app.conf data found"}), 400
+        try:
+            uploaded_text = file_storage.read().decode("utf-8")
+        except UnicodeDecodeError as e:
+            return jsonify({"success": False, "error": f"File read failed: {e}"}), 400
+
+    try:
+        restore_app_conf(uploaded_text)
+    except AppConfRestoreError as e:
+        return jsonify({"success": False, "error": str(e)}), 400
+
+    return jsonify({"success": True})
+
+
+@app.route("/config/workflows/export", methods=["GET"])
+@validate_request(
+    operation_id="export_workflows",
+    summary="Export Workflows",
+    description="Download the current workflows.json content for backup.",
+    response_model=None,
+    tags=["config"],
+    auth_callable=is_authorized,
+    response_content_types=["application/json"]
+)
+def api_export_workflows(payload=None):
+    manager = conf.workflow_manager_instance
+    if manager is None:
+        return jsonify({"error": "Workflow manager is not ready yet"}), 503
+    # Downloaded as the bare list /config/workflows/import expects as its
+    # own top-level value, not wrapped in a {"workflows": [...]} envelope -
+    # a download-then-reimport of this exact response must round-trip.
+    return Response(
+        json.dumps(manager.workflows),
+        mimetype="application/json",
+        headers={"Content-Disposition": "attachment; filename=workflows.json"},
+    )
+
+
+@app.route("/config/workflows/import", methods=["POST"])
+@validate_request(
+    operation_id="import_workflows",
+    summary="Restore Workflows",
+    description="Restore workflows.json from a base64-encoded or uploaded backup, validating every entry's trigger tokens before writing anything.",
+    request_model=None,
+    response_model=WorkflowImportResponse,
+    tags=["config"],
+    auth_callable=is_authorized,
+    allow_multipart_payload=True
+)
+def api_import_workflows(payload=None):
+    manager = conf.workflow_manager_instance
+    if manager is None:
+        return jsonify({"success": False, "error": "Workflow manager is not ready yet"}), 503
+
+    if request.is_json and request.json.get("content"):
+        try:
+            raw_text = base64.b64decode(request.json.get("content"), validate=True).decode("utf-8")
+        except (binascii.Error, ValueError, UnicodeDecodeError) as e:
+            return jsonify({"success": False, "error": f"Base64 decode failed: {e}"}), 400
+    else:
+        file_storage = request.files.get("file")
+        if not file_storage:
+            return jsonify({"success": False, "error": "No workflows data found"}), 400
+        try:
+            raw_text = file_storage.read().decode("utf-8")
+        except UnicodeDecodeError as e:
+            return jsonify({"success": False, "error": f"File read failed: {e}"}), 400
+
+    try:
+        parsed = json.loads(raw_text)
+    except json.JSONDecodeError as e:
+        return jsonify({"success": False, "error": f"Invalid JSON: {e}"}), 400
+
+    if not isinstance(parsed, list):
+        return jsonify({"success": False, "error": "workflows.json must be a list of workflow objects"}), 400
+
+    # The complete document is validated before anything is written or
+    # mutated - a problem in entry N must leave both the file and
+    # manager.workflows completely unchanged, not a partial import.
+    for index, workflow in enumerate(parsed):
+        if not isinstance(workflow, dict):
+            return jsonify({"success": False, "error": f"Entry {index} is not an object"}), 400
+        if not manager.validate_workflow_tokens(workflow):
+            name = workflow.get("name", "?")
+            return jsonify({
+                "success": False,
+                "error": f"Entry {index} ('{name}') has an invalid trigger token"
+            }), 400
+
+    workflows_path = os.path.join(fullConfFolder, "workflows.json")
+    write_file_atomically(workflows_path, raw_text)
+
+    # Assigned directly from the already-validated, already-parsed list this
+    # request just checked - not by calling load_workflows() again to
+    # re-read the file it just wrote, which would be a second, redundant,
+    # independently-failable parse of the same data.
+    manager.workflows = parsed
+
+    return jsonify({"success": True, "workflows": len(parsed)})
 
 
 @app.route("/devices/totals", methods=["GET"])

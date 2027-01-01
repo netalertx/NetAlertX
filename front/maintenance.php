@@ -504,25 +504,79 @@ function askImportPastedConfig() {
 // Upload Settings Config
 function UploadConfig()
 {
-  appConf = $('#modal-input-textarea').val()
-  // encode for import
-  appConfBase64 = btoa(appConf)
+  const appConf = $('#modal-input-textarea').val();
+  const appConfBase64 = utf8ToBase64(appConf);
 
-  // import
-  $.post('php/server/query_replace_config.php', { base64data: appConfBase64, fileName: "app.conf", csrf_token: <?= json_encode(getCsrfToken()) ?> }, function(msg) {
-    console.log(msg);
-    // showMessage(msg);
-    write_notification(`[Maintenance]: ${msg}`, 'interrupt');
+  const apiBase = getApiBase();
+  const apiToken = getSetting("API_TOKEN");
+  const url = `${apiBase}/config/app-conf/import`;
+
+  $.ajax({
+    url,
+    method: "POST",
+    headers: { "Authorization": `Bearer ${apiToken}` },
+    data: JSON.stringify({ content: appConfBase64 }),
+    contentType: "application/json",
+    success: function(response) {
+      write_notification(response.success ? `[Maintenance] Configuration restored successfully` : `[Important] ${response.error || "Unknown error"}`, response.success ? 'info' : 'interrupt');
+    },
+    error: function(xhr, status, error) {
+      console.error("Error restoring configuration:", status, error);
+      write_notification(`[Important] Error: ${xhr.responseJSON?.error || error}`, 'interrupt');
+    }
   });
+}
 
+// -----------------------------------------------------------
+// Download a file from an authenticated REST route via Bearer token -
+// openInNewTab() can't attach an Authorization header to a plain
+// navigation, so this fetches the content itself and triggers a synthetic
+// download, the same pattern ExportCSV() above already uses. A query-string
+// token isn't an option here: is_authorized() (api_server_start.py) only
+// trusts the Authorization header on general routes, by design (a
+// query-string token is far more likely to end up in access logs, browser
+// history, or a Referer header).
+function downloadFromApi(path, downloadFilename)
+{
+  const apiBase = getApiBase();
+  const apiToken = getSetting("API_TOKEN");
+
+  fetch(`${apiBase}${path}`, {
+    method: 'GET',
+    headers: { 'Authorization': `Bearer ${apiToken}` }
+  })
+  .then(response => {
+    if (!response.ok) {
+      return response.json().then(err => {
+        throw new Error(err.error || 'Download failed');
+      });
+    }
+    return response.blob();
+  })
+  .then(blob => {
+    const downloadUrl = window.URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.style.display = 'none';
+    a.href = downloadUrl;
+    a.download = downloadFilename;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => {
+      window.URL.revokeObjectURL(downloadUrl);
+      document.body.removeChild(a);
+    }, 100);
+  })
+  .catch(error => {
+    console.error('Download error:', error);
+    showMessage('Error: ' + error.message);
+  });
 }
 
 // -----------------------------------------------------------
 // Download Settings Config
 function DownloadConfig()
 {
-  // Execute
-  openInNewTab("php/server/query_config.php?file=app.conf&download=true")
+  downloadFromApi('/config/app-conf/export', 'app.conf');
 }
 
 // -----------------------------------------------------------
@@ -530,8 +584,7 @@ function DownloadConfig()
 
 function DownloadWorkflows()
 {
-  // Execute
-  openInNewTab("php/server/query_config.php?file=workflows.json&download=true")
+  downloadFromApi('/config/workflows/export', 'workflows.json');
 }
 
 

@@ -30,16 +30,20 @@ class WorkflowManager:
 
     # -------------------------------------------------------------------------
     # Token validation
-    def _validate_workflow_tokens(self, workflow):
+    def validate_workflow_tokens(self, workflow):
         """Recursively scan a workflow dict for {{trigger.X}} tokens.
-        Returns True if every token maps to a valid Devices column."""
+        Returns True if every token maps to a valid Devices column. Public
+        (no longer underscore-prefixed) since the workflows.json import REST
+        route (api_server_start.py) also calls this directly, to reuse the
+        exact same per-workflow validation load_workflows() itself runs on
+        every startup, rather than a second, independently-drifting copy."""
         def _scan(node):
             if isinstance(node, str):
                 for col in TOKEN_RE.findall(node):
                     if col not in VALID_DEVICE_COLUMNS:
                         mylog("none", [
                             f"[WF] Invalid token '{{{{trigger.{col}}}}}' in workflow "
-                            f"'{workflow.get('name', '?')}' — must be a valid Devices column"
+                            f"'{workflow.get('name', '?')}' - must be a valid Devices column"
                         ])
                         return False
                 return True
@@ -72,10 +76,10 @@ class WorkflowManager:
             if not isinstance(wf, dict):
                 mylog("none", ["[WF] Skipping workflows.json entry that is not an object"])
                 continue
-            if self._validate_workflow_tokens(wf):
+            if self.validate_workflow_tokens(wf):
                 valid.append(wf)
             else:
-                mylog("none", [f"[WF] Workflow '{wf.get('name', '?')}' rejected — contains invalid trigger tokens"])
+                mylog("none", [f"[WF] Workflow '{wf.get('name', '?')}' rejected - contains invalid trigger tokens"])
         return valid
 
     # -------------------------------------------------------------------------

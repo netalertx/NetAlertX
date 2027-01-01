@@ -126,6 +126,55 @@ class TestSettingValueToPythonTypeTextareaDecoding:
         assert value == "a\nb"
 
 
+class TestSettingValueToPythonTypeQuoteHandling:
+    """setting_value_to_python_type() parses set_type in either of its two
+    real quoting styles - already-valid JSON (double-quoted), or
+    Python-dict-repr style (single-quoted, used by some plugins' config.json).
+    A blind global single-to-double-quote swap (the original implementation)
+    corrupts the second style the moment any single-quoted value itself
+    contains a literal double quote - confirmed on a real setting,
+    CUSTPROP_actions, whose own set_type embeds raw HTML
+    ('<i class="far fa-trash-alt"></i>') inside a single-quoted value. This
+    is the same bug already fixed on the PHP side
+    (front/php/server/util.php's parseSetTypeDescriptor())."""
+
+    REAL_CUSTPROP_ACTIONS_SET_TYPE = (
+        "{'dataType': 'none', 'elements': ["
+        "{'elementType': 'span', 'elementOptions': ["
+        "{'cssClasses': 'input-group-addon pointer actionIcon'}, "
+        '{\'placeholder\': \'<i class="far fa-trash-alt"></i>\'}, '
+        "{'onClick': 'removeDataTableRow(this)'}], 'transformers': []}]}"
+    )
+
+    def test_parses_a_real_setType_with_embedded_html_quotes(self):
+        """No dataType/elementType combination in this set_type has a
+        handled branch (it's a 'none'/'span' action-icon descriptor, not a
+        real input), so the only thing this asserts is that parsing the
+        descriptor itself doesn't raise - the unfixed code raises
+        json.decoder.JSONDecodeError here instead of reaching this line at
+        all, since its blind quote-swap corrupts the embedded HTML
+        double-quotes before json.loads() ever sees valid JSON."""
+        value = setting_value_to_python_type(self.REAL_CUSTPROP_ACTIONS_SET_TYPE, "ignored")
+        assert value == "----not processed----"
+
+    def test_plain_single_quoted_set_type_still_parses(self):
+        plain = "{'dataType': 'string', 'elements': [{'elementType': 'input'}]}"
+        value = setting_value_to_python_type(plain, "hello")
+        assert value == "hello"
+
+    def test_double_quoted_set_type_with_an_apostrophe_in_its_own_text_still_parses(self):
+        """The double-quoted-JSON style never needed the swap at all - a
+        literal apostrophe in its own text (e.g. a label reading "don't")
+        must not be touched by whichever path handles the single-quoted
+        style."""
+        set_type = json.dumps({
+            "dataType": "string",
+            "elements": [{"elementType": "input", "label": "Don't touch"}],
+        })
+        value = setting_value_to_python_type(set_type, "hello")
+        assert value == "hello"
+
+
 class TestGetSettingValueSkipsDecodeForEnvOverride:
     """get_setting_value() must thread conf.mySettings's own
     overriddenByEnv flag (tuple index 8) through to

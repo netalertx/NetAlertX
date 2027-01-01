@@ -1227,18 +1227,24 @@ function getEmptyWorkflowJson()
 function saveWorkflows()
 {
   showSpinner();
-  // encode for import
-  appConfBase64 = btoa(JSON.stringify(getWorkflowsJson()))
 
-  // import
-  $.post('php/server/query_replace_config.php', { base64data: appConfBase64, fileName: "workflows.json", csrf_token: <?= json_encode(getCsrfToken()) ?> })
-    .done(function(msg) {
-      console.log(msg);
-      write_notification(`[WF]: ${msg}`, 'interrupt');
+  const workflowsBase64 = utf8ToBase64(JSON.stringify(getWorkflowsJson()));
+  const apiBase = getApiBase();
+  const apiToken = getSetting("API_TOKEN");
+
+  $.ajax({
+    url: `${apiBase}/config/workflows/import`,
+    method: "POST",
+    headers: { "Authorization": `Bearer ${apiToken}` },
+    data: JSON.stringify({ content: workflowsBase64 }),
+    contentType: "application/json",
+  })
+    .done(function(response) {
+      write_notification(response.success ? `[WF] Workflows saved successfully` : `[WF]: ${response.error || "Unknown error"}`, response.success ? 'info' : 'interrupt');
     })
     .fail(function(jqXHR, textStatus, errorThrown) {
       console.warn("Failed to save workflows.json:", textStatus, errorThrown);
-      write_notification(`[WF]: Save failed (${textStatus})`, 'interrupt');
+      write_notification(`[WF]: Save failed (${jqXHR.responseJSON?.error || textStatus})`, 'interrupt');
     })
     .always(function() {
       hideSpinner();

@@ -114,8 +114,11 @@ def main():
 
     # Initialize the WorkflowManager
     workflow_manager = WorkflowManager(db)
+    # Published for the Flask API thread (same process) to reach directly -
+    # see conf.py's own docstring on this attribute for why.
+    conf.workflow_manager_instance = workflow_manager
 
-    #Run this once to update the defined GUI port for the activity check
+    # Run this once to update the defined GUI port for the activity check
     update_GUI_port()
 
     # ===============================================================================

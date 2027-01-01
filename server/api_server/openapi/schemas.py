@@ -466,6 +466,31 @@ class DeviceImportResponse(BaseResponse):
     errors: List[str] = Field(default_factory=list, description="List of import errors")
 
 
+class AppConfImportRequest(BaseModel):
+    """Request for restoring app.conf from a backup."""
+    content: Optional[str] = Field(
+        None,
+        description="Base64-encoded app.conf content to restore"
+    )
+
+
+class AppConfImportResponse(BaseResponse):
+    """Response for an app.conf restore operation."""
+
+
+class WorkflowImportRequest(BaseModel):
+    """Request for restoring workflows.json from a backup."""
+    content: Optional[str] = Field(
+        None,
+        description="Base64-encoded workflows.json content to restore"
+    )
+
+
+class WorkflowImportResponse(BaseResponse):
+    """Response for a workflows.json restore operation."""
+    workflows: int = Field(0, description="Number of workflows restored")
+
+
 class CopyDeviceRequest(BaseModel):
     """Request to copy device settings."""
     macFrom: str = Field(..., description="Source MAC address")

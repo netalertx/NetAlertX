@@ -32,14 +32,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 
     //--------------------------------------------------------------------------
-    // Only allow known configuration files
+    // All three filenames this endpoint used to accept now have their own
+    // validated, Python-native restore path - app.conf and workflows.json
+    // via /config/app-conf/import and /config/workflows/import (which check
+    // every line/entry's content against the registered settings schema or
+    // each workflow's own trigger tokens before writing anything, unlike
+    // this endpoint's filename-only check), and devices.csv via the
+    // pre-existing /devices/import. Left empty, not deleted outright - this
+    // endpoint now unconditionally rejects every request via the existing
+    // "Invalid fileName." response below, closing it as a bypass of those
+    // new validation paths without removing the file itself - that broader
+    // sweep needs its own grep confirming nothing else still references
+    // this file, not done piecemeal here.
     $safeName = basename($fileName);
 
-    $allowedFiles = [
-        'app.conf',
-        'workflows.json',
-        'devices.csv',
-    ];
+    $allowedFiles = [];
 
     if (!in_array($safeName, $allowedFiles, true)) {
         http_response_code(400);
