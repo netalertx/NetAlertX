@@ -280,6 +280,35 @@ def test_restore_surfaces_a_failed_restart_enqueue_but_the_file_is_already_resto
     assert "S_KEY='hello'" in app_conf_path.read_text()
 
 
+def test_restore_accepts_a_setting_belonging_to_a_currently_disabled_plugin(_stub_environment, monkeypatch):
+    """conf.mySettings only covers core settings and currently-loaded
+    plugins - server/initialise.py's importConfigs() never calls ccd() for
+    a plugin that's both absent from LOADED_PLUGINS and has its own RUN
+    setting at "disabled". A real app.conf backup still legitimately
+    contains such a plugin's settings (confirmed in the real shipped
+    install/production-filesystem/data/config/app.conf: WEBHOOK_RUN is
+    present and disabled while WEBHOOK is absent from LOADED_PLUGINS) - a
+    restore must accept restoring that exact, unchanged value, not reject
+    it as an unregistered key just because the plugin happens to be off."""
+    app_conf_path, queued = _stub_environment
+
+    # DISABLED_KEY stands in for a disabled plugin's own setting - present
+    # in the config.json-derived registry (_registered_defaults_by_key())
+    # but deliberately absent from conf.mySettings (the fixture's own
+    # REAL_SCHEMA_SETTINGS), mirroring exactly what importConfigs() does
+    # for a real disabled plugin.
+    monkeypatch.setattr(
+        helper_module,
+        "_registered_defaults_by_key",
+        lambda: {"DISABLED_KEY": (_set_type("string"), "")},
+    )
+
+    restore_app_conf("DISABLED_KEY='still disabled'\n")
+
+    assert "DISABLED_KEY='still disabled'" in app_conf_path.read_text()
+    assert queued == ["cron_restart_backend"]
+
+
 def test_restore_write_failure_leaves_the_original_untouched_and_no_orphan_temp(_stub_environment, monkeypatch):
     app_conf_path, queued = _stub_environment
     original = app_conf_path.read_text()

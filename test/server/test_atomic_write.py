@@ -106,6 +106,8 @@ def test_falls_back_to_a_direct_write_on_ebusy(tmp_path, monkeypatch):
     write_file_atomically(str(target), "new content")
 
     assert target.read_text() == "new content"
+    assert os.listdir(tmp_path) == ["app.conf"], \
+        "the EBUSY fallback must not leave its own unused temp file behind"
 
 
 def test_does_not_fall_back_on_a_non_ebusy_replace_failure(tmp_path, monkeypatch):

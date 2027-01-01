@@ -285,13 +285,41 @@ def _parse_literal_value(raw_value, data_type):
 
 
 def _settings_schema_from_conf():
-    """Build a {setKey: dataType} map from conf.mySettings - the same
-    already-in-process, already-resolved settings registry
+    """Build a {setKey: dataType} map covering every currently-registered
+    setting - from two sources, merged.
+
+    conf.mySettings (the already-in-process, already-resolved registry
     get_setting_value() itself trusts, populated by ccd()/importConfigs()
-    with no file read needed here. Accessed fresh via the `conf` module
-    attribute (not a captured import) so this always sees the current
-    registry, not whatever it held at process start."""
+    with no file read needed) covers every core setting and every
+    *currently-loaded* plugin's settings - but `importConfigs()`
+    (server/initialise.py) only calls ccd() for a plugin that's either
+    named in LOADED_PLUGINS or whose own RUN setting isn't "disabled", so a
+    currently-disabled plugin's settings are entirely absent from it. A
+    real, legitimate app.conf backup still contains those settings though
+    (e.g. `WEBHOOK_RUN='disabled'` while `WEBHOOK` isn't in LOADED_PLUGINS
+    - confirmed in the real shipped
+    install/production-filesystem/data/config/app.conf) - restore must
+    accept them, or a real backup containing any disabled plugin's own
+    settings (true of nearly every real installation) fails outright.
+
+    _registered_defaults_by_key() fills that gap: it reads every plugin's
+    config.json directly, independent of which plugins are currently
+    loaded. Its entries are applied first and conf.mySettings's own
+    entries applied second (so conf.mySettings wins for whatever it does
+    cover, since that's the live/authoritative value for an active
+    setting) - the union of both is the real, complete set of keys a
+    restore should accept.
+    """
     schema = {}
+
+    for key, (raw_set_type, _default) in _registered_defaults_by_key().items():
+        try:
+            type_obj = parse_set_type_descriptor(raw_set_type)
+        except (json.JSONDecodeError, TypeError):
+            continue
+        if isinstance(type_obj, dict) and "dataType" in type_obj:
+            schema[key] = type_obj["dataType"]
+
     for entry in conf.mySettings:
         key = entry[0]
         raw_set_type = entry[3]

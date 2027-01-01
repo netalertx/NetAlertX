@@ -57,10 +57,16 @@ def write_file_atomically(path, content, mode=None):
             # directly, reintroducing that deployment shape's own
             # pre-existing TOCTOU window (an existing cost for it already,
             # not a new regression) rather than failing the write outright.
+            # tmp itself was never the file that ends up published on this
+            # branch (the direct write below never consumes it via rename),
+            # so it's cleaned up unconditionally here rather than left for
+            # the finally block, which only runs its own cleanup when
+            # `published` is still False.
             with open(path, "w") as direct:
                 direct.write(content)
                 direct.flush()
                 os.fsync(direct.fileno())
+            os.unlink(tmp.name)
             published = True
             return
 

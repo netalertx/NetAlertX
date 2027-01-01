@@ -1175,6 +1175,44 @@ def _decode_uploaded_content(missing_data_label):
         return None, (jsonify({"success": False, "error": f"File read failed: {e}"}), 400)
 
 
+def _workflow_execution_shape_error(workflow):
+    """Validate the parts of a workflow entry process_event()/
+    execute_workflow()/execute_actions() (server/workflows/manager.py)
+    actually read, beyond validate_workflow_tokens()'s own trigger-token
+    check - an entry that passes token validation can still crash the main
+    loop on its next event otherwise. Returns an error string naming the
+    problem, or None if the entry is safe to install.
+
+    `enabled` must be a string if present at all -
+    process_event()'s `workflow.get("enabled", "No").lower()` raises
+    AttributeError on a JSON boolean (`true`/`false`), which is valid JSON
+    but not the string "Yes"/"No" this engine has always expected - and
+    that crash now reaches the main loop immediately on the next event,
+    not just at the next restart. An empty object (the supported
+    no-op/disabled-workflow shape) defaults to "No" and needs no further
+    checks. Only once a workflow is actually enabled (`enabled` is "yes",
+    case-insensitively) are the fields its own execution path dereferences
+    directly - `trigger`, `conditions` (a list, execute_workflow()'s own
+    requirement), `actions` (a list, execute_actions()'s own requirement) -
+    required to be present at all.
+    """
+    enabled = workflow.get("enabled", "No")
+    if not isinstance(enabled, str):
+        return "'enabled' must be a string"
+
+    if enabled.lower() != "yes":
+        return None
+
+    if "trigger" not in workflow:
+        return "an enabled workflow must have a 'trigger'"
+    if not isinstance(workflow.get("conditions"), list):
+        return "an enabled workflow must have a 'conditions' list"
+    if not isinstance(workflow.get("actions"), list):
+        return "an enabled workflow must have an 'actions' list"
+
+    return None
+
+
 @app.route("/config/app-conf/export", methods=["GET"])
 @validate_request(
     operation_id="export_app_conf",
@@ -1237,7 +1275,7 @@ def api_export_workflows(payload=None):
     downloadable JSON attachment, for the config-backup feature."""
     manager = conf.workflow_manager_instance
     if manager is None:
-        return jsonify({"error": "Workflow manager is not ready yet"}), 503
+        return jsonify({"success": False, "error": "Workflow manager is not ready yet"}), 503
     # Downloaded as the bare list /config/workflows/import expects as its
     # own top-level value, not wrapped in a {"workflows": [...]} envelope -
     # a download-then-reimport of this exact response must round-trip.
@@ -1291,6 +1329,13 @@ def api_import_workflows(payload=None):
             return jsonify({
                 "success": False,
                 "error": f"Entry {index} ('{name}') has an invalid trigger token"
+            }), 400
+        shape_error = _workflow_execution_shape_error(workflow)
+        if shape_error is not None:
+            name = workflow.get("name", "?")
+            return jsonify({
+                "success": False,
+                "error": f"Entry {index} ('{name}'): {shape_error}"
             }), 400
 
     workflows_path = os.path.join(fullConfFolder, "workflows.json")

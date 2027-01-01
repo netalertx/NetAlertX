@@ -111,6 +111,7 @@ def test_export_returns_503_when_manager_not_ready(client, api_token, monkeypatc
     monkeypatch.setattr(conf, "workflow_manager_instance", None, raising=False)
     resp = client.get("/config/workflows/export", headers=auth_headers(api_token))
     assert resp.status_code == 503
+    assert resp.json.get("success") is False
 
 
 def test_export_rejects_an_unauthenticated_request(client, fake_manager):
@@ -144,6 +145,59 @@ def test_import_rejects_a_non_string_content_field_cleanly(client, api_token, fa
     )
     assert resp.status_code == 400
     assert resp.json.get("success") is False
+
+
+def test_import_rejects_a_non_string_enabled_value(client, api_token, fake_manager):
+    """A JSON boolean `enabled` value (valid JSON, but not the string
+    "Yes"/"No" process_event() expects) must be rejected at import time -
+    process_event()'s own `.lower()` call raises AttributeError on a bool,
+    which would otherwise crash the main loop on this workflow's very next
+    event, not just at the next restart."""
+    manager, tmp_path = fake_manager
+    original_on_disk = (tmp_path / "workflows.json").read_text()
+    bad_workflow = [{"name": "uploaded", "enabled": True, "trigger": {}}]
+    resp = client.post(
+        "/config/workflows/import",
+        json={"content": base64.b64encode(json.dumps(bad_workflow).encode()).decode()},
+        headers={**auth_headers(api_token), "Content-Type": "application/json"},
+    )
+    assert resp.status_code == 400
+    assert "enabled" in resp.json.get("error", "")
+    assert manager.workflows == [{"name": "existing", "trigger": {}}]
+    assert (tmp_path / "workflows.json").read_text() == original_on_disk
+
+
+def test_import_rejects_an_enabled_workflow_missing_execution_fields(client, api_token, fake_manager):
+    """A workflow with enabled="Yes" but no "actions"/"conditions" would
+    KeyError inside execute_workflow()/execute_actions() the moment its
+    trigger actually fires - rejected at import time instead."""
+    manager, tmp_path = fake_manager
+    original_on_disk = (tmp_path / "workflows.json").read_text()
+    bad_workflow = [{"name": "uploaded", "enabled": "Yes", "trigger": {}}]
+    resp = client.post(
+        "/config/workflows/import",
+        json={"content": base64.b64encode(json.dumps(bad_workflow).encode()).decode()},
+        headers={**auth_headers(api_token), "Content-Type": "application/json"},
+    )
+    assert resp.status_code == 400
+    assert manager.workflows == [{"name": "existing", "trigger": {}}]
+    assert (tmp_path / "workflows.json").read_text() == original_on_disk
+
+
+def test_import_accepts_a_disabled_workflow_with_no_execution_fields(client, api_token, fake_manager):
+    """A disabled (or default-disabled, no "enabled" key at all) workflow
+    never reaches process_event()'s enabled branch, so it legitimately
+    needs none of the execution-only fields - must still be accepted,
+    matching the pre-existing empty-object case this check must not
+    regress."""
+    manager, tmp_path = fake_manager
+    resp = client.post(
+        "/config/workflows/import",
+        json={"content": base64.b64encode(b'[{"name": "off", "enabled": "No"}]').decode()},
+        headers={**auth_headers(api_token), "Content-Type": "application/json"},
+    )
+    assert resp.status_code == 200
+    assert manager.workflows == [{"name": "off", "enabled": "No"}]
 
 
 def test_import_accepts_an_empty_list(client, api_token, fake_manager):
