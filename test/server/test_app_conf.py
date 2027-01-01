@@ -1,4 +1,4 @@
-"""Regression tests for server/app_conf_restore.py's
+"""Regression tests for server/app_conf.py's
 export_app_conf()/restore_app_conf(). restore_app_conf() validates every
 line against conf.mySettings's own registered dataType before writing
 anything, the same way front/php/server/util.php's saveSettings()
@@ -11,10 +11,11 @@ import os
 
 import pytest
 
-import app_conf_restore as app_conf_restore_module
+import app_conf as app_conf_module
 import helper as helper_module
 import conf
-from app_conf_restore import AppConfRestoreError, export_app_conf, restore_app_conf
+from app_conf import AppConfRestoreError, export_app_conf, restore_app_conf
+from utils.atomic_write import PublishedButNotSyncedError
 
 
 def _set_type(data_type):
@@ -41,12 +42,12 @@ def _stub_environment(tmp_path, monkeypatch):
     touch the real execution_queue.log."""
     app_conf_path = tmp_path / "app.conf"
     app_conf_path.write_text("TIMEZONE='UTC'\n")
-    monkeypatch.setattr(app_conf_restore_module, "fullConfPath", str(app_conf_path))
+    monkeypatch.setattr(app_conf_module, "fullConfPath", str(app_conf_path))
     monkeypatch.setattr(conf, "mySettings", list(REAL_SCHEMA_SETTINGS), raising=False)
 
     queued = []
     monkeypatch.setattr(
-        app_conf_restore_module.UserEventsQueueInstance,
+        app_conf_module.UserEventsQueueInstance,
         "add_event",
         lambda self, action: queued.append(action) or (True, "ok"),
     )
@@ -191,6 +192,75 @@ def test_restore_ignores_blank_lines_and_comments(_stub_environment):
     assert queued == ["cron_restart_backend"]
 
 
+def test_restore_accepts_horizontal_whitespace_around_the_equals_sign(_stub_environment):
+    """docs/SUBNETS.md's own documented hand-edit format
+    (`SCAN_SUBNETS = [...]`) and the real shipped app.conf template's own
+    commented guidance both use spaces around "=" - valid Python syntax
+    the backend loader (compile()/exec()) already accepts unconditionally,
+    but the line regex used to require "=" immediately after the key with
+    no whitespace, rejecting a legitimate hand-edited export on
+    re-import."""
+    app_conf_path, queued = _stub_environment
+    restore_app_conf("S_KEY = 'hello'\n")
+    assert "S_KEY = 'hello'" in app_conf_path.read_text()
+    assert queued == ["cron_restart_backend"]
+
+
+def test_restore_rejects_a_non_breaking_space_line_that_would_break_the_next_config_load(_stub_environment):
+    """A line containing only a non-breaking space (U+00A0) strips to ""
+    with Python's default str.strip() (NBSP has the Unicode White_Space
+    property), so the blank-line check treated it as empty and let it
+    through unvalidated - but compile() (helper.py's own
+    read_config_file(), used on every subsequent config load) rejects a
+    literal U+00A0 with a SyntaxError, so an accepted restore could break
+    the very next time app.conf is read."""
+    app_conf_path, queued = _stub_environment
+    original = app_conf_path.read_text()
+    with pytest.raises(AppConfRestoreError):
+        restore_app_conf("S_KEY='hello'\n \n")
+    assert app_conf_path.read_text() == original
+    assert queued == []
+
+
+def test_restore_rejects_a_null_byte_inside_a_comment_line(_stub_environment):
+    """compile() rejects a NUL byte anywhere in the source, even inside
+    what looks like a "#"-prefixed comment line - the per-line loop here
+    only ever inspects a comment line's leading "#", never its content,
+    so a NUL embedded later in the same line previously sailed through
+    unvalidated."""
+    app_conf_path, queued = _stub_environment
+    original = app_conf_path.read_text()
+    with pytest.raises(AppConfRestoreError):
+        restore_app_conf("S_KEY='hello'\n# comment\x00with a null byte\n")
+    assert app_conf_path.read_text() == original
+    assert queued == []
+
+
+def test_restore_queues_the_restart_when_the_write_publishes_but_does_not_sync_durably(_stub_environment, monkeypatch):
+    """A PublishedButNotSyncedError means os.replace() itself already
+    succeeded - app.conf genuinely holds the new content - so the restart
+    must still be queued (startup-only settings like CORS_ORIGINS need it
+    to take effect, same as any other successful restore), while the
+    durability problem is still surfaced as a distinct failure rather
+    than silently treated as an ordinary success."""
+    app_conf_path, queued = _stub_environment
+
+    def _published_but_not_synced(*args, **kwargs):
+        """Simulate write_file_atomically() actually publishing the file
+        (for real, since restore_app_conf() doesn't inspect the write's
+        own side effect here - only the raised exception matters) before
+        raising the durability-only error."""
+        app_conf_path.write_text("S_KEY='hello'\n")
+        raise PublishedButNotSyncedError("directory fsync failed")
+
+    monkeypatch.setattr(app_conf_module, "write_file_atomically", _published_but_not_synced)
+
+    with pytest.raises(AppConfRestoreError, match="synced to disk durably"):
+        restore_app_conf("S_KEY='hello'\n")
+
+    assert queued == ["cron_restart_backend"]
+
+
 def test_restore_rejects_a_line_with_no_equals_sign(_stub_environment):
     """A non-blank, non-comment line that isn't a key=value assignment at
     all is rejected outright."""
@@ -269,7 +339,7 @@ def test_restore_surfaces_a_failed_restart_enqueue_but_the_file_is_already_resto
     above."""
     app_conf_path, queued = _stub_environment
     monkeypatch.setattr(
-        app_conf_restore_module.UserEventsQueueInstance,
+        app_conf_module.UserEventsQueueInstance,
         "add_event",
         lambda self, action: (False, "queue log is not writable"),
     )
@@ -317,7 +387,7 @@ def test_restore_write_failure_leaves_the_original_untouched_and_no_orphan_temp(
         """Simulate write_file_atomically() itself failing."""
         raise OSError("disk full")
 
-    monkeypatch.setattr(app_conf_restore_module, "write_file_atomically", _boom)
+    monkeypatch.setattr(app_conf_module, "write_file_atomically", _boom)
 
     with pytest.raises(OSError):
         restore_app_conf("S_KEY='hello'\n")

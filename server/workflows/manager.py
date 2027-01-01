@@ -1,21 +1,117 @@
 import json
+import os
 import sqlite3
+import threading
 from const import fullConfFolder
 from logger import mylog, Logger
 from helper import get_setting_value
 from models.device_instance import DeviceInstance
+from utils.atomic_write import write_file_atomically, PublishedButNotSyncedError
 from workflows.constants import VALID_DEVICE_COLUMNS, TOKEN_RE
 from workflows.app_events import get_unprocessed, mark_processed, mark_processed_batch
 
-from workflows.triggers import Trigger
-from workflows.conditions import ConditionGroup
+from workflows.triggers import Trigger, VALID_OBJECT_TYPES
+from workflows.conditions import ConditionGroup, VALID_OPERATORS, VALID_CONDITION_GROUP_LOGIC
 from workflows.actions import DeleteObjectAction, RunPluginAction, UpdateFieldAction, interpolate_tokens
+
+#: Action types execute_actions() (this file) recognizes below, and the
+#: extra fields each one dereferences directly beyond "type" itself -
+#: also the exhaustive list workflow_execution_shape_error() checks an
+#: action against before ever installing its workflow, so the two can
+#: never silently drift apart. A new action type added to
+#: execute_actions()'s own dispatch below must be added here too.
+VALID_ACTION_TYPES = frozenset(["run_plugin", "update_field", "delete_device"])
+ACTION_REQUIRED_FIELDS = {
+    "run_plugin": ("plugin", "params"),
+    "update_field": ("field", "value"),
+    "delete_device": (),
+}
 
 
 # Make sure log level is initialized correctly
 Logger(get_setting_value("LOG_LEVEL"))
 
 BATCH_WRITE_CHUNK_SIZE = 200  # bounds the replay blast radius on a mid-batch crash
+
+
+class WorkflowImportError(Exception):
+    """Raised by WorkflowManager.import_workflows() when the uploaded
+    document fails validation - the caller (the REST route) decides how
+    to surface this; neither workflows.json nor self.workflows is ever
+    changed when this is raised."""
+
+
+def _condition_group_shape_error(group):
+    """Validate `group` against exactly what ConditionGroup.__init__()
+    (workflows/conditions.py) dereferences when constructed directly
+    from it - execute_workflow() passes every top-level entry in a
+    workflow's "conditions" list straight to ConditionGroup(), and a
+    nested group found inside another group's own "conditions" list
+    takes this identical shape. Returns an error string, or None if
+    `group` is safe to install.
+    """
+    if not isinstance(group, dict):
+        return "each condition group must be an object"
+
+    logic = group.get("logic", "AND")
+    if not isinstance(logic, str):
+        return "a condition group's 'logic' must be a string"
+    if logic.upper() not in VALID_CONDITION_GROUP_LOGIC:
+        return f"a condition group's 'logic' must be one of {sorted(VALID_CONDITION_GROUP_LOGIC)}"
+
+    entries = group.get("conditions")
+    if not isinstance(entries, list):
+        return "a condition group must have a 'conditions' list"
+
+    for entry in entries:
+        error = _condition_entry_shape_error(entry)
+        if error is not None:
+            return error
+
+    return None
+
+
+def _condition_entry_shape_error(entry):
+    """Validate one entry of a condition group's own "conditions" list -
+    matches ConditionGroup.__init__()'s own `"field" in condition`
+    branching exactly: a dict carrying "field" is a simple condition
+    (Condition.__init__, needs "field"/"operator"/"value", "operator" a
+    member of VALID_OPERATORS), anything else is a nested group,
+    validated the same way as the top level
+    (_condition_group_shape_error).
+    """
+    if not isinstance(entry, dict):
+        return "each condition/condition group must be an object"
+
+    if "field" in entry:
+        if entry.get("operator") not in VALID_OPERATORS:
+            return f"a condition's 'operator' must be one of {sorted(VALID_OPERATORS)}"
+        if "value" not in entry:
+            return "a condition must have a 'value'"
+        return None
+
+    return _condition_group_shape_error(entry)
+
+
+def _action_shape_error(action):
+    """Validate one entry of a workflow's "actions" list against exactly
+    what execute_actions() (this file) dereferences directly - every
+    action needs a recognized "type" plus that type's own
+    ACTION_REQUIRED_FIELDS. Returns an error string, or None if `action`
+    is safe to install.
+    """
+    if not isinstance(action, dict):
+        return "each action must be an object"
+
+    action_type = action.get("type")
+    if action_type not in VALID_ACTION_TYPES:
+        return f"an action's 'type' must be one of {sorted(VALID_ACTION_TYPES)}"
+
+    for field in ACTION_REQUIRED_FIELDS[action_type]:
+        if field not in action:
+            return f"a '{action_type}' action must have a '{field}'"
+
+    return None
 
 
 class WorkflowManager:
@@ -27,6 +123,11 @@ class WorkflowManager:
         # Events whose objectGuid appears here are skipped to prevent cascade loops.
         # Cleared at the start of each new event batch via get_new_app_events().
         self._mutated_guids = set()
+        # Serializes import_workflows() against itself across concurrent
+        # requests - the API server runs threaded=True, so without this a
+        # concurrent request could observe workflows.json holding one
+        # import's content while self.workflows holds a different one's.
+        self._import_lock = threading.Lock()
 
     # -------------------------------------------------------------------------
     # Token validation
@@ -56,9 +157,165 @@ class WorkflowManager:
         return _scan(workflow)
 
     # -------------------------------------------------------------------------
+    # Execution-shape validation
+    def workflow_execution_shape_error(self, workflow):
+        """Validate the parts of a workflow entry process_event()/
+        execute_workflow()/execute_actions() (this file) actually read,
+        beyond validate_workflow_tokens()'s own trigger-token check - an
+        entry that passes token validation can still crash the main loop
+        on its next event, or its first matching event, otherwise.
+        Returns an error string naming the problem, or None if the entry
+        is safe to install.
+
+        `enabled` must be a string if present at all -
+        process_event()'s `workflow.get("enabled", "No").lower()` raises
+        AttributeError on a JSON boolean (`true`/`false`), which is valid
+        JSON but not the string "Yes"/"No" this engine has always
+        expected - and that crash now reaches the main loop immediately
+        on the next event, not just at the next restart. An empty object
+        (the supported no-op/disabled-workflow shape) defaults to "No"
+        and needs no further checks - including an empty `trigger`
+        object or a missing `name`, neither of which process_event()
+        dereferences for a disabled workflow. Only once a workflow is
+        actually enabled (`enabled` is "yes", case-insensitively) are the
+        fields its own execution path dereferences directly required:
+
+        - `name` must be present - process_event()'s `workflow["name"]`
+          (bracket access) runs for every enabled workflow on every
+          event, unconditionally, before the trigger is even evaluated.
+        - `trigger` must be an object carrying `object_type` (a member
+          of `workflows.triggers.VALID_OBJECT_TYPES` - `Trigger.__init__`
+          maps it to a real query target, unconditionally once the
+          trigger actually matches an event, and raises ValueError for
+          anything else) and a non-empty `event_type` (any string is
+          safe here - it just never matches if it doesn't name a real
+          event type, no crash risk).
+        - `conditions` must be a list (execute_workflow()'s own
+          requirement) of well-formed condition-group trees, each
+          validated by `_condition_group_shape_error()` - every entry is
+          passed directly to `ConditionGroup()`, which dereferences
+          `["conditions"]` unconditionally at construction time and a
+          non-string/unsupported `"logic"` at either construction or
+          evaluation time.
+        - `actions` must be a list (execute_actions()'s own requirement)
+          of well-formed actions, each validated by
+          `_action_shape_error()` - `action["type"]` is dereferenced for
+          every action once any condition group matches, plus
+          `ACTION_REQUIRED_FIELDS[action_type]`'s own fields.
+
+        Both the condition and action checks only need to fire once this
+        workflow's trigger actually matches an event (not on every event
+        like `name`/`trigger` above), but that's still well within normal
+        operation once enabled, not a theoretical edge case.
+        """
+        enabled = workflow.get("enabled", "No")
+        if not isinstance(enabled, str):
+            return "'enabled' must be a string"
+
+        if enabled.lower() != "yes":
+            return None
+
+        if not isinstance(workflow.get("name"), str) or not workflow.get("name"):
+            return "an enabled workflow must have a non-empty 'name'"
+
+        trigger = workflow.get("trigger")
+        if not isinstance(trigger, dict):
+            return "an enabled workflow must have a 'trigger' object"
+        if trigger.get("object_type") not in VALID_OBJECT_TYPES:
+            return f"an enabled workflow's trigger 'object_type' must be one of {sorted(VALID_OBJECT_TYPES)}"
+        if not isinstance(trigger.get("event_type"), str) or not trigger.get("event_type"):
+            return "an enabled workflow's trigger must have a non-empty 'event_type'"
+
+        conditions = workflow.get("conditions")
+        if not isinstance(conditions, list):
+            return "an enabled workflow must have a 'conditions' list"
+        for condition_group in conditions:
+            error = _condition_group_shape_error(condition_group)
+            if error is not None:
+                return error
+
+        actions = workflow.get("actions")
+        if not isinstance(actions, list):
+            return "an enabled workflow must have an 'actions' list"
+        for action in actions:
+            error = _action_shape_error(action)
+            if error is not None:
+                return error
+
+        return None
+
+    # -------------------------------------------------------------------------
+    # Import (backup/restore)
+    def import_workflows(self, raw_text):
+        """Validate `raw_text` (the complete, raw contents of an uploaded
+        workflows.json backup) entry-by-entry against
+        validate_workflow_tokens()/workflow_execution_shape_error(), then -
+        only if every entry passes - atomically publish it as the new
+        workflows.json and update self.workflows directly from the
+        already-validated, already-parsed list, never by re-reading the
+        file via load_workflows() (a second, redundant,
+        independently-failable parse of the same data). Raises
+        WorkflowImportError naming the first problem found, writing
+        nothing, on any validation failure - mirroring
+        AppConfRestoreError's contract on the app.conf side
+        (server/app_conf.py).
+
+        A PublishedButNotSyncedError from write_file_atomically() is its
+        own distinct case, not a validation failure: os.replace() itself
+        already succeeded by the time that can happen, so workflows.json
+        already holds the new content regardless of what the caller does
+        next - self.workflows is reconciled to match before re-raising,
+        so a caller that only catches WorkflowImportError still sees
+        self.workflows and the file agree, even though the durability
+        problem itself still propagates.
+
+        Returns the parsed list on success.
+        """
+        try:
+            parsed = json.loads(raw_text)
+        except json.JSONDecodeError as e:
+            raise WorkflowImportError(f"Invalid JSON: {e}")
+
+        if not isinstance(parsed, list):
+            raise WorkflowImportError("workflows.json must be a list of workflow objects")
+
+        # The complete document is validated before anything is written or
+        # mutated - a problem in entry N must leave both the file and
+        # self.workflows completely unchanged, not a partial import.
+        for index, workflow in enumerate(parsed):
+            if not isinstance(workflow, dict):
+                raise WorkflowImportError(f"Entry {index} is not an object")
+            if not self.validate_workflow_tokens(workflow):
+                name = workflow.get("name", "?")
+                raise WorkflowImportError(f"Entry {index} ('{name}') has an invalid trigger token")
+            shape_error = self.workflow_execution_shape_error(workflow)
+            if shape_error is not None:
+                name = workflow.get("name", "?")
+                raise WorkflowImportError(f"Entry {index} ('{name}'): {shape_error}")
+
+        workflows_path = os.path.join(fullConfFolder, "workflows.json")
+        with self._import_lock:
+            try:
+                write_file_atomically(workflows_path, raw_text)
+            except PublishedButNotSyncedError:
+                self.workflows = parsed
+                raise
+            self.workflows = parsed
+
+        return parsed
+
+    # -------------------------------------------------------------------------
     # Loading
     def load_workflows(self):
-        """Load workflows from workflows.json, skipping non-object entries and any with invalid tokens."""
+        """Load workflows from workflows.json, skipping non-object
+        entries and any with invalid tokens or a malformed execution
+        shape. A malformed entry is skipped, not a reason to reject the
+        whole file, the opposite of import_workflows()'s deliberately
+        strict reject-the-whole-upload behavior - this path runs on
+        every startup, not just a user-initiated restore, so a single
+        bad entry (e.g. hand-edited, or predating a later validation
+        rule) must not leave the backend permanently unable to start its
+        workflow engine at all."""
         try:
             workflows_json_path = fullConfFolder + "/workflows.json"
             with open(workflows_json_path, "r") as f:
@@ -76,10 +333,14 @@ class WorkflowManager:
             if not isinstance(wf, dict):
                 mylog("none", ["[WF] Skipping workflows.json entry that is not an object"])
                 continue
-            if self.validate_workflow_tokens(wf):
-                valid.append(wf)
-            else:
+            if not self.validate_workflow_tokens(wf):
                 mylog("none", [f"[WF] Workflow '{wf.get('name', '?')}' rejected - contains invalid trigger tokens"])
+                continue
+            shape_error = self.workflow_execution_shape_error(wf)
+            if shape_error is not None:
+                mylog("none", [f"[WF] Workflow '{wf.get('name', '?')}' rejected - {shape_error}"])
+                continue
+            valid.append(wf)
         return valid
 
     # -------------------------------------------------------------------------

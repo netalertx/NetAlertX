@@ -10,8 +10,8 @@ import logging
 from datetime import timedelta
 
 import conf
-from const import fullConfFolder
-from utils.atomic_write import write_file_atomically, PublishedButNotSyncedError
+from utils.atomic_write import PublishedButNotSyncedError
+from workflows.manager import WorkflowImportError
 
 # flake8: noqa: E402
 
@@ -29,7 +29,7 @@ from logger import mylog, sanitize_for_log  # noqa: E402 [flake8 lint suppressio
 from helper import (  # noqa: E402 [flake8 lint suppression]
     get_setting_value, get_setting_values_fresh, get_env_setting_value, getBuildTimeStampAndVersion,
 )
-from app_conf_restore import export_app_conf, restore_app_conf, AppConfRestoreError  # noqa: E402
+from app_conf import export_app_conf, restore_app_conf, AppConfRestoreError  # noqa: E402
 from db.db_helper import get_date_from_period  # noqa: E402 [flake8 lint suppression]
 from app_state import updateState  # noqa: E402 [flake8 lint suppression]
 from utils.datetime_utils import timeNowUTC  # noqa: E402 [flake8 lint suppression]
@@ -1133,16 +1133,6 @@ def api_import_csv(payload=None):
     return jsonify(result)
 
 
-#: Serializes a workflows.json import's file write and its
-#: manager.workflows assignment across concurrent requests (the Flask app
-#: runs threaded=True) - without this, two overlapping imports could leave
-#: the file holding one request's content while memory holds the other's,
-#: since validating fully before writing only guarantees each request's own
-#: write is atomic, not that two requests' writes and assignments can't
-#: interleave with each other.
-_workflows_import_lock = threading.Lock()
-
-
 def _decode_uploaded_content(missing_data_label):
     """Extract uploaded text content from either a JSON `{"content": <base64>}`
     body or a multipart `file` field - the shared request shape
@@ -1173,54 +1163,6 @@ def _decode_uploaded_content(missing_data_label):
         return file_storage.read().decode("utf-8"), None
     except UnicodeDecodeError as e:
         return None, (jsonify({"success": False, "error": f"File read failed: {e}"}), 400)
-
-
-def _workflow_execution_shape_error(workflow):
-    """Validate the parts of a workflow entry process_event()/
-    execute_workflow()/execute_actions() (server/workflows/manager.py)
-    actually read, beyond validate_workflow_tokens()'s own trigger-token
-    check - an entry that passes token validation can still crash the main
-    loop on its next event otherwise. Returns an error string naming the
-    problem, or None if the entry is safe to install.
-
-    `enabled` must be a string if present at all -
-    process_event()'s `workflow.get("enabled", "No").lower()` raises
-    AttributeError on a JSON boolean (`true`/`false`), which is valid JSON
-    but not the string "Yes"/"No" this engine has always expected - and
-    that crash now reaches the main loop immediately on the next event,
-    not just at the next restart. An empty object (the supported
-    no-op/disabled-workflow shape) defaults to "No" and needs no further
-    checks - including an empty `trigger` object, which process_event()
-    never dereferences for a disabled workflow. Only once a workflow is
-    actually enabled (`enabled` is "yes", case-insensitively) are the
-    fields its own execution path dereferences directly required: `trigger`
-    must be an object carrying `object_type`/`event_type` (`Trigger.__init__`,
-    server/workflows/triggers.py, indexes both unconditionally - not just
-    when the trigger actually matches an event - so a present-but-malformed
-    trigger, e.g. `{}`, still KeyErrors on this workflow's very next event),
-    `conditions` must be a list (execute_workflow()'s own requirement), and
-    `actions` must be a list (execute_actions()'s own requirement).
-    """
-    enabled = workflow.get("enabled", "No")
-    if not isinstance(enabled, str):
-        return "'enabled' must be a string"
-
-    if enabled.lower() != "yes":
-        return None
-
-    trigger = workflow.get("trigger")
-    if not isinstance(trigger, dict):
-        return "an enabled workflow must have a 'trigger' object"
-    if not isinstance(trigger.get("object_type"), str) or not trigger.get("object_type"):
-        return "an enabled workflow's trigger must have a non-empty 'object_type'"
-    if not isinstance(trigger.get("event_type"), str) or not trigger.get("event_type"):
-        return "an enabled workflow's trigger must have a non-empty 'event_type'"
-    if not isinstance(workflow.get("conditions"), list):
-        return "an enabled workflow must have a 'conditions' list"
-    if not isinstance(workflow.get("actions"), list):
-        return "an enabled workflow must have an 'actions' list"
-
-    return None
 
 
 @app.route("/config/app-conf/export", methods=["GET"])
@@ -1308,10 +1250,10 @@ def api_export_workflows(payload=None):
     allow_multipart_payload=True
 )
 def api_import_workflows(payload=None):
-    """Decode an uploaded workflows.json backup, validate every entry's
-    trigger tokens against the complete document before writing anything,
-    then atomically publish it and update the live WorkflowManager's
-    in-memory list directly from the already-validated data."""
+    """Decode an uploaded workflows.json backup and hand it to the live
+    WorkflowManager's own import_workflows(), which validates every
+    entry, publishes the file atomically, and updates its in-memory list -
+    this route only maps the result to an HTTP response."""
     manager = conf.workflow_manager_instance
     if manager is None:
         return jsonify({"success": False, "error": "Workflow manager is not ready yet"}), 503
@@ -1321,59 +1263,19 @@ def api_import_workflows(payload=None):
         return error
 
     try:
-        parsed = json.loads(raw_text)
-    except json.JSONDecodeError as e:
-        return jsonify({"success": False, "error": f"Invalid JSON: {e}"}), 400
-
-    if not isinstance(parsed, list):
-        return jsonify({"success": False, "error": "workflows.json must be a list of workflow objects"}), 400
-
-    # The complete document is validated before anything is written or
-    # mutated - a problem in entry N must leave both the file and
-    # manager.workflows completely unchanged, not a partial import.
-    for index, workflow in enumerate(parsed):
-        if not isinstance(workflow, dict):
-            return jsonify({"success": False, "error": f"Entry {index} is not an object"}), 400
-        if not manager.validate_workflow_tokens(workflow):
-            name = workflow.get("name", "?")
-            return jsonify({
-                "success": False,
-                "error": f"Entry {index} ('{name}') has an invalid trigger token"
-            }), 400
-        shape_error = _workflow_execution_shape_error(workflow)
-        if shape_error is not None:
-            name = workflow.get("name", "?")
-            return jsonify({
-                "success": False,
-                "error": f"Entry {index} ('{name}'): {shape_error}"
-            }), 400
-
-    workflows_path = os.path.join(fullConfFolder, "workflows.json")
-    with _workflows_import_lock:
-        try:
-            write_file_atomically(workflows_path, raw_text)
-        except PublishedButNotSyncedError as e:
-            # Unlike every other write_file_atomically() failure, this one
-            # means the file on disk already holds the new content -
-            # os.replace() itself succeeded, only the follow-up durability
-            # fsync failed. manager.workflows must be reconciled to match
-            # what's really on disk (still under this same lock, so a
-            # concurrent request can't observe the file and memory
-            # disagreeing), while still reporting the durability problem
-            # rather than a plain success.
-            manager.workflows = parsed
-            return jsonify({
-                "success": False,
-                "error": f"Workflows were written but could not be synced to disk durably: {e}"
-            }), 500
-        # Assigned directly from the already-validated, already-parsed list
-        # this request just checked - not by calling load_workflows() again
-        # to re-read the file it just wrote, which would be a second,
-        # redundant, independently-failable parse of the same data. Held
-        # under the same lock as the write above so a concurrent request
-        # can never observe the file holding one import's content while
-        # manager.workflows holds a different one's.
-        manager.workflows = parsed
+        parsed = manager.import_workflows(raw_text)
+    except WorkflowImportError as e:
+        return jsonify({"success": False, "error": str(e)}), 400
+    except PublishedButNotSyncedError as e:
+        # Unlike a WorkflowImportError, this means the file on disk
+        # already holds the new content - manager.import_workflows()
+        # already reconciled manager.workflows to match before
+        # re-raising, so this is a durability-only failure, not a
+        # content mismatch.
+        return jsonify({
+            "success": False,
+            "error": f"Workflows were written but could not be synced to disk durably: {e}"
+        }), 500
 
     return jsonify({"success": True, "workflows": len(parsed)})
 

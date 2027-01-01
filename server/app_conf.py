@@ -13,7 +13,7 @@ import conf
 import helper
 from const import fullConfPath
 from models.user_events_queue_instance import UserEventsQueueInstance
-from utils.atomic_write import write_file_atomically
+from utils.atomic_write import write_file_atomically, PublishedButNotSyncedError
 
 
 class AppConfRestoreError(Exception):
@@ -22,7 +22,13 @@ class AppConfRestoreError(Exception):
     nothing is ever written to app.conf when this is raised."""
 
 
-_APP_CONF_LINE_RE = re.compile(r'^([A-Za-z0-9_]+)=(.*)$')
+#: Horizontal whitespace is allowed around "=" - docs/SUBNETS.md's own
+#: documented hand-edit format (SCAN_SUBNETS = [...]) and the real
+#: shipped app.conf template's commented guidance both use it, and it's
+#: valid Python syntax the backend loader (compile()/exec()) already
+#: accepts unconditionally - requiring "=" immediately after the key
+#: rejected a legitimate hand-edited export on re-import.
+_APP_CONF_LINE_RE = re.compile(r'^([A-Za-z0-9_]+)[ \t]*=[ \t]*(.*)$')
 
 #: Expected Python type(s) for each registered dataType, checked against
 #: what ast.literal_eval() actually parses a value to - see
@@ -151,10 +157,16 @@ def restore_app_conf(uploaded_text):
     loadSettingsSchema()'s own docstring on the PHP side) is always
     rejected outright, never silently dropped: a legitimate export
     (export_app_conf()) never emits one, so accepting and discarding it
-    would be indistinguishable from writing it unexamined. On success,
-    writes atomically and queues a backend restart, since a full app.conf
+    would be indistinguishable from writing it unexamined. The complete
+    document must also compile() as valid Python source before anything
+    is written, independent of the per-line checks above (which only
+    inspect a line once it's recognized as a setting assignment, not a
+    line that strips to blank or starts with "#"). On success, writes
+    atomically and queues a backend restart, since a full app.conf
     replacement can change anything a single settings save can (e.g.
-    LOADED_PLUGINS, CORS_ORIGINS).
+    LOADED_PLUGINS, CORS_ORIGINS) - still queued even when the write
+    itself only partially succeeds (PublishedButNotSyncedError), since
+    the file already holds the new content by then.
     """
     # A bare "\r" (old Mac-style line ending, with no paired "\n") would
     # otherwise let a line merge into whatever precedes it when only
@@ -205,21 +217,64 @@ def restore_app_conf(uploaded_text):
         if not ok:
             raise AppConfRestoreError(f"{key}'s value is not valid for its registered type ({data_type})")
 
-    # No explicit mode - preserves the existing app.conf's own mode/owner/
-    # group (see write_file_atomically()'s own docstring). A forced 0o600
-    # here would silently lock PHP-FPM out of reading app.conf on the
-    # bare-metal Debian/Ubuntu installers, which run it as a different
-    # user (www-data) than the Python backend (root) and deliberately
-    # chgrp the config directory to www-data so PHP can read it.
-    write_file_atomically(fullConfPath, uploaded_text)
+    # The per-line loop above only validates lines it recognizes as a
+    # setting assignment - a line that strips to "" (e.g. one containing
+    # only a non-breaking space, U+00A0, which has the Unicode
+    # White_Space property Python's default str.strip() honors) or starts
+    # with "#" is treated as blank/comment and never inspected further,
+    # even though compile() (read_config_file(), used on every later
+    # config load) rejects a literal U+00A0 with a SyntaxError and a NUL
+    # byte anywhere in the source (even inside what looks like a comment)
+    # unconditionally. Compiling the complete document - without
+    # executing it - here closes that gap: an accepted restore can never
+    # leave app.conf in a state the next config load can't parse, a
+    # strictly different class of defect than the per-line dataType
+    # checks above (which wouldn't suspect a line that never reaches the
+    # per-key branch at all).
+    try:
+        compile(uploaded_text, "<app.conf restore>", "exec")
+    except (SyntaxError, ValueError, MemoryError, RecursionError) as e:
+        raise AppConfRestoreError(f"the uploaded content is not valid Python source: {e}")
 
-    queued, queue_message = UserEventsQueueInstance().add_event("cron_restart_backend")
-    if not queued:
+    try:
+        # No explicit mode - preserves the existing app.conf's own
+        # mode/owner/group (see write_file_atomically()'s own docstring).
+        # A forced 0o600 here would silently lock PHP-FPM out of reading
+        # app.conf on the bare-metal Debian/Ubuntu installers, which run
+        # it as a different user (www-data) than the Python backend
+        # (root) and deliberately chgrp the config directory to www-data
+        # so PHP can read it.
+        write_file_atomically(fullConfPath, uploaded_text)
+    except PublishedButNotSyncedError as e:
+        # os.replace() itself already succeeded here - app.conf genuinely
+        # holds the new content, so the restart must still be queued
+        # (startup-only settings like CORS_ORIGINS need it to take effect,
+        # same as any other successful restore) even though this call
+        # still raises, reporting the durability problem as its own
+        # distinct outcome rather than silently treating it as either a
+        # plain success or a rejected-nothing-written restore.
+        restart_error = _queue_restart_backend()
+        if restart_error is not None:
+            raise AppConfRestoreError(
+                f"app.conf was written but could not be synced to disk durably ({e}), "
+                f"and scheduling the backend restart also failed: {restart_error}"
+            )
+        raise AppConfRestoreError(f"app.conf was written but could not be synced to disk durably: {e}")
+
+    restart_error = _queue_restart_backend()
+    if restart_error is not None:
         # The file is already restored at this point (the write above
         # succeeded) - this only means the automatic restart didn't get
         # scheduled, not that the restore itself failed. Surfaced as its
         # own distinct outcome so a caller doesn't read "success" and
         # assume the backend will pick up the change on its own.
         raise AppConfRestoreError(
-            f"app.conf was restored, but scheduling the backend restart failed: {queue_message}"
+            f"app.conf was restored, but scheduling the backend restart failed: {restart_error}"
         )
+
+
+def _queue_restart_backend():
+    """Attempt to enqueue a backend restart; returns None on success, or
+    an error string describing why the enqueue itself failed."""
+    queued, queue_message = UserEventsQueueInstance().add_event("cron_restart_backend")
+    return None if queued else queue_message

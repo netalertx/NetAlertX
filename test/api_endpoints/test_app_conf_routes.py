@@ -3,7 +3,7 @@ these verify the Flask route's own request/response plumbing (base64
 decode, multipart fallback, error-to-HTTP-code mapping, auth requirement)
 against a monkeypatched export_app_conf()/restore_app_conf(), never the
 real live app.conf - that validation logic has its own dedicated, isolated
-unit tests in test/server/test_app_conf_restore.py.
+unit tests in test/server/test_app_conf.py.
 """
 
 import base64
@@ -12,7 +12,7 @@ import io
 import pytest
 
 import api_server.api_server_start as api_server_start
-from app_conf_restore import AppConfRestoreError
+from app_conf import AppConfRestoreError
 from helper import get_setting_value
 
 

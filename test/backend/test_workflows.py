@@ -185,6 +185,25 @@ class TestLoadWorkflowsRejectsInvalidTokens(unittest.TestCase):
         mgr = self._make_manager_loading([1, "x", None, wf])
         self.assertEqual(len(mgr.workflows), 1)
 
+    def test_malformed_enabled_workflow_skipped_not_crashed_on(self):
+        """An enabled workflow missing "name" would KeyError the instant
+        process_event() reads it on the very next event - load_workflows()
+        must skip it at load time (same lenient-skip treatment as an
+        invalid-token workflow above), or every restart hits the same
+        crash until someone hand-edits workflows.json."""
+        valid_wf = {
+            "name": "Valid WF", "enabled": "Yes",
+            "trigger": {"object_type": "Devices", "event_type": "update"},
+            "conditions": [], "actions": []
+        }
+        missing_name_wf = {
+            "enabled": "Yes",
+            "trigger": {"object_type": "Devices", "event_type": "update"},
+            "conditions": [], "actions": []
+        }
+        mgr = self._make_manager_loading([valid_wf, missing_name_wf])
+        self.assertEqual(mgr.workflows, [valid_wf])
+
 
 # ---------------------------------------------------------------------------
 # DeviceInstance.queryByConditions

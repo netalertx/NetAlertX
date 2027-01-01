@@ -1,14 +1,16 @@
 """Route-level tests for /config/workflows/export and /config/workflows/import -
-verify the Flask route's own request/response plumbing and
-validation-before-mutation guarantee against a fake WorkflowManager
-(conf.workflow_manager_instance), never the real live workflows.json.
+verify the Flask route's own request/response plumbing against a real
+WorkflowManager (conf.workflow_manager_instance) pointed at a scratch
+directory, never the real live workflows.json. Uses the real manager
+(not a hand-rolled fake) specifically because import_workflows() is
+itself under test here - re-faking its validation/publish logic would
+defeat the point.
 """
 
 import base64
 import io
 import json
 import os
-import re
 import stat
 import threading
 import time
@@ -17,7 +19,9 @@ import pytest
 
 import api_server.api_server_start as api_server_start
 import conf
+import workflows.manager as workflow_manager_module
 from helper import get_setting_value
+from workflows.manager import WorkflowManager
 
 
 @pytest.fixture(scope="session")
@@ -41,43 +45,17 @@ def auth_headers(token):
     return {"Authorization": f"Bearer {token}"}
 
 
-class FakeWorkflowManager:
-    """Stands in for the real WorkflowManager - validate_workflow_tokens()
-    here mirrors the real rule (every {{trigger.X}} token must name a
-    column in a small allowlist), but never touches a real DB or file."""
-
-    VALID_COLUMNS = {"devName", "devMac"}
-
-    def __init__(self, workflows):
-        self.workflows = workflows
-
-    def validate_workflow_tokens(self, workflow):
-        """Mirror the real rule: every {{trigger.X}} token in `workflow`
-        must name a column in VALID_COLUMNS."""
-        token_re = re.compile(r"\{\{trigger\.(\w+)\}\}")
-
-        def _scan(node):
-            """Recursively check every string leaf under `node`."""
-            if isinstance(node, str):
-                return all(col in self.VALID_COLUMNS for col in token_re.findall(node))
-            if isinstance(node, dict):
-                return all(_scan(v) for v in node.values())
-            if isinstance(node, list):
-                return all(_scan(item) for item in node)
-            return True
-
-        return _scan(workflow)
-
-
 @pytest.fixture
 def fake_manager(monkeypatch, tmp_path):
-    """Install a FakeWorkflowManager as conf.workflow_manager_instance and
-    point fullConfFolder at a scratch dir with a seed workflows.json, so
-    every test below exercises the real route against fake, isolated state."""
-    manager = FakeWorkflowManager([{"name": "existing", "trigger": {}}])
+    """Install a real WorkflowManager (db=None - nothing this file
+    exercises touches self.db) as conf.workflow_manager_instance, pointed
+    at a scratch dir holding a seed workflows.json, so every test below
+    exercises the real route and the real import_workflows() against
+    isolated state instead of the live workflows.json."""
+    (tmp_path / "workflows.json").write_text(json.dumps([{"name": "existing", "trigger": {}}]))
+    monkeypatch.setattr(workflow_manager_module, "fullConfFolder", str(tmp_path))
+    manager = WorkflowManager(db=None)
     monkeypatch.setattr(conf, "workflow_manager_instance", manager, raising=False)
-    monkeypatch.setattr(api_server_start, "fullConfFolder", str(tmp_path))
-    (tmp_path / "workflows.json").write_text("[]")
     return manager, tmp_path
 
 
@@ -223,6 +201,151 @@ def test_import_accepts_an_enabled_workflow_with_a_well_formed_trigger(client, a
         "trigger": {"object_type": "Devices", "event_type": "insert"},
         "conditions": [],
         "actions": [],
+    }]
+    resp = client.post(
+        "/config/workflows/import",
+        json={"content": base64.b64encode(json.dumps(good_workflow).encode()).decode()},
+        headers={**auth_headers(api_token), "Content-Type": "application/json"},
+    )
+    assert resp.status_code == 200
+    assert manager.workflows == good_workflow
+
+
+def test_import_rejects_an_enabled_workflow_missing_name(client, api_token, fake_manager):
+    """process_event() reads workflow["name"] (bracket access) for every
+    enabled workflow, unconditionally, before it even evaluates the
+    trigger - a missing "name" KeyErrors on this workflow's very next
+    event, not just once it fires."""
+    manager, tmp_path = fake_manager
+    bad_workflow = [{
+        "enabled": "Yes",
+        "trigger": {"object_type": "Devices", "event_type": "insert"},
+        "conditions": [],
+        "actions": [],
+    }]
+    resp = client.post(
+        "/config/workflows/import",
+        json={"content": base64.b64encode(json.dumps(bad_workflow).encode()).decode()},
+        headers={**auth_headers(api_token), "Content-Type": "application/json"},
+    )
+    assert resp.status_code == 400
+    assert "name" in resp.json.get("error", "")
+    assert manager.workflows == [{"name": "existing", "trigger": {}}]
+
+
+def test_import_rejects_an_enabled_workflow_with_an_unsupported_trigger_object_type(client, api_token, fake_manager):
+    """Trigger.__init__ (workflows/triggers.py) only maps "Devices" and
+    "Plugins_Objects" to a real query target - anything else raises
+    ValueError, but only once the trigger actually matches an event, so
+    this would otherwise sit dormant until the first matching event."""
+    manager, tmp_path = fake_manager
+    bad_workflow = [{
+        "name": "uploaded",
+        "enabled": "Yes",
+        "trigger": {"object_type": "NotARealTable", "event_type": "insert"},
+        "conditions": [],
+        "actions": [],
+    }]
+    resp = client.post(
+        "/config/workflows/import",
+        json={"content": base64.b64encode(json.dumps(bad_workflow).encode()).decode()},
+        headers={**auth_headers(api_token), "Content-Type": "application/json"},
+    )
+    assert resp.status_code == 400
+    assert "object_type" in resp.json.get("error", "")
+    assert manager.workflows == [{"name": "existing", "trigger": {}}]
+
+
+@pytest.mark.parametrize(("bad_action", "expected_in_error"), [
+    ({}, "type"),
+    ({"type": "not_a_real_action_type"}, "type"),
+    ({"type": "update_field"}, "field"),
+    ({"type": "update_field", "field": "devName"}, "value"),
+    ({"type": "run_plugin"}, "plugin"),
+    ({"type": "run_plugin", "plugin": "foo"}, "params"),
+])
+def test_import_rejects_an_enabled_workflow_with_a_malformed_action(client, api_token, fake_manager, bad_action, expected_in_error):
+    """execute_actions() (workflows/manager.py) dereferences action["type"]
+    unconditionally once any condition group matches, plus type-specific
+    fields (action["field"]/["value"] for update_field,
+    action["plugin"]/["params"] for run_plugin) - each missing/unsupported
+    case KeyErrors or crashes on this workflow's first matching event."""
+    manager, tmp_path = fake_manager
+    bad_workflow = [{
+        "name": "uploaded",
+        "enabled": "Yes",
+        "trigger": {"object_type": "Devices", "event_type": "insert"},
+        "conditions": [],
+        "actions": [bad_action],
+    }]
+    resp = client.post(
+        "/config/workflows/import",
+        json={"content": base64.b64encode(json.dumps(bad_workflow).encode()).decode()},
+        headers={**auth_headers(api_token), "Content-Type": "application/json"},
+    )
+    assert resp.status_code == 400, bad_action
+    assert expected_in_error in resp.json.get("error", ""), bad_action
+    assert manager.workflows == [{"name": "existing", "trigger": {}}]
+
+
+@pytest.mark.parametrize(("bad_conditions", "expected_in_error"), [
+    ([{}], "conditions"),
+    ([{"logic": 42, "conditions": []}], "logic"),
+    ([{"logic": "XOR", "conditions": []}], "logic"),
+    ([{"conditions": ["not a dict"]}], "object"),
+    ([{"conditions": [{"field": "devName", "value": "x"}]}], "operator"),
+    ([{"conditions": [{"field": "devName", "operator": "not_a_real_operator", "value": "x"}]}], "operator"),
+    ([{"conditions": [{"field": "devName", "operator": "equals"}]}], "value"),
+])
+def test_import_rejects_an_enabled_workflow_with_a_malformed_condition_group(client, api_token, fake_manager, bad_conditions, expected_in_error):
+    """execute_workflow() (workflows/manager.py) passes every top-level
+    "conditions" entry directly to ConditionGroup(), which unconditionally
+    dereferences group["conditions"] and a non-string/unsupported "logic"
+    the instant it's constructed - every entry nested inside that list is
+    either a simple Condition (needs "field"/"operator"/"value", operator
+    a real one) or another full group, recursively, matching
+    ConditionGroup.__init__()'s own "field" in condition branching."""
+    manager, tmp_path = fake_manager
+    bad_workflow = [{
+        "name": "uploaded",
+        "enabled": "Yes",
+        "trigger": {"object_type": "Devices", "event_type": "insert"},
+        "conditions": bad_conditions,
+        "actions": [],
+    }]
+    resp = client.post(
+        "/config/workflows/import",
+        json={"content": base64.b64encode(json.dumps(bad_workflow).encode()).decode()},
+        headers={**auth_headers(api_token), "Content-Type": "application/json"},
+    )
+    assert resp.status_code == 400, bad_conditions
+    assert expected_in_error in resp.json.get("error", ""), bad_conditions
+    assert manager.workflows == [{"name": "existing", "trigger": {}}]
+
+
+def test_import_accepts_an_enabled_workflow_with_well_formed_nested_conditions_and_every_action_type(client, api_token, fake_manager):
+    """The positive case for the two malformed checks above - a real,
+    deeply-nested condition-group tree and one action of every supported
+    type must all still be accepted."""
+    manager, tmp_path = fake_manager
+    good_workflow = [{
+        "name": "uploaded",
+        "enabled": "Yes",
+        "trigger": {"object_type": "Devices", "event_type": "insert"},
+        "conditions": [{
+            "logic": "AND",
+            "conditions": [
+                {"field": "devName", "operator": "equals", "value": "x"},
+                {"logic": "OR", "conditions": [
+                    {"field": "devMac", "operator": "contains", "value": "aa"},
+                ]},
+            ],
+        }],
+        "actions": [
+            {"type": "update_field", "field": "devName", "value": "new"},
+            {"type": "delete_device"},
+            {"type": "run_plugin", "plugin": "foo", "params": {}},
+        ],
     }]
     resp = client.post(
         "/config/workflows/import",
@@ -456,7 +579,7 @@ def test_import_serializes_concurrent_requests_file_and_memory_never_disagree(ap
     manager.workflows` ends up holding.
     """
     manager, tmp_path = fake_manager
-    real_write = api_server_start.write_file_atomically
+    real_write = workflow_manager_module.write_file_atomically
 
     def _delayed_write(path, content, mode=None):
         """Wrap the real write_file_atomically() with a short delay
@@ -465,7 +588,7 @@ def test_import_serializes_concurrent_requests_file_and_memory_never_disagree(ap
         real_write(path, content, mode=mode)
         time.sleep(0.05)
 
-    monkeypatch.setattr(api_server_start, "write_file_atomically", _delayed_write)
+    monkeypatch.setattr(workflow_manager_module, "write_file_atomically", _delayed_write)
 
     payloads = {
         "A": json.dumps([{"name": "from-A"}]),
