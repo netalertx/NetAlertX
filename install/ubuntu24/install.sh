@@ -326,7 +326,13 @@ umount "${INSTALL_DIR}/log"
 umount "${INSTALL_DIR}/api"
 
 echo "[INSTALL] Creating log and api folders if they don't exist"
-mkdir -p "${INSTALL_DIR}/log" "${INSTALL_DIR}/api"
+mkdir -p "${INSTALL_DIR}/log"
+if [ -L "${INSTALL_DIR}/api" ]; then
+  # Git tracks api as a symlink to /tmp/api, whose target may not exist yet.
+  mkdir -p "$(readlink -m "${INSTALL_DIR}/api")"
+else
+  mkdir -p "${INSTALL_DIR}/api"
+fi
 
 echo "[INSTALL] Mounting log and api folders as tmpfs"
 mount -t tmpfs -o noexec,nosuid,nodev tmpfs "${INSTALL_DIR}/log"
