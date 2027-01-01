@@ -326,17 +326,32 @@ umount "${INSTALL_DIR}/log"
 umount "${INSTALL_DIR}/api"
 
 echo "[INSTALL] Creating log and api folders if they don't exist"
-mkdir -p "${INSTALL_DIR}/log" "${INSTALL_DIR}/api"
+mkdir -p "${INSTALL_DIR}/log"
+API_DIR="${INSTALL_DIR}/api"
+if [ -L "$API_DIR" ]; then
+  # Git tracks api as a symlink to /tmp/api, whose target may not exist yet.
+  api_target="$(readlink "$API_DIR")"
+  case "$api_target" in
+    /*) ;;
+    *) api_target="${INSTALL_DIR}/${api_target}" ;;
+  esac
+  mkdir -p "$api_target"
+  API_DIR="$api_target"
+else
+  mkdir -p "$API_DIR"
+fi
 
 echo "[INSTALL] Mounting log and api folders as tmpfs"
+# Keep the directory underneath the mount writable by the service after any unmount.
+chown www-data:www-data "${API_DIR}"
 mount -t tmpfs -o noexec,nosuid,nodev tmpfs "${INSTALL_DIR}/log"
-mount -t tmpfs -o noexec,nosuid,nodev tmpfs "${INSTALL_DIR}/api"
+mount -t tmpfs -o noexec,nosuid,nodev tmpfs "${API_DIR}"
 
 
 # Create log files if they don't exist
 echo "[INSTALL] Creating log files if they don't exist"
 touch "${INSTALL_DIR}"/log/{app.log,execution_queue.log,app_front.log,app.php_errors.log,stderr.log,db_is_locked.log}
-touch "${INSTALL_DIR}"/api/user_notifications.json
+touch "${API_DIR}"/user_notifications.json
 # Create plugins sub-directory if it doesn't exist in case a custom log folder is used
 mkdir -p "${INSTALL_DIR}"/log/plugins
 
@@ -387,10 +402,11 @@ echo "[INSTALL] Fixing permissions after copied starter config & DB"
 if [ -f "$FILEDB" ]; then
     chown -R www-data:www-data "$FILEDB"
 fi
-chown root:www-data "${INSTALL_DIR}"/api/user_notifications.json
-chgrp -R www-data "${INSTALL_DIR}"
+chown root:www-data "${API_DIR}"/user_notifications.json
+chgrp -R www-data "${INSTALL_DIR}" "${API_DIR}"
 chmod -R u+rwx,g+rwx,o=rx "$WEB_UI_DIR"
 chmod -R u+rwx,g+rwx,o=rx "${INSTALL_DIR}"
+chmod -R u+rwX,g+rwX,o=rX "${API_DIR}"
 chmod -R u+rwX,g+rwX,o=rX "${INSTALL_DIR}/log"
 chmod -R u+rwX,g+rwX,o=rX "${INSTALL_DIR}/config"
 
