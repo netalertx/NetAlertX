@@ -205,7 +205,13 @@ def restore_app_conf(uploaded_text):
         if not ok:
             raise AppConfRestoreError(f"{key}'s value is not valid for its registered type ({data_type})")
 
-    write_file_atomically(fullConfPath, uploaded_text, mode=0o600)
+    # No explicit mode - preserves the existing app.conf's own mode/owner/
+    # group (see write_file_atomically()'s own docstring). A forced 0o600
+    # here would silently lock PHP-FPM out of reading app.conf on the
+    # bare-metal Debian/Ubuntu installers, which run it as a different
+    # user (www-data) than the Python backend (root) and deliberately
+    # chgrp the config directory to www-data so PHP can read it.
+    write_file_atomically(fullConfPath, uploaded_text)
 
     queued, queue_message = UserEventsQueueInstance().add_event("cron_restart_backend")
     if not queued:

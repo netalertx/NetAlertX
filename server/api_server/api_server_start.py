@@ -11,7 +11,7 @@ from datetime import timedelta
 
 import conf
 from const import fullConfFolder
-from utils.atomic_write import write_file_atomically
+from utils.atomic_write import write_file_atomically, PublishedButNotSyncedError
 
 # flake8: noqa: E402
 
@@ -1350,7 +1350,22 @@ def api_import_workflows(payload=None):
 
     workflows_path = os.path.join(fullConfFolder, "workflows.json")
     with _workflows_import_lock:
-        write_file_atomically(workflows_path, raw_text)
+        try:
+            write_file_atomically(workflows_path, raw_text)
+        except PublishedButNotSyncedError as e:
+            # Unlike every other write_file_atomically() failure, this one
+            # means the file on disk already holds the new content -
+            # os.replace() itself succeeded, only the follow-up durability
+            # fsync failed. manager.workflows must be reconciled to match
+            # what's really on disk (still under this same lock, so a
+            # concurrent request can't observe the file and memory
+            # disagreeing), while still reporting the durability problem
+            # rather than a plain success.
+            manager.workflows = parsed
+            return jsonify({
+                "success": False,
+                "error": f"Workflows were written but could not be synced to disk durably: {e}"
+            }), 500
         # Assigned directly from the already-validated, already-parsed list
         # this request just checked - not by calling load_workflows() again
         # to re-read the file it just wrote, which would be a second,

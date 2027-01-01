@@ -9,6 +9,7 @@ import io
 import json
 import os
 import re
+import stat
 import threading
 import time
 
@@ -393,6 +394,41 @@ def test_import_failed_replace_leaves_file_and_memory_intact(client, api_token, 
     assert resp.status_code == 500
     assert manager.workflows == [{"name": "existing", "trigger": {}}]
     assert (tmp_path / "workflows.json").read_text() == original_on_disk
+
+
+def test_import_reconciles_manager_after_a_publish_that_syncs_but_not_durably(client, api_token, fake_manager, monkeypatch):
+    """A directory-fsync failure happens strictly after os.replace() - the
+    file already holds the new content by then, unlike every other
+    failure mode (which leaves both the file and manager.workflows
+    untouched, see test_import_failed_replace_leaves_file_and_memory_intact
+    above). manager.workflows must be reconciled to match the file that's
+    really there, with the durability problem still surfaced as a
+    failure, not silently treated as an ordinary success."""
+    manager, tmp_path = fake_manager
+
+    real_fsync = os.fsync
+
+    def _fsync_dir_only(fd):
+        """Let the temp file's own fsync succeed; only fail the
+        directory's fsync (the one opened via os.open(), not a regular
+        file object)."""
+        if isinstance(fd, int) and stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError("directory fsync failed")
+        return real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", _fsync_dir_only)
+
+    new_workflows = [{"name": "uploaded", "trigger": {}}]
+    resp = client.post(
+        "/config/workflows/import",
+        json={"content": base64.b64encode(json.dumps(new_workflows).encode()).decode()},
+        headers={**auth_headers(api_token), "Content-Type": "application/json"},
+    )
+
+    assert resp.status_code == 500
+    assert resp.json.get("success") is False
+    assert manager.workflows == new_workflows
+    assert json.loads((tmp_path / "workflows.json").read_text()) == new_workflows
 
 
 def test_import_rejects_an_unauthenticated_request(client, fake_manager):
