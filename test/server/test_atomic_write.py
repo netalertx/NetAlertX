@@ -5,8 +5,10 @@ leave a truncated file and a concurrent reader only ever sees the complete
 old content or the complete new content, never a partial one.
 """
 
+import errno
 import os
 import stat
+import tempfile
 
 import pytest
 
@@ -14,6 +16,7 @@ from utils.atomic_write import write_file_atomically
 
 
 def test_writes_the_full_content(tmp_path):
+    """The published file ends up holding exactly the new content."""
     target = tmp_path / "app.conf"
     target.write_text("old content")
 
@@ -23,6 +26,7 @@ def test_writes_the_full_content(tmp_path):
 
 
 def test_applies_mode_to_the_published_file(tmp_path):
+    """A given `mode` ends up applied to the final published file."""
     target = tmp_path / "secret.conf"
 
     write_file_atomically(str(target), "secret stuff", mode=0o600)
@@ -31,6 +35,7 @@ def test_applies_mode_to_the_published_file(tmp_path):
 
 
 def test_leaves_no_orphan_temp_file_on_success(tmp_path):
+    """Only the final published file remains - no leftover temp file."""
     target = tmp_path / "app.conf"
     target.write_text("old content")
 
@@ -41,10 +46,13 @@ def test_leaves_no_orphan_temp_file_on_success(tmp_path):
 
 
 def test_failure_to_write_the_temp_file_leaves_the_original_untouched_and_no_orphan(tmp_path, monkeypatch):
+    """A failure before the publish step (here, at fsync) leaves the
+    original file untouched and no orphaned temp file behind."""
     target = tmp_path / "app.conf"
     target.write_text("original content")
 
     def _boom(*args, **kwargs):
+        """Simulate a write failure at the fsync step."""
         raise OSError("disk full")
 
     monkeypatch.setattr(os, "fsync", _boom)
@@ -66,15 +74,80 @@ def test_writes_into_the_same_directory_as_the_target(tmp_path, monkeypatch):
     target.write_text("old content")
 
     seen_dirs = []
-    import tempfile as tempfile_module
-    real_ntf = tempfile_module.NamedTemporaryFile
+    real_ntf = tempfile.NamedTemporaryFile
 
     def _spy_ntf(*args, **kwargs):
+        """Record the `dir` kwarg every NamedTemporaryFile() call receives,
+        then delegate to the real constructor."""
         seen_dirs.append(kwargs.get("dir"))
         return real_ntf(*args, **kwargs)
 
-    monkeypatch.setattr(tempfile_module, "NamedTemporaryFile", _spy_ntf)
+    monkeypatch.setattr(tempfile, "NamedTemporaryFile", _spy_ntf)
 
     write_file_atomically(str(target), "new content")
 
     assert seen_dirs == [str(target.parent)]
+
+
+def test_falls_back_to_a_direct_write_on_ebusy(tmp_path, monkeypatch):
+    """A bind-mounted single file makes os.replace() fail with EBUSY (the
+    kernel refuses to relink an active mount point's own directory entry) -
+    this must fall back to writing the target directly instead of failing
+    the whole restore outright, matching the single-file-bind-mount
+    deployment layout docs/MIGRATION.md documents as supported."""
+    target = tmp_path / "app.conf"
+    target.write_text("old content")
+
+    def _ebusy(*args, **kwargs):
+        raise OSError(errno.EBUSY, "Device or resource busy")
+
+    monkeypatch.setattr(os, "replace", _ebusy)
+
+    write_file_atomically(str(target), "new content")
+
+    assert target.read_text() == "new content"
+
+
+def test_does_not_fall_back_on_a_non_ebusy_replace_failure(tmp_path, monkeypatch):
+    """Only EBUSY is a known, documented, safe-to-fall-back-on cause - any
+    other os.replace() failure must propagate as a real error and leave the
+    original file untouched, not be silently papered over."""
+    target = tmp_path / "app.conf"
+    target.write_text("old content")
+
+    def _eperm(*args, **kwargs):
+        raise OSError(errno.EPERM, "Operation not permitted")
+
+    monkeypatch.setattr(os, "replace", _eperm)
+
+    with pytest.raises(OSError):
+        write_file_atomically(str(target), "new content")
+
+    assert target.read_text() == "old content"
+
+
+def test_syncs_the_containing_directory_after_replace(tmp_path, monkeypatch):
+    """Syncing the temp file's own contents doesn't persist the renamed
+    directory entry itself - the containing directory must be fsynced too,
+    or a power loss right after a "successful" replace could still lose
+    the rename."""
+    target = tmp_path / "app.conf"
+    target.write_text("old content")
+
+    synced_is_dir = []
+    real_fsync = os.fsync
+
+    def _spy_fsync(fd):
+        # Checked inside the spy, before the real call - the temp file's own
+        # fd is closed immediately after its fsync, and the directory fd is
+        # closed right after its own, so fstat()ing either one after
+        # write_file_atomically() has already returned would just raise
+        # "Bad file descriptor" instead of answering the question.
+        synced_is_dir.append(stat.S_ISDIR(os.fstat(fd).st_mode))
+        return real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", _spy_fsync)
+
+    write_file_atomically(str(target), "new content")
+
+    assert any(synced_is_dir), "no fsync call targeted the containing directory"

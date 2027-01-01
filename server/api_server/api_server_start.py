@@ -1133,6 +1133,48 @@ def api_import_csv(payload=None):
     return jsonify(result)
 
 
+#: Serializes a workflows.json import's file write and its
+#: manager.workflows assignment across concurrent requests (the Flask app
+#: runs threaded=True) - without this, two overlapping imports could leave
+#: the file holding one request's content while memory holds the other's,
+#: since validating fully before writing only guarantees each request's own
+#: write is atomic, not that two requests' writes and assignments can't
+#: interleave with each other.
+_workflows_import_lock = threading.Lock()
+
+
+def _decode_uploaded_content(missing_data_label):
+    """Extract uploaded text content from either a JSON `{"content": <base64>}`
+    body or a multipart `file` field - the shared request shape
+    `/config/app-conf/import` and `/config/workflows/import` both accept.
+    Returns `(text, None)` on success, or `(None, (body, status))` with a
+    ready-to-return Flask response otherwise. A JSON body that isn't an
+    object, or whose `content` isn't a string, is rejected explicitly here
+    rather than left to fail as an uncaught `AttributeError`/`TypeError`
+    once passed to `.get()`/`base64.b64decode()`.
+    """
+    if request.is_json:
+        body = request.json
+        if not isinstance(body, dict):
+            return None, (jsonify({"success": False, "error": "JSON body must be an object"}), 400)
+        content = body.get("content")
+        if content is not None:
+            if not isinstance(content, str):
+                return None, (jsonify({"success": False, "error": "'content' must be a string"}), 400)
+            try:
+                return base64.b64decode(content, validate=True).decode("utf-8"), None
+            except (binascii.Error, ValueError, UnicodeDecodeError) as e:
+                return None, (jsonify({"success": False, "error": f"Base64 decode failed: {e}"}), 400)
+
+    file_storage = request.files.get("file")
+    if not file_storage:
+        return None, (jsonify({"success": False, "error": f"No {missing_data_label} data found"}), 400)
+    try:
+        return file_storage.read().decode("utf-8"), None
+    except UnicodeDecodeError as e:
+        return None, (jsonify({"success": False, "error": f"File read failed: {e}"}), 400)
+
+
 @app.route("/config/app-conf/export", methods=["GET"])
 @validate_request(
     operation_id="export_app_conf",
@@ -1144,6 +1186,8 @@ def api_import_csv(payload=None):
     response_content_types=["application/octet-stream"]
 )
 def api_export_app_conf(payload=None):
+    """Return the current app.conf file's raw bytes as a downloadable
+    attachment, for the config-backup feature."""
     return Response(
         export_app_conf(),
         mimetype="application/octet-stream",
@@ -1163,19 +1207,12 @@ def api_export_app_conf(payload=None):
     allow_multipart_payload=True
 )
 def api_import_app_conf(payload=None):
-    if request.is_json and request.json.get("content"):
-        try:
-            uploaded_text = base64.b64decode(request.json.get("content"), validate=True).decode("utf-8")
-        except (binascii.Error, ValueError, UnicodeDecodeError) as e:
-            return jsonify({"success": False, "error": f"Base64 decode failed: {e}"}), 400
-    else:
-        file_storage = request.files.get("file")
-        if not file_storage:
-            return jsonify({"success": False, "error": "No app.conf data found"}), 400
-        try:
-            uploaded_text = file_storage.read().decode("utf-8")
-        except UnicodeDecodeError as e:
-            return jsonify({"success": False, "error": f"File read failed: {e}"}), 400
+    """Decode an uploaded app.conf backup and restore it via
+    restore_app_conf(), rejecting the whole request with a 400 if the
+    upload is malformed or fails schema validation."""
+    uploaded_text, error = _decode_uploaded_content("app.conf")
+    if error is not None:
+        return error
 
     try:
         restore_app_conf(uploaded_text)
@@ -1196,6 +1233,8 @@ def api_import_app_conf(payload=None):
     response_content_types=["application/json"]
 )
 def api_export_workflows(payload=None):
+    """Return the live WorkflowManager's current workflow list as a
+    downloadable JSON attachment, for the config-backup feature."""
     manager = conf.workflow_manager_instance
     if manager is None:
         return jsonify({"error": "Workflow manager is not ready yet"}), 503
@@ -1221,23 +1260,17 @@ def api_export_workflows(payload=None):
     allow_multipart_payload=True
 )
 def api_import_workflows(payload=None):
+    """Decode an uploaded workflows.json backup, validate every entry's
+    trigger tokens against the complete document before writing anything,
+    then atomically publish it and update the live WorkflowManager's
+    in-memory list directly from the already-validated data."""
     manager = conf.workflow_manager_instance
     if manager is None:
         return jsonify({"success": False, "error": "Workflow manager is not ready yet"}), 503
 
-    if request.is_json and request.json.get("content"):
-        try:
-            raw_text = base64.b64decode(request.json.get("content"), validate=True).decode("utf-8")
-        except (binascii.Error, ValueError, UnicodeDecodeError) as e:
-            return jsonify({"success": False, "error": f"Base64 decode failed: {e}"}), 400
-    else:
-        file_storage = request.files.get("file")
-        if not file_storage:
-            return jsonify({"success": False, "error": "No workflows data found"}), 400
-        try:
-            raw_text = file_storage.read().decode("utf-8")
-        except UnicodeDecodeError as e:
-            return jsonify({"success": False, "error": f"File read failed: {e}"}), 400
+    raw_text, error = _decode_uploaded_content("workflows")
+    if error is not None:
+        return error
 
     try:
         parsed = json.loads(raw_text)
@@ -1261,13 +1294,16 @@ def api_import_workflows(payload=None):
             }), 400
 
     workflows_path = os.path.join(fullConfFolder, "workflows.json")
-    write_file_atomically(workflows_path, raw_text)
-
-    # Assigned directly from the already-validated, already-parsed list this
-    # request just checked - not by calling load_workflows() again to
-    # re-read the file it just wrote, which would be a second, redundant,
-    # independently-failable parse of the same data.
-    manager.workflows = parsed
+    with _workflows_import_lock:
+        write_file_atomically(workflows_path, raw_text)
+        # Assigned directly from the already-validated, already-parsed list
+        # this request just checked - not by calling load_workflows() again
+        # to re-read the file it just wrote, which would be a second,
+        # redundant, independently-failable parse of the same data. Held
+        # under the same lock as the write above so a concurrent request
+        # can never observe the file holding one import's content while
+        # manager.workflows holds a different one's.
+        manager.workflows = parsed
 
     return jsonify({"success": True, "workflows": len(parsed)})
 

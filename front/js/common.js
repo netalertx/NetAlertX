@@ -473,19 +473,50 @@ function decodeSpecialChars(str) {
 }
 
 // ----------------------------------------------------
-// base64 conversion of UTF8 chars
+/**
+ * Base64-encode a UTF-8 string, safe for arbitrarily large input (a full
+ * app.conf or workflows.json backup, not just a short field). Processes
+ * the encoded bytes in bounded chunks rather than spreading the complete
+ * byte array into String.fromCharCode()'s own arguments at once - V8
+ * raises "Maximum call stack size exceeded" once a single spread call
+ * passes roughly 128K arguments, which a config/workflow backup can
+ * realistically exceed (confirmed live: 100,000 bytes succeeds, 200,000
+ * fails), where the btoa()-only call this replaced never had that limit.
+ */
 function utf8ToBase64(str) {
-  // Convert the string to a Uint8Array using TextEncoder
   const utf8Bytes = new TextEncoder().encode(str);
 
-  // Convert the Uint8Array to a base64-encoded string
-  return btoa(String.fromCharCode(...utf8Bytes));
+  const CHUNK_SIZE = 8192;
+  let binary = "";
+  for (let offset = 0; offset < utf8Bytes.length; offset += CHUNK_SIZE) {
+    const chunk = utf8Bytes.subarray(offset, offset + CHUNK_SIZE);
+    binary += String.fromCharCode(...chunk);
+  }
+
+  return btoa(binary);
 }
 
 
 // -----------------------------------------------------------------------------
 // General utilities
 // -----------------------------------------------------------------------------
+
+/**
+ * Escape HTML-significant characters so untrusted text (e.g. server error
+ * text reflecting an attacker-supplied value, like a workflow's own name)
+ * can safely be interpolated into a write_notification() message - the
+ * Notifications page renders stored notification content via innerHTML
+ * (front/userNotifications.php, DataTables), and write_notification()'s
+ * own server-side storage does not encode its content, only truncate it.
+ */
+function escapeHtml(str) {
+  return String(str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
 
 // check if JSON object
 function isJsonObject(value) {

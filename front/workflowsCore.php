@@ -1240,11 +1240,15 @@ function saveWorkflows()
     contentType: "application/json",
   })
     .done(function(response) {
-      write_notification(response.success ? `[WF] Workflows saved successfully` : `[WF]: ${response.error || "Unknown error"}`, response.success ? 'info' : 'interrupt');
+      // response.error can reflect attacker-supplied content (e.g. an
+      // imported workflow's own name, echoed back in a rejected-token
+      // error) - escaped before reaching write_notification(), since the
+      // Notifications page renders stored content via innerHTML.
+      write_notification(response.success ? `[WF] Workflows saved successfully` : `[WF]: ${escapeHtml(response.error || "Unknown error")}`, response.success ? 'info' : 'interrupt');
     })
     .fail(function(jqXHR, textStatus, errorThrown) {
       console.warn("Failed to save workflows.json:", textStatus, errorThrown);
-      write_notification(`[WF]: Save failed (${jqXHR.responseJSON?.error || textStatus})`, 'interrupt');
+      write_notification(`[WF]: Save failed (${escapeHtml(jqXHR.responseJSON?.error || textStatus)})`, 'interrupt');
     })
     .always(function() {
       hideSpinner();

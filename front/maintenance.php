@@ -518,11 +518,17 @@ function UploadConfig()
     data: JSON.stringify({ content: appConfBase64 }),
     contentType: "application/json",
     success: function(response) {
-      write_notification(response.success ? `[Maintenance] Configuration restored successfully` : `[Important] ${response.error || "Unknown error"}`, response.success ? 'info' : 'interrupt');
+      // Escaped defensively before reaching write_notification() (the
+      // Notifications page renders stored content via innerHTML) - today's
+      // restore_app_conf() error text only ever reflects a constrained,
+      // alphanumeric setting key, never raw value content, but the same
+      // escaping workflowsCore.php's saveWorkflows() needs for its own
+      // (currently unconstrained) reflected content costs nothing here.
+      write_notification(response.success ? `[Maintenance] Configuration restored successfully` : `[Important] ${escapeHtml(response.error || "Unknown error")}`, response.success ? 'info' : 'interrupt');
     },
     error: function(xhr, status, error) {
       console.error("Error restoring configuration:", status, error);
-      write_notification(`[Important] Error: ${xhr.responseJSON?.error || error}`, 'interrupt');
+      write_notification(`[Important] Error: ${escapeHtml(xhr.responseJSON?.error || error)}`, 'interrupt');
     }
   });
 }

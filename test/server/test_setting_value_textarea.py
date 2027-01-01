@@ -158,6 +158,8 @@ class TestSettingValueToPythonTypeQuoteHandling:
         assert value == "----not processed----"
 
     def test_plain_single_quoted_set_type_still_parses(self):
+        """A plain Python-dict-repr-style set_type with no special
+        characters still parses correctly via the fallback swap."""
         plain = "{'dataType': 'string', 'elements': [{'elementType': 'input'}]}"
         value = setting_value_to_python_type(plain, "hello")
         assert value == "hello"

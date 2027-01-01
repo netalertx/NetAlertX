@@ -54,12 +54,15 @@ def _stub_environment(tmp_path, monkeypatch):
 
 
 def test_export_returns_the_current_app_conf_bytes(_stub_environment):
+    """export_app_conf() returns fullConfPath's current content, unchanged."""
     app_conf_path, _queued = _stub_environment
     app_conf_path.write_text("TIMEZONE='UTC'\nA=1\n")
     assert export_app_conf() == b"TIMEZONE='UTC'\nA=1\n"
 
 
 def test_restore_rejects_an_injection_attempt(_stub_environment):
+    """A value that's a call expression, not a Python literal, is rejected
+    outright by ast.literal_eval() - nothing is written."""
     app_conf_path, queued = _stub_environment
     original = app_conf_path.read_text()
     payload = "__import__('os').system('id')"
@@ -70,6 +73,8 @@ def test_restore_rejects_an_injection_attempt(_stub_environment):
 
 
 def test_restore_rejects_an_unregistered_key(_stub_environment):
+    """A key with no entry in the registered schema rejects the whole
+    restore, not just that line."""
     app_conf_path, queued = _stub_environment
     original = app_conf_path.read_text()
     with pytest.raises(AppConfRestoreError, match="NOT_REGISTERED is not a registered setting"):
@@ -79,6 +84,8 @@ def test_restore_rejects_an_unregistered_key(_stub_environment):
 
 
 def test_restore_rejects_a_duplicate_key(_stub_environment):
+    """Two lines for the same key reject the whole restore, even if both
+    are independently valid - a legitimate export never duplicates one."""
     app_conf_path, queued = _stub_environment
     original = app_conf_path.read_text()
     with pytest.raises(AppConfRestoreError, match="S_KEY appears more than once"):
@@ -94,7 +101,7 @@ def test_restore_rejects_a_metadata_json_line(_stub_environment):
     dropping it would be indistinguishable from writing it unexamined."""
     app_conf_path, queued = _stub_environment
     original = app_conf_path.read_text()
-    with pytest.raises(AppConfRestoreError, match="A_KEY__metadata cannot be restored"):
+    with pytest.raises(AppConfRestoreError, match="A_KEY__metadata's value is not valid for its registered type"):
         restore_app_conf('A_KEY__metadata={"dataType": "string"}\n')
     assert app_conf_path.read_text() == original
     assert queued == []
@@ -108,6 +115,8 @@ def test_restore_rejects_a_metadata_json_line(_stub_environment):
     ("A_KEY", "['a','b']"),
 ])
 def test_restore_accepts_every_registered_datatype(_stub_environment, key, valid_value):
+    """A legitimately-shaped value for every real dataType is accepted and
+    written, and queues the backend restart."""
     app_conf_path, queued = _stub_environment
     restore_app_conf(f"{key}={valid_value}\n")
     assert f"{key}={valid_value}" in app_conf_path.read_text()
@@ -122,6 +131,8 @@ def test_restore_accepts_every_registered_datatype(_stub_environment, key, valid
     ("A_KEY", "[a,b]"),            # unquoted elements
 ])
 def test_restore_rejects_malformed_value_per_datatype(_stub_environment, key, bad_value):
+    """A value that's syntactically close but wrong for its key's
+    registered dataType is rejected, nothing written."""
     app_conf_path, queued = _stub_environment
     original = app_conf_path.read_text()
     with pytest.raises(AppConfRestoreError):
@@ -172,6 +183,8 @@ def test_restore_accepts_a_real_legitimately_exported_backup_unchanged(_stub_env
 
 
 def test_restore_ignores_blank_lines_and_comments(_stub_environment):
+    """Blank lines and "#"-prefixed comment lines pass through without
+    being treated as settings at all."""
     app_conf_path, queued = _stub_environment
     restore_app_conf("# a comment\n\nS_KEY='hello'\n   \n# another\n")
     assert "S_KEY='hello'" in app_conf_path.read_text()
@@ -179,6 +192,8 @@ def test_restore_ignores_blank_lines_and_comments(_stub_environment):
 
 
 def test_restore_rejects_a_line_with_no_equals_sign(_stub_environment):
+    """A non-blank, non-comment line that isn't a key=value assignment at
+    all is rejected outright."""
     app_conf_path, queued = _stub_environment
     original = app_conf_path.read_text()
     with pytest.raises(AppConfRestoreError):
@@ -187,11 +202,90 @@ def test_restore_rejects_a_line_with_no_equals_sign(_stub_environment):
     assert queued == []
 
 
+def test_restore_accepts_the_real_shipped_app_conf_templates_own_formatting(_stub_environment):
+    """The real shipped app.conf template
+    (install/production-filesystem/data/config/app.conf) has array values
+    with spaces between elements and a string value followed by an inline
+    Python comment on the same line - both legitimate Python syntax that a
+    hand-rolled shape-matching regex (the first implementation of this
+    validator) rejected outright, breaking the export-then-restore round
+    trip for a real production file. ast.literal_eval() accepts both
+    natively, since it uses the real Python grammar."""
+    app_conf_path, queued = _stub_environment
+    restore_app_conf("A_KEY=['x', 'y', 'z']\nS_KEY='disabled'  # use 'on_notification' to enable\n")
+    source = app_conf_path.read_text()
+    assert "A_KEY=['x', 'y', 'z']" in source
+    assert "S_KEY='disabled'  # use 'on_notification' to enable" in source
+    assert queued == ["cron_restart_backend"]
+
+
+@pytest.mark.parametrize(("key", "syntactically_invalid_value"), [
+    ("I_KEY", "01"),
+    ("S_KEY", r"'\x'"),
+])
+def test_restore_rejects_a_value_that_is_not_valid_python_syntax(_stub_environment, key, syntactically_invalid_value):
+    """A leading-zero integer literal and a truncated \\x escape both look
+    plausible to a shape-only check but are not valid Python syntax - if
+    either reached app.conf, the next time it's compile()'d (helper.py's
+    own read_config_file()) would raise a SyntaxError and prevent the
+    backend from loading its configuration at all. ast.literal_eval() uses
+    the real Python grammar, so it rejects both the same way compile()
+    would."""
+    app_conf_path, queued = _stub_environment
+    original = app_conf_path.read_text()
+    with pytest.raises(AppConfRestoreError):
+        restore_app_conf(f"{key}={syntactically_invalid_value}\n")
+    assert app_conf_path.read_text() == original
+    assert queued == []
+
+
+def test_restore_rejects_a_bare_carriage_return_line_ending(_stub_environment):
+    """Splitting only on "\\n" lets a bare "\\r" (no paired "\\n") merge an
+    unvalidated assignment into whatever text precedes it on the same
+    "\\n"-delimited chunk - e.g. a chunk that starts with "#" (treated as a
+    comment and skipped entirely here) but contains a real assignment after
+    an embedded "\\r". Python's own universal-newline handling treats "\\r"
+    as a real line break when app.conf is next compile()'d, so that
+    assignment would execute as its own statement despite never passing
+    through this per-line validation loop. Rejected outright rather than
+    silently normalized, so the bytes written always match what was
+    validated."""
+    app_conf_path, queued = _stub_environment
+    original = app_conf_path.read_text()
+    with pytest.raises(AppConfRestoreError, match="plain"):
+        restore_app_conf("# backup\rNOT_REGISTERED=True\n")
+    assert app_conf_path.read_text() == original
+    assert queued == []
+
+
+def test_restore_surfaces_a_failed_restart_enqueue_but_the_file_is_already_restored(_stub_environment, monkeypatch):
+    """add_event() can itself fail (e.g. the execution queue log can't be
+    written) and returns (False, message) rather than raising - ignoring
+    that result would report a successful restore without ever scheduling
+    the backend restart a full app.conf replacement requires. The write
+    itself already succeeded by this point, so this must surface as a
+    distinct, explicit failure - not the same "nothing was written"
+    contract AppConfRestoreError carries for every validation rejection
+    above."""
+    app_conf_path, queued = _stub_environment
+    monkeypatch.setattr(
+        helper_module.UserEventsQueueInstance,
+        "add_event",
+        lambda self, action: (False, "queue log is not writable"),
+    )
+
+    with pytest.raises(AppConfRestoreError, match="restored.*restart.*failed"):
+        restore_app_conf("S_KEY='hello'\n")
+
+    assert "S_KEY='hello'" in app_conf_path.read_text()
+
+
 def test_restore_write_failure_leaves_the_original_untouched_and_no_orphan_temp(_stub_environment, monkeypatch):
     app_conf_path, queued = _stub_environment
     original = app_conf_path.read_text()
 
     def _boom(*args, **kwargs):
+        """Simulate write_file_atomically() itself failing."""
         raise OSError("disk full")
 
     monkeypatch.setattr(helper_module, "write_file_atomically", _boom)

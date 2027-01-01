@@ -40,6 +40,8 @@ SEED_APP_CONF = "TIMEZONE='UTC'\nSETPWD_enable_password=False\n"
 
 
 def _run(root, file_name, content):
+    """Dispatch query_replace_config.php's real POST handler via PHP CLI
+    against a scratch config dir, returning its output and that dir."""
     config_dir = root / "config"
     session_dir = root / "session"
     config_dir.mkdir()
@@ -67,6 +69,8 @@ def _run(root, file_name, content):
     ("devices.csv", b"devMac,devName\naa:bb:cc:dd:ee:ff,Test\n"),
 ])
 def test_legacy_endpoint_rejects_every_previously_allowed_filename(tmp_path, file_name, content):
+    """Every filename query_replace_config.php's allowlist used to accept
+    is now rejected outright, with nothing written to the config dir."""
     result, config_dir = _run(tmp_path, file_name, content)
     assert "Invalid fileName." in result.stdout, result.stdout + result.stderr
     assert "Configuration file saved successfully" not in result.stdout

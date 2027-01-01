@@ -9,6 +9,8 @@ import io
 import json
 import os
 import re
+import threading
+import time
 
 import pytest
 
@@ -19,16 +21,22 @@ from helper import get_setting_value
 
 @pytest.fixture(scope="session")
 def api_token():
+    """The real, running backend's own API_TOKEN, for building the
+    Authorization header every authenticated request in this file needs."""
     return get_setting_value("API_TOKEN")
 
 
 @pytest.fixture
 def client():
+    """A Flask test client bound to the real app object, so route
+    decorators (validate_request, auth_callable) run exactly as they
+    would for a real request."""
     with api_server_start.app.test_client() as client:
         yield client
 
 
 def auth_headers(token):
+    """Build the Authorization header every authenticated request below needs."""
     return {"Authorization": f"Bearer {token}"}
 
 
@@ -43,9 +51,12 @@ class FakeWorkflowManager:
         self.workflows = workflows
 
     def validate_workflow_tokens(self, workflow):
+        """Mirror the real rule: every {{trigger.X}} token in `workflow`
+        must name a column in VALID_COLUMNS."""
         token_re = re.compile(r"\{\{trigger\.(\w+)\}\}")
 
         def _scan(node):
+            """Recursively check every string leaf under `node`."""
             if isinstance(node, str):
                 return all(col in self.VALID_COLUMNS for col in token_re.findall(node))
             if isinstance(node, dict):
@@ -59,6 +70,9 @@ class FakeWorkflowManager:
 
 @pytest.fixture
 def fake_manager(monkeypatch, tmp_path):
+    """Install a FakeWorkflowManager as conf.workflow_manager_instance and
+    point fullConfFolder at a scratch dir with a seed workflows.json, so
+    every test below exercises the real route against fake, isolated state."""
     manager = FakeWorkflowManager([{"name": "existing", "trigger": {}}])
     monkeypatch.setattr(conf, "workflow_manager_instance", manager, raising=False)
     monkeypatch.setattr(api_server_start, "fullConfFolder", str(tmp_path))
@@ -78,6 +92,7 @@ def test_export_returns_the_current_workflows(client, api_token, fake_manager):
 
 
 def test_export_then_import_round_trips(client, api_token, fake_manager):
+    """What export returns is directly re-importable without modification."""
     export_resp = client.get("/config/workflows/export", headers=auth_headers(api_token))
     exported_bytes = export_resp.data
 
@@ -91,17 +106,49 @@ def test_export_then_import_round_trips(client, api_token, fake_manager):
 
 
 def test_export_returns_503_when_manager_not_ready(client, api_token, monkeypatch):
+    """The export route can't return anything meaningful before
+    conf.workflow_manager_instance is set - it returns 503, not a crash."""
     monkeypatch.setattr(conf, "workflow_manager_instance", None, raising=False)
     resp = client.get("/config/workflows/export", headers=auth_headers(api_token))
     assert resp.status_code == 503
 
 
 def test_export_rejects_an_unauthenticated_request(client, fake_manager):
+    """The export route enforces auth_callable=is_authorized like every
+    other route."""
     resp = client.get("/config/workflows/export")
     assert resp.status_code in (401, 403)
 
 
+def test_import_rejects_a_non_object_json_body_cleanly(client, api_token, fake_manager):
+    """A JSON body that isn't an object (e.g. a bare list) has no .get()
+    method - must be rejected with a clean 400, not an uncaught
+    AttributeError surfacing as a 500."""
+    resp = client.post(
+        "/config/workflows/import",
+        json=[],
+        headers={**auth_headers(api_token), "Content-Type": "application/json"},
+    )
+    assert resp.status_code == 400
+    assert resp.json.get("success") is False
+
+
+def test_import_rejects_a_non_string_content_field_cleanly(client, api_token, fake_manager):
+    """A `content` field that isn't a string (e.g. an int) would otherwise
+    reach base64.b64decode() and raise an uncaught TypeError, surfacing as
+    a 500 instead of a clean 400."""
+    resp = client.post(
+        "/config/workflows/import",
+        json={"content": 1},
+        headers={**auth_headers(api_token), "Content-Type": "application/json"},
+    )
+    assert resp.status_code == 400
+    assert resp.json.get("success") is False
+
+
 def test_import_accepts_an_empty_list(client, api_token, fake_manager):
+    """An empty list is a legitimate "no workflows configured" state, not
+    malformed input - it must be accepted and published."""
     manager, tmp_path = fake_manager
     resp = client.post(
         "/config/workflows/import",
@@ -116,6 +163,8 @@ def test_import_accepts_an_empty_list(client, api_token, fake_manager):
 
 
 def test_import_rejects_a_non_list_top_level_value(client, api_token, fake_manager):
+    """A JSON object (not a list) at the top level is rejected outright,
+    leaving the file and in-memory state untouched."""
     manager, tmp_path = fake_manager
     original_on_disk = (tmp_path / "workflows.json").read_text()
     resp = client.post(
@@ -130,6 +179,8 @@ def test_import_rejects_a_non_list_top_level_value(client, api_token, fake_manag
 
 
 def test_import_rejects_a_non_object_entry(client, api_token, fake_manager):
+    """A non-object list entry is rejected outright, naming its index,
+    leaving the file and in-memory state untouched."""
     manager, tmp_path = fake_manager
     original_on_disk = (tmp_path / "workflows.json").read_text()
     resp = client.post(
@@ -144,6 +195,9 @@ def test_import_rejects_a_non_object_entry(client, api_token, fake_manager):
 
 
 def test_import_rejects_an_entry_with_an_invalid_trigger_token(client, api_token, fake_manager):
+    """An entry whose {{trigger.X}} token names a column outside
+    VALID_COLUMNS is rejected outright, leaving the file and in-memory
+    state untouched."""
     manager, tmp_path = fake_manager
     original_on_disk = (tmp_path / "workflows.json").read_text()
     bad_workflow = [{"name": "bad", "trigger": "{{trigger.notAColumn}}"}]
@@ -191,6 +245,8 @@ def test_import_validates_the_complete_document_before_any_mutation(client, api_
 
 
 def test_import_accepts_a_multipart_file_upload(client, api_token, fake_manager):
+    """A multipart `file` field is accepted the same as the base64-JSON
+    path, when no JSON body is sent instead."""
     manager, tmp_path = fake_manager
     resp = client.post(
         "/config/workflows/import",
@@ -203,6 +259,8 @@ def test_import_accepts_a_multipart_file_upload(client, api_token, fake_manager)
 
 
 def test_import_writes_atomically_no_orphan_temp_file_on_success(client, api_token, fake_manager):
+    """A successful import leaves only the final workflows.json behind -
+    no leftover temp file from write_file_atomically()."""
     manager, tmp_path = fake_manager
     client.post(
         "/config/workflows/import",
@@ -213,10 +271,14 @@ def test_import_writes_atomically_no_orphan_temp_file_on_success(client, api_tok
 
 
 def test_import_failed_replace_leaves_file_and_memory_intact(client, api_token, fake_manager, monkeypatch):
+    """A failed os.replace() (simulated "disk full") after validation has
+    already passed must leave both the on-disk file and
+    manager.workflows unchanged - the publish never actually happened."""
     manager, tmp_path = fake_manager
     original_on_disk = (tmp_path / "workflows.json").read_text()
 
     def _boom(*args, **kwargs):
+        """Simulate a write failure at the os.replace() step."""
         raise OSError("disk full")
 
     monkeypatch.setattr(os, "replace", _boom)
@@ -232,9 +294,64 @@ def test_import_failed_replace_leaves_file_and_memory_intact(client, api_token, 
 
 
 def test_import_rejects_an_unauthenticated_request(client, fake_manager):
+    """The import route enforces auth_callable=is_authorized like every
+    other route."""
     resp = client.post(
         "/config/workflows/import",
         json={"content": base64.b64encode(b"[]").decode()},
         content_type="application/json",
     )
     assert resp.status_code in (401, 403)
+
+
+def test_import_serializes_concurrent_requests_file_and_memory_never_disagree(api_token, fake_manager, monkeypatch):
+    """Two overlapping /config/workflows/import requests must never leave
+    the file holding one request's content while manager.workflows holds
+    the other's - without a lock around both the write and the assignment,
+    request A could write, then request B could write and assign, then A's
+    own (now-delayed) assignment could run last, leaving memory holding A
+    while the file holds B. A short, deliberate delay is injected between
+    the write and the assignment for every request, on both threads, to
+    maximize the chance of exposing exactly that interleaving if the lock
+    weren't there; the test itself does not pick a winner - it only checks
+    that whichever content ends up in the file is the same one `
+    manager.workflows` ends up holding.
+    """
+    manager, tmp_path = fake_manager
+    real_write = api_server_start.write_file_atomically
+
+    def _delayed_write(path, content, mode=None):
+        """Wrap the real write_file_atomically() with a short delay
+        afterward, widening the window a missing lock would need to
+        actually interleave two requests' write+assign pairs."""
+        real_write(path, content, mode=mode)
+        time.sleep(0.05)
+
+    monkeypatch.setattr(api_server_start, "write_file_atomically", _delayed_write)
+
+    payloads = {
+        "A": json.dumps([{"name": "from-A"}]),
+        "B": json.dumps([{"name": "from-B"}]),
+    }
+    results = {}
+
+    def _post(label):
+        """POST payloads[label]'s content on its own test client, recording
+        the response status in results[label]."""
+        with api_server_start.app.test_client() as thread_client:
+            resp = thread_client.post(
+                "/config/workflows/import",
+                json={"content": base64.b64encode(payloads[label].encode()).decode()},
+                headers={**auth_headers(api_token), "Content-Type": "application/json"},
+            )
+            results[label] = resp.status_code
+
+    threads = [threading.Thread(target=_post, args=(label,)) for label in ("A", "B")]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert results == {"A": 200, "B": 200}
+    on_disk = json.loads((tmp_path / "workflows.json").read_text())
+    assert on_disk == manager.workflows, "file and in-memory workflows disagree after concurrent imports"

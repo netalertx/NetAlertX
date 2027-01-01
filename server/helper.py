@@ -1,5 +1,6 @@
 """Colection of generic functions to support NetAlertX"""
 
+import ast
 import io
 import sys
 import datetime
@@ -221,41 +222,66 @@ class AppConfRestoreError(Exception):
 
 
 _APP_CONF_LINE_RE = re.compile(r'^([A-Za-z0-9_]+)=(.*)$')
-#: Same numeric shape saveSettings() itself validates against before writing
-#: an integer (front/php/server/util.php) - reused verbatim, not re-derived.
-_APP_CONF_INTEGER_RE = re.compile(r'^([+-]?)(?:0+(?=\d))?((?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)$', re.IGNORECASE)
-_APP_CONF_ARRAY_RE = re.compile(r"^\[('(?:[^']*)'(?:,'(?:[^']*)')*)\]$")
-_APP_CONF_QUOTED_ELEMENT_RE = re.compile(r"'([^']*)'")
+
+#: Expected Python type(s) for each registered dataType, checked against
+#: what ast.literal_eval() actually parses a value to - see
+#: _parse_literal_value()'s own docstring for why literal_eval (not a
+#: hand-rolled shape regex) is the validator here.
+_APP_CONF_EXPECTED_TYPE = {
+    "string": str,
+    "integer": (int, float),
+    "boolean": bool,
+    "array": list,
+}
 
 
-def _is_safe_python_string_literal_content(content):
-    """True if `content` could have been produced by the same single-quote
-    escaping saveSettings() uses when writing a string/array-element value
-    (front/php/server/util.php's encode_python_string()) - no literal "'"
-    (encode_python_string() always replaces one with the {s-quote}
-    placeholder instead) and no odd-length trailing run of "\\" (which
-    would "absorb" the closing quote restore_app_conf() wraps around this
-    content as an escaped-quote character instead of a string terminator,
-    letting the Python literal run past where it should end and merge into
-    whatever text follows)."""
-    if "'" in content:
-        return False
-    trailing_backslashes = re.search(r'\\*$', content)
-    return len(trailing_backslashes.group(0)) % 2 == 0
+def _parse_literal_value(raw_value, data_type):
+    """Parse raw_value as a Python literal via ast.literal_eval() and check
+    the result's type matches what `data_type` expects. Returns a
+    `(parsed_value, ok)` tuple - `ok` is False (and `parsed_value` is
+    meaningless) on any failure: not a valid Python literal at all, or the
+    wrong type for this key's registered dataType. A tuple, not a bare
+    `None`-on-failure return, since `None` can't double as "invalid" here -
+    none of this codebase's registered dataTypes ever legitimately parse to
+    Python's own `None`, but relying on that accidentally would be fragile.
 
+    ast.literal_eval() - not a hand-rolled shape-check regex - is the
+    validator for two reasons found by an external review of the first
+    (regex-based) implementation: (1) it parses the *real* Python grammar,
+    so it naturally accepts whitespace variation inside list literals and a
+    trailing `# comment` on a value line (both present in real shipped
+    app.conf templates, e.g. LOADED_PLUGINS's own space-separated array and
+    SMTP_RUN's own inline comment) without a bespoke exception for each
+    shape; and (2) it naturally *rejects* a value that matches some
+    approximate shape but isn't actually valid Python source (a leading-zero
+    integer literal, a string with a truncated `\\x` escape) - the exact
+    gap a regex approximation left open, which would otherwise only surface
+    as a SyntaxError when app.conf is next exec()'d. It only ever parses a
+    literal structure (strings, numbers, lists, booleans, None) - never a
+    call, attribute access, or name lookup - so it's exactly as safe against
+    the same injection shapes the regex version was built to reject, with a
+    real parser behind the claim instead of an approximation of one.
+    """
+    try:
+        parsed = ast.literal_eval(raw_value)
+    except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError):
+        return None, False
 
-def _parse_python_string_array_literal(raw_value):
-    """Parse raw_value as a Python list-of-single-quoted-strings literal in
-    exactly the shape saveSettings()'s own `array` branch writes - "[]", or
-    "[" + one or more "'content'" joined by a literal "," + "]". Returns the
-    list of element contents, or None if raw_value doesn't match that exact
-    shape (e.g. extra whitespace, a missing comma, an unterminated quote)."""
-    if raw_value == '[]':
-        return []
-    match = _APP_CONF_ARRAY_RE.match(raw_value)
-    if not match:
-        return None
-    return _APP_CONF_QUOTED_ELEMENT_RE.findall(match.group(1))
+    expected = _APP_CONF_EXPECTED_TYPE.get(data_type)
+    if expected is None:
+        return None, False
+    # bool is a subclass of int in Python - isinstance(True, int) is True -
+    # so an integer-typed key must explicitly reject a bare True/False, and
+    # a boolean-typed key's own isinstance(parsed, bool) check already only
+    # matches real bools, never needing the same exclusion in reverse.
+    if data_type == "integer" and isinstance(parsed, bool):
+        return None, False
+    if not isinstance(parsed, expected):
+        return None, False
+    if data_type == "array" and not all(isinstance(e, str) for e in parsed):
+        return None, False
+
+    return parsed, True
 
 
 def _settings_schema_from_conf():
@@ -303,11 +329,22 @@ def restore_app_conf(uploaded_text):
     replacement can change anything a single settings save can (e.g.
     LOADED_PLUGINS, CORS_ORIGINS).
     """
+    # A bare "\r" (old Mac-style line ending, with no paired "\n") would
+    # otherwise let a line merge into whatever precedes it when only
+    # splitting on "\n" - e.g. "# backup\rREAL_KEY=True" reads as one
+    # "comment" chunk here (skipped before reaching the per-line check
+    # below) while Python's own universal-newline handling treats "\r" as a
+    # real line break, executing REAL_KEY=True as its own statement once
+    # this content is actually exec()'d. Rejected outright rather than
+    # silently normalized, so the bytes written always match what was
+    # validated, unchanged.
+    if "\r" in uploaded_text:
+        raise AppConfRestoreError("the uploaded file must use plain \\n line endings")
+
     schema = _settings_schema_from_conf()
     seen_keys = set()
 
-    for line_number, raw_line in enumerate(uploaded_text.split("\n"), start=1):
-        line = raw_line.rstrip("\r")
+    for line_number, line in enumerate(uploaded_text.split("\n"), start=1):
         stripped = line.strip()
         if stripped == "" or stripped.startswith("#"):
             continue
@@ -327,31 +364,32 @@ def restore_app_conf(uploaded_text):
 
         data_type = schema[key]
 
-        if data_type == "string":
-            is_quoted = len(raw_value) >= 2 and raw_value[0] == "'" and raw_value[-1] == "'"
-            if not is_quoted or not _is_safe_python_string_literal_content(raw_value[1:-1]):
-                raise AppConfRestoreError(f"{key}'s value is not a valid string literal")
-        elif data_type == "integer":
-            if not _APP_CONF_INTEGER_RE.match(raw_value):
-                raise AppConfRestoreError(f"{key}'s value is not a valid number")
-        elif data_type == "boolean":
-            if raw_value not in ("True", "False"):
-                raise AppConfRestoreError(f"{key}'s value is not a valid boolean")
-        elif data_type == "none":
-            if raw_value != "''":
-                raise AppConfRestoreError(f"{key}'s value is not the expected empty placeholder")
-        elif data_type == "array":
-            elements = _parse_python_string_array_literal(raw_value)
-            if elements is None or not all(_is_safe_python_string_literal_content(e) for e in elements):
-                raise AppConfRestoreError(f"{key}'s value is not a valid list literal")
+        if data_type == "none":
+            parsed, ok = _parse_literal_value(raw_value, "string")
+            ok = ok and parsed == ""
+        elif data_type in _APP_CONF_EXPECTED_TYPE:
+            parsed, ok = _parse_literal_value(raw_value, data_type)
         else:
             # json (always __metadata in practice) or any other registered
             # type - never accepted in a restore, see this function's own
             # docstring.
-            raise AppConfRestoreError(f"{key} cannot be restored (unsupported type)")
+            ok = False
+
+        if not ok:
+            raise AppConfRestoreError(f"{key}'s value is not valid for its registered type ({data_type})")
 
     write_file_atomically(fullConfPath, uploaded_text, mode=0o600)
-    UserEventsQueueInstance().add_event("cron_restart_backend")
+
+    queued, queue_message = UserEventsQueueInstance().add_event("cron_restart_backend")
+    if not queued:
+        # The file is already restored at this point (the write above
+        # succeeded) - this only means the automatic restart didn't get
+        # scheduled, not that the restore itself failed. Surfaced as its
+        # own distinct outcome so a caller doesn't read "success" and
+        # assume the backend will pick up the change on its own.
+        raise AppConfRestoreError(
+            f"app.conf was restored, but scheduling the backend restart failed: {queue_message}"
+        )
 
 
 #: Permissive default kept deliberately for a documented migration window, so
@@ -816,6 +854,12 @@ def parse_set_type_descriptor(set_type):
         pass
 
     def _repl(match):
+        """Convert one matched single-quoted Python string delimiter pair
+        into a double-quoted JSON one: un-escape the Python-only `\\'`
+        sequence back to a literal `'` (no longer needs escaping once the
+        delimiter is no longer `'`), then escape any literal `"` so it
+        can't prematurely close the JSON string it's about to become
+        part of."""
         inner = match.group(1).replace("\\'", "'").replace('"', '\\"')
         return '"' + inner + '"'
 
