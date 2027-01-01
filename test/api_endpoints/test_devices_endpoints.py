@@ -31,7 +31,8 @@ def auth_headers(token):
     return {"Authorization": f"Bearer {token}"}
 
 
-def create_dummy(client, api_token, test_mac):
+def create_dummy(client, api_token, test_mac, **fields):
+    """Create a test device; `fields` override the default payload."""
     payload = {
         "createNew": True,
         "devName": "Test Device",
@@ -39,6 +40,7 @@ def create_dummy(client, api_token, test_mac):
         "devType": "Router",
         "devVendor": "TestVendor",
     }
+    payload.update(fields)
     client.post(f"/device/{test_mac}", json=payload, headers=auth_headers(api_token))
 
 
@@ -305,6 +307,74 @@ def test_get_all_devices_pagination(client, api_token):
             "/devices?offset=-1", headers=auth_headers(api_token)
         )
         assert resp_bad_offset.status_code == 422
+    finally:
+        for mac in macs:
+            delete_dummy(client, api_token, mac)
+
+
+def search_devices(client, api_token, **body):
+    """POST /devices/search with `body` and return the response."""
+    return client.post("/devices/search", json=body, headers=auth_headers(api_token))
+
+
+def test_search_devices_by_vendor(client, api_token):
+    """A search term must match the vendor as well as the name, as the
+    endpoint description says. The names and the vendor are unique to this
+    test, so the result doesn't depend on what else is in the DB."""
+    macs = [f"aa:bb:cc:dd:a1:0{i}" for i in (1, 2, 3)]
+    # Created in reverse, so devMac order isn't the order of insertion.
+    for i, mac in enumerate(reversed(macs), start=1):
+        create_dummy(client, api_token, mac, devName=f"srch-vendor-cam-{i}", devVendor="Srchvendor Labs")
+
+    try:
+        by_vendor = search_devices(client, api_token, query="Srchvendor")
+        assert by_vendor.status_code == 200
+        assert by_vendor.json.get("success") is True
+        assert [d["devMac"] for d in by_vendor.json["devices"]] == macs
+
+        by_name = search_devices(client, api_token, query="srch-vendor-cam")
+        assert by_name.status_code == 200
+        assert [d["devMac"] for d in by_name.json["devices"]] == macs
+    finally:
+        for mac in macs:
+            delete_dummy(client, api_token, mac)
+
+
+def test_search_devices_limit(client, api_token):
+    """`limit` must cap the result, taking the first matches in devMac
+    order, and out-of-range values must be rejected, not clamped."""
+    macs = [f"aa:bb:cc:dd:a2:0{i}" for i in (1, 2, 3)]
+    # Created in reverse, so devMac order isn't the order of insertion.
+    for i, mac in enumerate(reversed(macs), start=1):
+        create_dummy(client, api_token, mac, devName=f"srch-limit-cam-{i}")
+
+    try:
+        without_limit = search_devices(client, api_token, query="srch-limit-cam")
+        assert [d["devMac"] for d in without_limit.json["devices"]] == macs
+
+        limited = search_devices(client, api_token, query="srch-limit-cam", limit=2)
+        assert limited.status_code == 200
+        assert [d["devMac"] for d in limited.json["devices"]] == macs[:2]
+
+        assert search_devices(client, api_token, query="srch-limit-cam", limit=0).status_code == 422
+        assert search_devices(client, api_token, query="srch-limit-cam", limit=501).status_code == 422
+    finally:
+        for mac in macs:
+            delete_dummy(client, api_token, mac)
+
+
+def test_search_devices_default_limit(client, api_token):
+    """Without `limit`, a search returns at most the 50 devices the request
+    schema gives as its default."""
+    macs = [f"aa:bb:cc:dd:a3:{i:02x}" for i in range(51)]
+    # Created in reverse, so devMac order isn't the order of insertion.
+    for mac in reversed(macs):
+        create_dummy(client, api_token, mac, devName="srch-default-cam")
+
+    try:
+        resp = search_devices(client, api_token, query="srch-default-cam")
+        assert resp.status_code == 200
+        assert [d["devMac"] for d in resp.json["devices"]] == macs[:50]
     finally:
         for mac in macs:
             delete_dummy(client, api_token, mac)
