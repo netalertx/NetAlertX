@@ -2,11 +2,13 @@
 Regression guard for security.php's logout handler clearing both of this
 app's cookies - COOKIE_SAVE_LOGIN_NAME and the new UI's netalertx_session.
 
-No PHP binary exists in this devcontainer image (confirmed, same
-constraint as test_save_settings_reload_wait_tracks_cors_origins_change),
-so this checks the static source for the fix's actual shape rather than
+This checks the static source for the fix's actual shape rather than
 executing it - a static assertion on the handler's control flow, not a
-substitute for a real PHP-interpreter test.
+substitute for a real PHP-interpreter test. Not because no PHP binary is
+available (php83 is, confirmed live elsewhere in test/backend/, e.g.
+test_app_conf_string_escaping.py) - security.php requires a full request
+context (session, DB, security.php's own auth checks) that's heavier to
+stand up than this logout-specific control-flow check needs.
 """
 
 from __future__ import annotations

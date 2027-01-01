@@ -5,9 +5,12 @@ authenticated) must regenerate the PHP session ID before elevating
 privilege, or an attacker who fixed the victim's PHPSESSID before the
 bridge ran inherits the now-authenticated session (CWE-384).
 
-No PHP binary exists in this devcontainer image (same constraint as
-test_security_php_logout.py), so this checks the static source for the
-fix's actual shape rather than executing it.
+This checks the static source for the fix's actual shape rather than
+executing it - not because no PHP binary is available (php83 is,
+confirmed live elsewhere in test/backend/, e.g.
+test_app_conf_string_escaping.py), but because security.php requires a
+full request context (session, DB, its own auth checks) that's heavier
+to stand up than this fixation-specific control-flow check needs.
 """
 
 from __future__ import annotations
