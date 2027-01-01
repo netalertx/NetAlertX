@@ -342,6 +342,8 @@ else
 fi
 
 echo "[INSTALL] Mounting log and api folders as tmpfs"
+# Keep the directory underneath the mount writable by the service after any unmount.
+chown www-data:www-data "${API_DIR}"
 mount -t tmpfs -o noexec,nosuid,nodev tmpfs "${INSTALL_DIR}/log"
 mount -t tmpfs -o noexec,nosuid,nodev tmpfs "${API_DIR}"
 
@@ -403,7 +405,8 @@ fi
 chown root:www-data "${API_DIR}"/user_notifications.json
 chgrp -R www-data "${INSTALL_DIR}" "${API_DIR}"
 chmod -R u+rwx,g+rwx,o=rx "$WEB_UI_DIR"
-chmod -R u+rwx,g+rwx,o=rx "${INSTALL_DIR}" "${API_DIR}"
+chmod -R u+rwx,g+rwx,o=rx "${INSTALL_DIR}"
+chmod -R u+rwX,g+rwX,o=rX "${API_DIR}"
 chmod -R u+rwX,g+rwX,o=rX "${INSTALL_DIR}/log"
 chmod -R u+rwX,g+rwX,o=rX "${INSTALL_DIR}/config"
 

@@ -378,6 +378,8 @@ fi
 printf "%b\n" "--------------------------------------------------------------------------"
 printf "%b\n" "${GREEN}[INSTALLING]                          ${RESET}Mounting log and api folders as tmpfs"
 printf "%b\n" "--------------------------------------------------------------------------"
+# The tmpfs is unmounted on exit, so the directory underneath must stay writable by the service.
+chown www-data:www-data "${API_DIR}"
 mountpoint -q "${INSTALL_DIR}/log" || mount -t tmpfs -o noexec,nosuid,nodev tmpfs "${INSTALL_DIR}/log"
 mountpoint -q "${API_DIR}" || mount -t tmpfs -o noexec,nosuid,nodev tmpfs "${API_DIR}"
 chown -R www-data:www-data "${INSTALL_DIR}/log" "${API_DIR}"
