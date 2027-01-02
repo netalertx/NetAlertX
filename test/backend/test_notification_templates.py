@@ -363,21 +363,137 @@ class TestConstructNotificationsTemplates(unittest.TestCase):
     def test_html_fields_selection_and_order(self, mock_setting):
         from models.notification_instance import construct_notifications
 
-        mock_setting.side_effect = self._setting_factory({
-            "NTFPRCS_HTML_FIELDS_new_devices": ["eveIp", "devName", "eveMac"],
-            "NTFPRCS_TEXT_TEMPLATE_new_devices": "{devName} - {devComments}",
-        })
         json_data = _make_json("new_devices", SAMPLE_NEW_DEVICES, NEW_DEVICE_COLUMNS)
         original = deepcopy(json_data)
-        html, text, preview = construct_notifications(json_data, "new_devices")
+        preview_cases = [
+            (["eveIp"], "192.168.1.42; 192.168.1.99"),
+            (["eveIp", "devName"], "192.168.1.42 • MyPhone; 192.168.1.99 • Laptop"),
+            (
+                ["eveIp", "devName", "eveMac"],
+                "192.168.1.42 • MyPhone • aa:bb:cc:dd:ee:ff; "
+                "192.168.1.99 • Laptop • 11:22:33:44:55:66",
+            ),
+        ]
 
-        self.assertLess(html.index(">eveIp</th>"), html.index(">devName</th>"))
-        self.assertLess(html.index(">devName</th>"), html.index(">eveMac</th>"))
-        self.assertNotIn(">devComments</th>", html)
-        self.assertNotIn("Office", html)
-        self.assertIn("Laptop - Office", text)
-        self.assertIn("192.168.1.42 • MyPhone • aa:bb:cc:dd:ee:ff", preview)
-        self.assertEqual(json_data, original)
+        for fields, expected_preview in preview_cases:
+            with self.subTest(fields=fields):
+                mock_setting.side_effect = self._setting_factory({
+                    "NTFPRCS_HTML_FIELDS_new_devices": fields,
+                    "NTFPRCS_TEXT_TEMPLATE_new_devices": "{devName} - {devComments}",
+                })
+                html, text, preview = construct_notifications(json_data, "new_devices")
+
+                field_positions = [html.index(f">{field}</th>") for field in fields]
+                self.assertEqual(field_positions, sorted(field_positions))
+                self.assertNotIn(">devComments</th>", html)
+                self.assertNotIn("Office", html)
+                self.assertIn("Laptop - Office", text)
+                self.assertEqual(preview, f"Test Section: {expected_preview}")
+                self.assertEqual(json_data, original)
+
+    @patch("models.notification_instance.get_setting_value")
+    def test_html_fields_selection_across_all_sections(self, mock_setting):
+        from models.notification_instance import construct_notifications
+
+        device_columns = NEW_DEVICE_COLUMNS
+        plugin_columns = [
+            "plugin",
+            "objectPrimaryId",
+            "objectSecondaryId",
+            "dateTimeChanged",
+            "watchedValue1",
+            "watchedValue2",
+            "watchedValue3",
+            "watchedValue4",
+            "status",
+        ]
+        plugin_rows = [
+            {
+                "plugin": "ExamplePlugin",
+                "objectPrimaryId": "device-1",
+                "objectSecondaryId": "sensor-1",
+                "dateTimeChanged": "2025-01-15 12:00:00",
+                "watchedValue1": "10.20.30.40",
+                "watchedValue2": "online",
+                "watchedValue3": "",
+                "watchedValue4": "",
+                "status": "changed",
+            }
+        ]
+        sections = [
+            (
+                "new_devices",
+                "New Device",
+                ["eveIp", "devName"],
+                "{devName} - {eveEventType}",
+            ),
+            (
+                "down_devices",
+                "Device Down",
+                ["eveMac", "eveDateTime"],
+                "{devName} - {eveEventType}",
+            ),
+            (
+                "down_reconnected",
+                "Down Reconnected",
+                ["eveEventType", "eveIp"],
+                "{devName} - {eveEventType}",
+            ),
+            (
+                "events",
+                "Connected",
+                ["devVendor", "eveEventType", "devName"],
+                "{devName} - {eveEventType}",
+            ),
+            (
+                "plugins",
+                None,
+                ["watchedValue1", "status", "plugin"],
+                "{plugin} - {watchedValue1} - {status}",
+            ),
+        ]
+
+        for section, event_type, selected_fields, text_template in sections:
+            with self.subTest(section=section):
+                if section == "plugins":
+                    rows = plugin_rows
+                    columns = plugin_columns
+                else:
+                    rows = [
+                        {
+                            **SAMPLE_NEW_DEVICES[0],
+                            "eveEventType": event_type,
+                            "devVendor": "Test Vendor",
+                        }
+                    ]
+                    columns = device_columns
+
+                json_data = _make_json(section, rows, columns)
+                original = deepcopy(json_data)
+                mock_setting.side_effect = self._setting_factory({
+                    "NTFPRCS_TEXT_SECTION_HEADERS": False,
+                    f"NTFPRCS_TEXT_TEMPLATE_{section}": text_template,
+                    f"NTFPRCS_HTML_FIELDS_{section}": selected_fields,
+                })
+                html, text, _ = construct_notifications(json_data, section)
+
+                field_positions = [html.index(f">{field}</th>") for field in selected_fields]
+                self.assertEqual(field_positions, sorted(field_positions))
+                for field in columns:
+                    if field not in selected_fields:
+                        self.assertNotIn(f">{field}</th>", html)
+                for field in selected_fields:
+                    self.assertIn(str(rows[0][field]), html)
+
+                mock_setting.side_effect = self._setting_factory({
+                    "NTFPRCS_TEXT_SECTION_HEADERS": False,
+                    f"NTFPRCS_TEXT_TEMPLATE_{section}": text_template,
+                })
+                _, text_without_html_selection, _ = construct_notifications(
+                    json_data, section
+                )
+                self.assertEqual(text, text_without_html_selection)
+                self.assertEqual(json_data, original)
 
     @patch("models.notification_instance.get_setting_value")
     def test_html_fields_default_and_invalid_fallback(self, mock_setting):
