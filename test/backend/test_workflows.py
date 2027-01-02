@@ -99,16 +99,21 @@ class TestInterpolateTokens(unittest.TestCase):
 class TestValidateWorkflowTokens(unittest.TestCase):
 
     def test_valid_token_passes(self):
+        """A {{trigger.X}} token naming a real Devices column passes."""
         mgr = make_stub_manager()
         wf = {"name": "test", "actions": [{"value": "{{trigger.devLastIP}}"}]}
         self.assertTrue(mgr.validate_workflow_tokens(wf))
 
     def test_invalid_token_fails(self):
+        """A {{trigger.X}} token naming a column outside VALID_DEVICE_COLUMNS fails."""
         mgr = make_stub_manager()
         wf = {"name": "test", "actions": [{"value": "{{trigger.ip_address}}"}]}
         self.assertFalse(mgr.validate_workflow_tokens(wf))
 
     def test_nested_invalid_token_fails(self):
+        """An invalid token nested inside an action's own target.conditions
+        is found too - validate_workflow_tokens() recurses into every
+        dict/list value, not just a workflow's top-level fields."""
         mgr = make_stub_manager()
         wf = {
             "name": "test",
@@ -121,6 +126,7 @@ class TestValidateWorkflowTokens(unittest.TestCase):
         self.assertFalse(mgr.validate_workflow_tokens(wf))
 
     def test_no_tokens_passes(self):
+        """A workflow with no {{trigger.X}} tokens at all passes vacuously."""
         mgr = make_stub_manager()
         wf = {"name": "test", "conditions": [], "actions": [{"value": "static"}]}
         self.assertTrue(mgr.validate_workflow_tokens(wf))
@@ -184,6 +190,27 @@ class TestLoadWorkflowsRejectsInvalidTokens(unittest.TestCase):
         }
         mgr = self._make_manager_loading([1, "x", None, wf])
         self.assertEqual(len(mgr.workflows), 1)
+
+    def test_non_string_enum_value_skipped_not_crashed_on(self):
+        """`x not in some_frozenset` raises TypeError for an unhashable x
+        (a list or dict), not a clean validation failure -
+        trigger.object_type, a condition's operator and an action's
+        "type" are all checked this way. Before requiring isinstance(str)
+        first, a single such entry crashed load_workflows() outright
+        (WorkflowManager.__init__ calls it directly), taking down backend
+        startup entirely instead of just skipping this one entry."""
+        valid_wf = {
+            "name": "Valid WF", "enabled": "Yes",
+            "trigger": {"object_type": "Devices", "event_type": "update"},
+            "conditions": [], "actions": []
+        }
+        non_string_object_type_wf = {
+            "name": "Bad WF", "enabled": "Yes",
+            "trigger": {"object_type": [], "event_type": "update"},
+            "conditions": [], "actions": []
+        }
+        mgr = self._make_manager_loading([valid_wf, non_string_object_type_wf])
+        self.assertEqual(mgr.workflows, [valid_wf])
 
     def test_malformed_enabled_workflow_skipped_not_crashed_on(self):
         """An enabled workflow missing "name" would KeyError the instant

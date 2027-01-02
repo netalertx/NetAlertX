@@ -356,6 +356,152 @@ def test_import_accepts_an_enabled_workflow_with_well_formed_nested_conditions_a
     assert manager.workflows == good_workflow
 
 
+@pytest.mark.parametrize(("bad_object_type", "bad_operator", "bad_action_type"), [
+    ([], None, None),
+    (None, [], None),
+    (None, None, {}),
+])
+def test_import_rejects_non_string_enum_values_cleanly_instead_of_crashing(client, api_token, fake_manager, bad_object_type, bad_operator, bad_action_type):
+    """`x not in some_frozenset` raises TypeError for an unhashable x (a
+    list or dict), not a clean validation failure - object_type,
+    operator and action "type" are all checked this way, and a
+    non-string value for any of them previously crashed load_workflows()
+    outright (taking the whole backend down at startup) instead of
+    rejecting just this one malformed entry."""
+    manager, tmp_path = fake_manager
+    workflow = {
+        "name": "uploaded",
+        "enabled": "Yes",
+        "trigger": {
+            "object_type": "Devices" if bad_object_type is None else bad_object_type,
+            "event_type": "insert",
+        },
+        "conditions": [],
+        "actions": [],
+    }
+    if bad_operator is not None:
+        workflow["conditions"] = [{"logic": "AND", "conditions": [
+            {"field": "devName", "operator": bad_operator, "value": "x"},
+        ]}]
+    if bad_action_type is not None:
+        workflow["actions"] = [{"type": bad_action_type}]
+
+    resp = client.post(
+        "/config/workflows/import",
+        json={"content": base64.b64encode(json.dumps([workflow]).encode()).decode()},
+        headers={**auth_headers(api_token), "Content-Type": "application/json"},
+    )
+    assert resp.status_code == 400, (bad_object_type, bad_operator, bad_action_type)
+    assert resp.json.get("success") is False
+    assert manager.workflows == [{"name": "existing", "trigger": {}}]
+
+
+def test_import_rejects_an_invalid_regex_pattern_before_installing_the_workflow(client, api_token, fake_manager):
+    """Condition.evaluate() (workflows/conditions.py) passes a "regex"
+    condition's "value" straight to re.match() with no validation - an
+    invalid pattern (e.g. an unterminated character class) raises
+    re.error the instant this workflow's trigger actually matches an
+    event, crashing the main loop since only SQLite operational errors
+    are caught there."""
+    manager, tmp_path = fake_manager
+    bad_workflow = [{
+        "name": "uploaded",
+        "enabled": "Yes",
+        "trigger": {"object_type": "Devices", "event_type": "insert"},
+        "conditions": [{"logic": "AND", "conditions": [
+            {"field": "devName", "operator": "regex", "value": "["},
+        ]}],
+        "actions": [],
+    }]
+    resp = client.post(
+        "/config/workflows/import",
+        json={"content": base64.b64encode(json.dumps(bad_workflow).encode()).decode()},
+        headers={**auth_headers(api_token), "Content-Type": "application/json"},
+    )
+    assert resp.status_code == 400
+    assert "regex" in resp.json.get("error", "").lower() or "pattern" in resp.json.get("error", "").lower()
+    assert manager.workflows == [{"name": "existing", "trigger": {}}]
+
+
+def test_import_accepts_a_valid_regex_pattern(client, api_token, fake_manager):
+    """The positive case for the check above - a real, valid regex
+    pattern must still be accepted."""
+    manager, tmp_path = fake_manager
+    good_workflow = [{
+        "name": "uploaded",
+        "enabled": "Yes",
+        "trigger": {"object_type": "Devices", "event_type": "insert"},
+        "conditions": [{"logic": "AND", "conditions": [
+            {"field": "devName", "operator": "regex", "value": "^device-[0-9]+$"},
+        ]}],
+        "actions": [],
+    }]
+    resp = client.post(
+        "/config/workflows/import",
+        json={"content": base64.b64encode(json.dumps(good_workflow).encode()).decode()},
+        headers={**auth_headers(api_token), "Content-Type": "application/json"},
+    )
+    assert resp.status_code == 200
+    assert manager.workflows == good_workflow
+
+
+@pytest.mark.parametrize(("bad_target", "expected_in_error"), [
+    (None, "object"),
+    ("not a dict", "object"),
+    ({"strategy": "query", "conditions": "not a list"}, "conditions"),
+    ({"strategy": "query", "conditions": [{"field": "devName", "operator": "equals"}]}, "value"),
+])
+def test_import_rejects_an_action_with_a_malformed_target(client, api_token, fake_manager, bad_target, expected_in_error):
+    """_resolve_target_devices() (workflows/manager.py) calls
+    target.get("strategy", ...) unconditionally once an action runs - a
+    present-but-non-dict "target" (e.g. null) AttributeErrors there, and
+    a "query"-strategy target's own "conditions" list is bracket-accessed
+    per-entry (cond["value"]) without any .get() fallback."""
+    manager, tmp_path = fake_manager
+    bad_workflow = [{
+        "name": "uploaded",
+        "enabled": "Yes",
+        "trigger": {"object_type": "Devices", "event_type": "insert"},
+        "conditions": [],
+        "actions": [{"type": "delete_device", "target": bad_target}],
+    }]
+    resp = client.post(
+        "/config/workflows/import",
+        json={"content": base64.b64encode(json.dumps(bad_workflow).encode()).decode()},
+        headers={**auth_headers(api_token), "Content-Type": "application/json"},
+    )
+    assert resp.status_code == 400, bad_target
+    assert expected_in_error in resp.json.get("error", ""), bad_target
+    assert manager.workflows == [{"name": "existing", "trigger": {}}]
+
+
+def test_import_accepts_an_action_with_a_well_formed_query_target(client, api_token, fake_manager):
+    """The positive case for the malformed-target check above - a real,
+    well-formed query target (and the omitted-target default) must both
+    still be accepted."""
+    manager, tmp_path = fake_manager
+    good_workflow = [{
+        "name": "uploaded",
+        "enabled": "Yes",
+        "trigger": {"object_type": "Devices", "event_type": "insert"},
+        "conditions": [],
+        "actions": [
+            {"type": "delete_device"},
+            {"type": "delete_device", "target": {
+                "strategy": "query",
+                "conditions": [{"field": "devName", "operator": "equals", "value": "x"}],
+            }},
+        ],
+    }]
+    resp = client.post(
+        "/config/workflows/import",
+        json={"content": base64.b64encode(json.dumps(good_workflow).encode()).decode()},
+        headers={**auth_headers(api_token), "Content-Type": "application/json"},
+    )
+    assert resp.status_code == 200
+    assert manager.workflows == good_workflow
+
+
 def test_import_accepts_a_disabled_workflow_with_no_execution_fields(client, api_token, fake_manager):
     """A disabled (or default-disabled, no "enabled" key at all) workflow
     never reaches process_event()'s enabled branch, so it legitimately

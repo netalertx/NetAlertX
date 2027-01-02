@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import sqlite3
 import threading
 from const import fullConfFolder
@@ -79,15 +80,34 @@ def _condition_entry_shape_error(entry):
     member of VALID_OPERATORS), anything else is a nested group,
     validated the same way as the top level
     (_condition_group_shape_error).
+
+    "operator" is checked for isinstance(str) before the membership test
+    below - `x not in some_frozenset` raises TypeError, not a clean
+    False, for an unhashable x (a list or dict), which would otherwise
+    crash the caller instead of producing a validation error. A "regex"
+    operator's "value" is additionally required to be a string that
+    re.compile() accepts - Condition.evaluate() passes it straight to
+    re.match() with no validation of its own, and an invalid pattern
+    (e.g. an unterminated character class) raises re.error the instant
+    this condition is actually evaluated.
     """
     if not isinstance(entry, dict):
         return "each condition/condition group must be an object"
 
     if "field" in entry:
-        if entry.get("operator") not in VALID_OPERATORS:
+        operator = entry.get("operator")
+        if not isinstance(operator, str) or operator not in VALID_OPERATORS:
             return f"a condition's 'operator' must be one of {sorted(VALID_OPERATORS)}"
         if "value" not in entry:
             return "a condition must have a 'value'"
+        if operator == "regex":
+            pattern = entry.get("value")
+            if not isinstance(pattern, str):
+                return "a 'regex' condition's 'value' must be a string"
+            try:
+                re.compile(pattern)
+            except re.error as e:
+                return f"a 'regex' condition's 'value' is not a valid pattern: {e}"
         return None
 
     return _condition_group_shape_error(entry)
@@ -95,21 +115,45 @@ def _condition_entry_shape_error(entry):
 
 def _action_shape_error(action):
     """Validate one entry of a workflow's "actions" list against exactly
-    what execute_actions() (this file) dereferences directly - every
-    action needs a recognized "type" plus that type's own
-    ACTION_REQUIRED_FIELDS. Returns an error string, or None if `action`
-    is safe to install.
+    what execute_actions()/_resolve_target_devices() (this file)
+    dereference directly - every action needs a recognized "type" (an
+    isinstance(str) check before the membership test below, for the same
+    unhashable-value reason documented on _condition_entry_shape_error())
+    plus that type's own ACTION_REQUIRED_FIELDS. An optional "target", if
+    present, must be an object - _resolve_target_devices() calls
+    target.get("strategy", ...) on it unconditionally, which
+    AttributeErrors on e.g. a literal `null`. A "query"-strategy
+    target's own "conditions" must be a list of objects each carrying a
+    "value" - _resolve_target_devices()'s query branch bracket-accesses
+    cond["value"] per entry with no .get() fallback (field/operator
+    themselves are already safe there, via queryByConditions()'s own
+    .get()-with-default handling, so they aren't re-checked here).
+    Returns an error string, or None if `action` is safe to install.
     """
     if not isinstance(action, dict):
         return "each action must be an object"
 
     action_type = action.get("type")
-    if action_type not in VALID_ACTION_TYPES:
+    if not isinstance(action_type, str) or action_type not in VALID_ACTION_TYPES:
         return f"an action's 'type' must be one of {sorted(VALID_ACTION_TYPES)}"
 
     for field in ACTION_REQUIRED_FIELDS[action_type]:
         if field not in action:
             return f"a '{action_type}' action must have a '{field}'"
+
+    if "target" in action:
+        target = action["target"]
+        if not isinstance(target, dict):
+            return "an action's 'target', if present, must be an object"
+        if target.get("strategy") == "query":
+            target_conditions = target.get("conditions")
+            if not isinstance(target_conditions, list):
+                return "a 'query' target must have a 'conditions' list"
+            for target_condition in target_conditions:
+                if not isinstance(target_condition, dict):
+                    return "each target condition must be an object"
+                if "value" not in target_condition:
+                    return "each target condition must have a 'value'"
 
     return None
 
@@ -221,7 +265,8 @@ class WorkflowManager:
         trigger = workflow.get("trigger")
         if not isinstance(trigger, dict):
             return "an enabled workflow must have a 'trigger' object"
-        if trigger.get("object_type") not in VALID_OBJECT_TYPES:
+        object_type = trigger.get("object_type")
+        if not isinstance(object_type, str) or object_type not in VALID_OBJECT_TYPES:
             return f"an enabled workflow's trigger 'object_type' must be one of {sorted(VALID_OBJECT_TYPES)}"
         if not isinstance(trigger.get("event_type"), str) or not trigger.get("event_type"):
             return "an enabled workflow's trigger must have a non-empty 'event_type'"
