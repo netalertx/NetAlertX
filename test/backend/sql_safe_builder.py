@@ -428,7 +428,9 @@ class SafeConditionBuilder:
             return self._build_simple_condition(logical_op, column, operator, value)
 
         # Pattern 2: [AND/OR] column IN ('val1', 'val2', ...)
-        pattern2 = r"^\s*(\w+)\s+(IN|NOT\s+IN)\s+\(([^)]+)\)\s*$"
+        # A value may contain ")", but only in a plain list of quoted values
+        quoted_list = r"\s*'[^']*'(?:\s*,\s*'[^']*')*\s*"
+        pattern2 = rf"^\s*(\w+)\s+(IN|NOT\s+IN)\s+\(([^)]+|{quoted_list})\)\s*$"
         match2 = re.match(pattern2, condition, re.IGNORECASE)
 
         if match2:

@@ -110,6 +110,54 @@ class TestSafeConditionBuilder(unittest.TestCase):
         self.assertIn('Connected', params.values())
         self.assertIn('Disconnected', params.values())
 
+    def test_in_condition_values_with_parentheses(self):
+        """IN lists keep quoted values that contain parentheses."""
+        cases = {
+            "AND devName NOT IN ('(unknown)', '(name not found)')": (
+                "AND devName NOT IN (:param_1, :param_2)",
+                ["(unknown)", "(name not found)"],
+            ),
+            # Quotes as the settings store them
+            "AND devName IN ({s-quote}(unknown){s-quote})": (
+                "AND devName IN (:param_1)",
+                ["(unknown)"],
+            ),
+            "AND devName NOT IN ('TV (2)', 'laptop') AND devVendor = 'Apple'": (
+                "AND devName NOT IN (:param_1, :param_2) AND devVendor = :param_3",
+                ["TV (2)", "laptop", "Apple"],
+            ),
+            # SQL inside a quoted value stays a bound value
+            "AND devName IN ('x) OR 1=1 --', 'y')": (
+                "AND devName IN (:param_1, :param_2)",
+                ["x) OR 1=1 --", "y"],
+            ),
+        }
+
+        for condition, (expected_sql, expected_values) in cases.items():
+            with self.subTest(condition=condition):
+                sql, params = self.builder.build_safe_condition(condition)
+                self.assertEqual(sql, expected_sql)
+                self.assertEqual(list(params.values()), expected_values)
+
+    def test_in_condition_rejects_sql_outside_quotes(self):
+        """A closing parenthesis outside the quotes ends the IN list, so
+        anything after it or nested in it is rejected."""
+        rejected_conditions = [
+            "AND devName IN ('(x)') OR 1=1",
+            "AND devName IN ('(x)'); DROP TABLE Devices; --",
+            "AND devName IN ('(x)') UNION SELECT * FROM (Settings)",
+            "AND devName IN ('(x)', (SELECT setValue FROM Settings))",
+            "AND devName IN (('(x)'))",
+            "AND devName IN ('(x)' OR 'y')",
+            "AND devName IN ('(x)', 'y)",
+            "AND devName IN ('(x)''(y)')",
+        ]
+
+        for condition in rejected_conditions:
+            with self.subTest(condition=condition):
+                with self.assertRaises(ValueError):
+                    self.builder.build_safe_condition(condition)
+
     def test_build_null_condition(self):
         """Test building NULL check conditions."""
         sql, params = self.builder._build_null_condition('AND', 'devComments', 'IS NULL')
