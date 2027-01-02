@@ -218,7 +218,7 @@ def read_config_file(filename):
 #: value wins over any later change to this literal - tightening it for an
 #: already-upgraded instance needs a real migration, not just a new default.
 #: Moved here from initialise.py (same reason as cors_origins_from_env() below)
-#: so _registered_defaults_by_key() can resolve CORS_ORIGINS's registered
+#: so registered_defaults_by_key() can resolve CORS_ORIGINS's registered
 #: default too, not just plugin-registered settings - without this, importing
 #: initialise.py (which pulls in the DB layer, the scheduler, the plugin
 #: manager, ...) just to read one literal would be a heavy, risky dependency
@@ -278,7 +278,7 @@ def _read_app_conf_override():
 
 
 # -------------------------------------------------------------------------------
-def _registered_defaults_by_key():
+def registered_defaults_by_key():
     """Build a {composite_key: (set_type, default_value)} map covering every
     plugin-registered setting, straight from each plugin's config.json on
     disk, plus the one non-plugin ("core") setting known to reach this path:
@@ -327,7 +327,7 @@ def _registered_defaults_by_key():
 # -------------------------------------------------------------------------------
 def _registered_default_value(key, default, registry):
     """Resolve *key*'s registered default from *registry* (see
-    _registered_defaults_by_key()), or *default* if *key* isn't a
+    registered_defaults_by_key()), or *default* if *key* isn't a
     registered setting at all.
     """
     entry = registry.get(key)
@@ -348,10 +348,10 @@ def _fresh_value_from_snapshot(key, overrides, config_values, read_failed, defau
     that distinction is load-bearing, not just a DRY nicety).
 
     *get_registry* is a zero-arg callable returning the
-    _registered_defaults_by_key() map, lazily memoized by the caller so
+    registered_defaults_by_key() map, lazily memoized by the caller so
     it's built at most once per get_setting_values_fresh() call (and not
     at all if no key in the batch ends up needing it) rather than once per
-    key - see _registered_defaults_by_key()'s own docstring for why that
+    key - see registered_defaults_by_key()'s own docstring for why that
     matters.
 
     Override precedence matches importConfigs()'s own ccd() behavior
@@ -496,7 +496,7 @@ def get_setting_values_fresh(keys, defaults=None, use_cache=True, fallback_to_ca
     def get_registry():
         """Lazily build and memoize the registered-defaults registry for this one batch call."""
         if not registry_box:
-            registry_box.append(_registered_defaults_by_key())
+            registry_box.append(registered_defaults_by_key())
         return registry_box[0]
 
     return {
@@ -651,7 +651,42 @@ def decode_textarea_escapes(value):
 
 
 # -------------------------------------------------------------------------------
-#  Convert the setting value to the corresponding python type
+def parse_set_type_descriptor(set_type):
+    """Parse a setType descriptor in either of its two real quoting styles:
+    already-valid JSON (double-quoted - decoded directly, so a literal
+    apostrophe inside its own string content, e.g. "don't", is never
+    touched), or Python-dict-repr style (single-quoted, used by some
+    plugins' config.json). A blind global single-to-double-quote swap
+    corrupts the second style the moment any single-quoted value itself
+    contains a literal double quote (confirmed on a real setting:
+    CUSTPROP_actions's placeholder embeds raw HTML like
+    '<i class="far fa-trash-alt"></i>', and a global swap turns that into
+    three competing, prematurely-closing quotes). Only single quotes that
+    are themselves acting as a Python string delimiter are swapped (matched
+    pairwise, backslash-escape aware); any double quote found inside that
+    matched content is escaped first so it can't prematurely close the JSON
+    string it's about to become part of. Ported from
+    front/php/server/util.php's parseSetTypeDescriptor(), which already
+    fixes this same quoting ambiguity on the PHP side."""
+    try:
+        return json.loads(str(set_type))
+    except json.JSONDecodeError:
+        pass
+
+    def _repl(match):
+        """Convert one matched single-quoted Python string delimiter pair
+        into a double-quoted JSON one: un-escape the Python-only `\\'`
+        sequence back to a literal `'` (no longer needs escaping once the
+        delimiter is no longer `'`), then escape any literal `"` so it
+        can't prematurely close the JSON string it's about to become
+        part of."""
+        inner = match.group(1).replace("\\'", "'").replace('"', '\\"')
+        return '"' + inner + '"'
+
+    candidate = re.sub(r"'((?:\\.|[^'\\])*)'", _repl, str(set_type))
+    return json.loads(candidate)
+
+
 def setting_value_to_python_type(set_type, set_value, skip_textarea_decode=False):
     """skip_textarea_decode must be True when set_value is known to not have
     come through settings_utils.js's save-time JSON escaping (currently:
@@ -665,7 +700,7 @@ def setting_value_to_python_type(set_type, set_value, skip_textarea_decode=False
 
     # "type": {"dataType":"array", "elements": [{"elementType" : "select", "elementOptions" : [{"multiple":"true"}] ,"transformers": []}]}
 
-    setTypJSN = json.loads(str(set_type).replace('"', '"').replace("'", '"'))
+    setTypJSN = parse_set_type_descriptor(set_type)
 
     # Handle different types of settings based on set_type dictionary
     dataType = setTypJSN.get("dataType", "")

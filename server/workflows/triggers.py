@@ -6,6 +6,14 @@ from database import get_array_from_sql_rows
 # Make sure log level is initialized correctly
 Logger(get_setting_value("LOG_LEVEL"))
 
+#: Object types Trigger.__init__ recognizes below - also the exhaustive
+#: membership list WorkflowManager.workflow_execution_shape_error()
+#: (workflows/manager.py) checks a workflow's trigger.object_type
+#: against before ever installing it, so the two can never silently
+#: drift apart. A third branch added to __init__'s own if/elif below
+#: must be added here too.
+VALID_OBJECT_TYPES = frozenset(["Devices", "Plugins_Objects"])
+
 
 class Trigger:
     """Represents a trigger definition"""

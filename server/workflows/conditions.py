@@ -6,6 +6,18 @@ from helper import get_setting_value
 # Make sure log level is initialized correctly
 Logger(get_setting_value("LOG_LEVEL"))
 
+#: Operators Condition.evaluate() recognizes below - also the exhaustive
+#: membership list WorkflowManager.workflow_execution_shape_error()
+#: (workflows/manager.py) checks a condition's operator against before
+#: ever installing it, so the two can never silently drift apart. A new
+#: operator branch added to evaluate()'s own if/elif below must be added
+#: here too.
+VALID_OPERATORS = frozenset(["equals", "not_equals", "contains", "not_contains", "regex"])
+
+#: Logic values ConditionGroup.evaluate() recognizes below (after
+#: .upper()) - same drift-prevention role as VALID_OPERATORS above.
+VALID_CONDITION_GROUP_LOGIC = frozenset(["AND", "OR"])
+
 
 class Condition:
     """Evaluates a single condition."""

@@ -3,8 +3,15 @@ import time
 import sys
 import os
 import re
+import json
+import base64
+import binascii
 import logging
 from datetime import timedelta
+
+import conf
+from utils.atomic_write import PublishedButNotSyncedError
+from workflows.manager import WorkflowImportError
 
 # flake8: noqa: E402
 
@@ -19,7 +26,10 @@ INSTALL_PATH = os.getenv("NETALERTX_APP", "/app")
 sys.path.extend([f"{INSTALL_PATH}/server/plugins", f"{INSTALL_PATH}/server"])
 
 from logger import mylog, sanitize_for_log  # noqa: E402 [flake8 lint suppression]
-from helper import get_setting_value, get_setting_values_fresh, get_env_setting_value, getBuildTimeStampAndVersion  # noqa: E402 [flake8 lint suppression]
+from helper import (  # noqa: E402 [flake8 lint suppression]
+    get_setting_value, get_setting_values_fresh, get_env_setting_value, getBuildTimeStampAndVersion,
+)
+from app_conf import export_app_conf, restore_app_conf, AppConfRestoreError  # noqa: E402
 from db.db_helper import get_date_from_period  # noqa: E402 [flake8 lint suppression]
 from app_state import updateState  # noqa: E402 [flake8 lint suppression]
 from utils.datetime_utils import timeNowUTC  # noqa: E402 [flake8 lint suppression]
@@ -114,6 +124,8 @@ from .openapi.schemas import (  # noqa: E402 [flake8 lint suppression]
     PluginStatsResponse,
     LoginRequest, LoginResponse,
     SessionStatusResponse,
+    AppConfImportResponse,
+    WorkflowImportResponse,
 )
 
 from .sse_endpoint import (  # noqa: E402 [flake8 lint suppression]
@@ -1119,6 +1131,153 @@ def api_import_csv(payload=None):
         return jsonify(result), 400
 
     return jsonify(result)
+
+
+def _decode_uploaded_content(missing_data_label):
+    """Extract uploaded text content from either a JSON `{"content": <base64>}`
+    body or a multipart `file` field - the shared request shape
+    `/config/app-conf/import` and `/config/workflows/import` both accept.
+    Returns `(text, None)` on success, or `(None, (body, status))` with a
+    ready-to-return Flask response otherwise. A JSON body that isn't an
+    object, or whose `content` isn't a string, is rejected explicitly here
+    rather than left to fail as an uncaught `AttributeError`/`TypeError`
+    once passed to `.get()`/`base64.b64decode()`.
+    """
+    if request.is_json:
+        body = request.json
+        if not isinstance(body, dict):
+            return None, (jsonify({"success": False, "error": "JSON body must be an object"}), 400)
+        content = body.get("content")
+        if content is not None:
+            if not isinstance(content, str):
+                return None, (jsonify({"success": False, "error": "'content' must be a string"}), 400)
+            try:
+                return base64.b64decode(content, validate=True).decode("utf-8"), None
+            except (binascii.Error, ValueError, UnicodeDecodeError) as e:
+                return None, (jsonify({"success": False, "error": f"Base64 decode failed: {e}"}), 400)
+
+    file_storage = request.files.get("file")
+    if not file_storage:
+        return None, (jsonify({"success": False, "error": f"No {missing_data_label} data found"}), 400)
+    try:
+        return file_storage.read().decode("utf-8"), None
+    except UnicodeDecodeError as e:
+        return None, (jsonify({"success": False, "error": f"File read failed: {e}"}), 400)
+
+
+@app.route("/config/app-conf/export", methods=["GET"])
+@validate_request(
+    operation_id="export_app_conf",
+    summary="Export app.conf",
+    description="Download the current app.conf for backup.",
+    response_model=None,
+    tags=["config"],
+    auth_callable=is_authorized,
+    response_content_types=["application/octet-stream"]
+)
+def api_export_app_conf(payload=None):
+    """Return the current app.conf file's raw bytes as a downloadable
+    attachment, for the config-backup feature."""
+    return Response(
+        export_app_conf(),
+        mimetype="application/octet-stream",
+        headers={"Content-Disposition": "attachment; filename=app.conf"},
+    )
+
+
+@app.route("/config/app-conf/import", methods=["POST"])
+@validate_request(
+    operation_id="import_app_conf",
+    summary="Restore app.conf",
+    description="Restore app.conf from a base64-encoded or uploaded backup, validated against the registered settings schema.",
+    request_model=None,
+    response_model=AppConfImportResponse,
+    tags=["config"],
+    auth_callable=is_authorized,
+    allow_multipart_payload=True
+)
+def api_import_app_conf(payload=None):
+    """Decode an uploaded app.conf backup and restore it via
+    restore_app_conf(), rejecting the whole request with a 400 if the
+    upload is malformed or fails schema validation."""
+    uploaded_text, error = _decode_uploaded_content("app.conf")
+    if error is not None:
+        return error
+
+    try:
+        restore_app_conf(uploaded_text)
+    except AppConfRestoreError as e:
+        return jsonify({"success": False, "error": str(e)}), 400
+
+    return jsonify({"success": True})
+
+
+@app.route("/config/workflows/export", methods=["GET"])
+@validate_request(
+    operation_id="export_workflows",
+    summary="Export Workflows",
+    description="Download the current workflows.json content for backup.",
+    response_model=None,
+    tags=["config"],
+    auth_callable=is_authorized,
+    response_content_types=["application/json"]
+)
+def api_export_workflows(payload=None):
+    """Return the live WorkflowManager's current workflow list as a
+    downloadable JSON attachment, for the config-backup feature."""
+    manager = conf.workflow_manager_instance
+    if manager is None:
+        return jsonify({"success": False, "error": "Workflow manager is not ready yet"}), 503
+    # Downloaded as the bare list /config/workflows/import expects as its
+    # own top-level value, not wrapped in a {"workflows": [...]} envelope -
+    # a download-then-reimport of this exact response must round-trip.
+    return Response(
+        json.dumps(manager.workflows),
+        mimetype="application/json",
+        headers={"Content-Disposition": "attachment; filename=workflows.json"},
+    )
+
+
+@app.route("/config/workflows/import", methods=["POST"])
+@validate_request(
+    operation_id="import_workflows",
+    summary="Restore Workflows",
+    description="Restore workflows.json from a base64-encoded or uploaded backup, validating every entry's trigger tokens before writing anything.",
+    request_model=None,
+    response_model=WorkflowImportResponse,
+    tags=["config"],
+    auth_callable=is_authorized,
+    allow_multipart_payload=True
+)
+def api_import_workflows(payload=None):
+    """Decode an uploaded workflows.json backup and hand it to the live
+    WorkflowManager's own import_workflows(), which validates every
+    entry, publishes the file atomically, and updates its in-memory list -
+    this route only maps the result to an HTTP response."""
+    manager = conf.workflow_manager_instance
+    if manager is None:
+        return jsonify({"success": False, "error": "Workflow manager is not ready yet"}), 503
+
+    raw_text, error = _decode_uploaded_content("workflows")
+    if error is not None:
+        return error
+
+    try:
+        parsed = manager.import_workflows(raw_text)
+    except WorkflowImportError as e:
+        return jsonify({"success": False, "error": str(e)}), 400
+    except PublishedButNotSyncedError as e:
+        # Unlike a WorkflowImportError, this means the file on disk
+        # already holds the new content - manager.import_workflows()
+        # already reconciled manager.workflows to match before
+        # re-raising, so this is a durability-only failure, not a
+        # content mismatch.
+        return jsonify({
+            "success": False,
+            "error": f"Workflows were written but could not be synced to disk durably: {e}"
+        }), 500
+
+    return jsonify({"success": True, "workflows": len(parsed)})
 
 
 @app.route("/devices/totals", methods=["GET"])

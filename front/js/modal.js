@@ -446,18 +446,6 @@ $(document).ready(function () {
 
 
 // -----------------------------------------------------------------------------
-// Escape text
-function safeDecodeURIComponent(content) {
-  try {
-    return decodeURIComponent(content);
-  } catch (error) {
-    console.warn('Failed to decode URI component:', error);
-    return content;  // Return the original content if decoding fails
-  }
-  }
-
-
-// -----------------------------------------------------------------------------
 // Backend notification Polling
 // -----------------------------------------------------------------------------
 /**
@@ -486,12 +474,10 @@ function checkNotification() {
 
           console.log(oldestInterruptNotification.content);
 
-          const decodedContent = safeDecodeURIComponent(oldestInterruptNotification.content);
-
           // only check and display modal if no modal currently displayed to prevent looping
           if($("#modal-ok").is(":visible") == false)
           {
-            showModalOK("Notification", decodedContent, function() {
+            showModalOK("Notification", oldestInterruptNotification.content, function() {
             const apiToken = getSetting("API_TOKEN");
             // Mark the notification as read
             $.ajax({
