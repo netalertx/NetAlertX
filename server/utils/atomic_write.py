@@ -4,8 +4,24 @@ be observed half-written by a concurrent reader (app.conf, workflows.json).
 
 import errno
 import os
+import shutil
 import stat
 import tempfile
+
+
+def backup_existing_file(path):
+    """Copy `path` to `path + ".bak"` if `path` currently exists,
+    preserving its mode (shutil.copy2()) - a manual-recovery artifact
+    for an admin who wants to undo an already-validated,
+    already-published restore/import, independent of
+    write_file_atomically()'s own crash-safety guarantee (which already
+    ensures the existing file is left untouched if the write itself
+    fails, so this isn't needed for that case). No-op if `path` doesn't
+    exist yet - there's nothing to back up before a file's very first
+    write.
+    """
+    if os.path.exists(path):
+        shutil.copy2(path, path + ".bak")
 
 
 class PublishedButNotSyncedError(OSError):

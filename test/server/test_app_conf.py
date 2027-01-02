@@ -192,6 +192,35 @@ def test_restore_ignores_blank_lines_and_comments(_stub_environment):
     assert queued == ["cron_restart_backend"]
 
 
+def test_restore_rejects_an_empty_upload(_stub_environment):
+    """An empty upload must never silently wipe the existing app.conf -
+    with zero settings lines, the per-line loop finds nothing to
+    validate and nothing to object to, so without an explicit check a
+    blank upload would overwrite a real, populated config with nothing
+    at all."""
+    app_conf_path, queued = _stub_environment
+    original = app_conf_path.read_text()
+    with pytest.raises(AppConfRestoreError):
+        restore_app_conf("")
+    assert app_conf_path.read_text() == original
+    assert queued == []
+
+
+def test_restore_rejects_a_comments_only_upload(_stub_environment):
+    """Same destructive-wipe risk as a fully empty upload above, but via
+    blank lines and comments only - every line is individually
+    legitimate (that's exactly what
+    test_restore_ignores_blank_lines_and_comments asserts), but zero
+    real settings lines means there is nothing to restore, and accepting
+    it would replace a real config with an effectively empty one."""
+    app_conf_path, queued = _stub_environment
+    original = app_conf_path.read_text()
+    with pytest.raises(AppConfRestoreError):
+        restore_app_conf("# a comment\n\n   \n# another\n")
+    assert app_conf_path.read_text() == original
+    assert queued == []
+
+
 def test_restore_accepts_horizontal_whitespace_around_the_equals_sign(_stub_environment):
     """docs/SUBNETS.md's own documented hand-edit format
     (`SCAN_SUBNETS = [...]`) and the real shipped app.conf template's own
@@ -380,6 +409,11 @@ def test_restore_accepts_a_setting_belonging_to_a_currently_disabled_plugin(_stu
 
 
 def test_restore_write_failure_leaves_the_original_untouched_and_no_orphan_temp(_stub_environment, monkeypatch):
+    """A failed write leaves app.conf itself untouched and no orphaned
+    write_file_atomically() temp file - backup_existing_file() still
+    runs (it happens before the write attempt, matching the legacy
+    query_replace_config.php's own backup-then-write ordering), so
+    app.conf.bak is expected here too, not absent."""
     app_conf_path, queued = _stub_environment
     original = app_conf_path.read_text()
 
@@ -394,4 +428,20 @@ def test_restore_write_failure_leaves_the_original_untouched_and_no_orphan_temp(
 
     assert app_conf_path.read_text() == original
     assert queued == []
-    assert os.listdir(app_conf_path.parent) == ["app.conf"]
+    assert sorted(os.listdir(app_conf_path.parent)) == ["app.conf", "app.conf.bak"]
+
+
+def test_restore_backs_up_the_existing_app_conf_before_replacing_it(_stub_environment):
+    """A successful restore leaves the previous app.conf content
+    recoverable at app.conf.bak, matching the legacy
+    query_replace_config.php endpoint's (since removed) own
+    always-backup-before-overwrite behavior - a manual-recovery
+    artifact, independent of write_file_atomically()'s own crash-safety
+    guarantee."""
+    app_conf_path, queued = _stub_environment
+    original = app_conf_path.read_text()
+
+    restore_app_conf("S_KEY='hello'\n")
+
+    backup_path = app_conf_path.parent / "app.conf.bak"
+    assert backup_path.read_text() == original

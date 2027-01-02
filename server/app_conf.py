@@ -13,7 +13,7 @@ import conf
 import helper
 from const import fullConfPath
 from models.user_events_queue_instance import UserEventsQueueInstance
-from utils.atomic_write import write_file_atomically, PublishedButNotSyncedError
+from utils.atomic_write import backup_existing_file, write_file_atomically, PublishedButNotSyncedError
 
 
 class AppConfRestoreError(Exception):
@@ -217,6 +217,16 @@ def restore_app_conf(uploaded_text):
         if not ok:
             raise AppConfRestoreError(f"{key}'s value is not valid for its registered type ({data_type})")
 
+    if not seen_keys:
+        # A fully empty upload, or one made up entirely of blank/comment
+        # lines, reaches here having validated nothing and rejected
+        # nothing - every line was individually legitimate. Without this
+        # check it would overwrite a real, populated app.conf with one
+        # holding zero settings, since the write below has no way to
+        # tell "intentionally empty" from "nothing worth restoring" on
+        # its own.
+        raise AppConfRestoreError("the uploaded content has no settings to restore")
+
     # The per-line loop above only validates lines it recognizes as a
     # setting assignment - a line that strips to "" (e.g. one containing
     # only a non-breaking space, U+00A0, which has the Unicode
@@ -235,6 +245,15 @@ def restore_app_conf(uploaded_text):
         compile(uploaded_text, "<app.conf restore>", "exec")
     except (SyntaxError, ValueError, MemoryError, RecursionError) as e:
         raise AppConfRestoreError(f"the uploaded content is not valid Python source: {e}")
+
+    # Backed up before the replace, not as part of write_file_atomically()'s
+    # own crash-safety guarantee (already covered - the existing file is
+    # left untouched if the write itself fails) but so an admin can
+    # manually recover the previous app.conf after a restore that
+    # succeeded but turns out to be unwanted - the same artifact the
+    # legacy query_replace_config.php endpoint (since removed) always
+    # left behind before every overwrite.
+    backup_existing_file(fullConfPath)
 
     try:
         # No explicit mode - preserves the existing app.conf's own

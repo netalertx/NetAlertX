@@ -7,7 +7,7 @@ from const import fullConfFolder
 from logger import mylog, Logger
 from helper import get_setting_value
 from models.device_instance import DeviceInstance
-from utils.atomic_write import write_file_atomically, PublishedButNotSyncedError
+from utils.atomic_write import backup_existing_file, write_file_atomically, PublishedButNotSyncedError
 from workflows.constants import VALID_DEVICE_COLUMNS, TOKEN_RE
 from workflows.app_events import get_unprocessed, mark_processed, mark_processed_batch
 
@@ -146,7 +146,12 @@ def _action_shape_error(action):
         if not isinstance(target, dict):
             return "an action's 'target', if present, must be an object"
         if target.get("strategy") == "query":
-            target_conditions = target.get("conditions")
+            # Matches _resolve_target_devices()'s own
+            # target_block.get("conditions", []) - an omitted
+            # "conditions" key means "no filter, match every device",
+            # not a malformed target, so it defaults to [] here too
+            # rather than being rejected as missing.
+            target_conditions = target.get("conditions", [])
             if not isinstance(target_conditions, list):
                 return "a 'query' target must have a 'conditions' list"
             for target_condition in target_conditions:
@@ -340,6 +345,14 @@ class WorkflowManager:
 
         workflows_path = os.path.join(fullConfFolder, "workflows.json")
         with self._import_lock:
+            # Backed up before the replace, not as part of
+            # write_file_atomically()'s own crash-safety guarantee
+            # (already covered) but so an admin can manually recover the
+            # previous workflows.json after an import that succeeded but
+            # turns out to be unwanted - the same artifact the legacy
+            # query_replace_config.php endpoint (since removed) always
+            # left behind before every overwrite.
+            backup_existing_file(workflows_path)
             try:
                 write_file_atomically(workflows_path, raw_text)
             except PublishedButNotSyncedError:

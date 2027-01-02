@@ -502,6 +502,29 @@ def test_import_accepts_an_action_with_a_well_formed_query_target(client, api_to
     assert manager.workflows == good_workflow
 
 
+def test_import_accepts_a_query_target_that_omits_conditions(client, api_token, fake_manager):
+    """_resolve_target_devices() defaults an omitted target["conditions"]
+    to [] via .get("conditions", []) - a "query" target that simply
+    doesn't mention "conditions" at all (meaning "match every device",
+    not "this target is malformed") must be accepted, not rejected as
+    if it were missing a required field entirely."""
+    manager, tmp_path = fake_manager
+    good_workflow = [{
+        "name": "uploaded",
+        "enabled": "Yes",
+        "trigger": {"object_type": "Devices", "event_type": "insert"},
+        "conditions": [],
+        "actions": [{"type": "delete_device", "target": {"strategy": "query"}}],
+    }]
+    resp = client.post(
+        "/config/workflows/import",
+        json={"content": base64.b64encode(json.dumps(good_workflow).encode()).decode()},
+        headers={**auth_headers(api_token), "Content-Type": "application/json"},
+    )
+    assert resp.status_code == 200
+    assert manager.workflows == good_workflow
+
+
 def test_import_accepts_a_disabled_workflow_with_no_execution_fields(client, api_token, fake_manager):
     """A disabled (or default-disabled, no "enabled" key at all) workflow
     never reaches process_event()'s enabled branch, so it legitimately
@@ -631,15 +654,33 @@ def test_import_accepts_a_multipart_file_upload(client, api_token, fake_manager)
 
 
 def test_import_writes_atomically_no_orphan_temp_file_on_success(client, api_token, fake_manager):
-    """A successful import leaves only the final workflows.json behind -
-    no leftover temp file from write_file_atomically()."""
+    """A successful import leaves the final workflows.json and its
+    backup_existing_file() backup behind - no leftover temp file from
+    write_file_atomically()."""
     manager, tmp_path = fake_manager
     client.post(
         "/config/workflows/import",
         json={"content": base64.b64encode(b"[]").decode()},
         headers={**auth_headers(api_token), "Content-Type": "application/json"},
     )
-    assert os.listdir(tmp_path) == ["workflows.json"]
+    assert sorted(os.listdir(tmp_path)) == ["workflows.json", "workflows.json.bak"]
+
+
+def test_import_backs_up_the_existing_workflows_json_before_replacing_it(client, api_token, fake_manager):
+    """A successful import leaves the previous workflows.json content
+    recoverable at workflows.json.bak, matching the legacy
+    query_replace_config.php endpoint's (since removed) own
+    always-backup-before-overwrite behavior."""
+    manager, tmp_path = fake_manager
+    original_on_disk = (tmp_path / "workflows.json").read_text()
+
+    client.post(
+        "/config/workflows/import",
+        json={"content": base64.b64encode(b"[]").decode()},
+        headers={**auth_headers(api_token), "Content-Type": "application/json"},
+    )
+
+    assert (tmp_path / "workflows.json.bak").read_text() == original_on_disk
 
 
 def test_import_failed_replace_leaves_file_and_memory_intact(client, api_token, fake_manager, monkeypatch):

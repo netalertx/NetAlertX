@@ -12,7 +12,7 @@ import tempfile
 
 import pytest
 
-from utils.atomic_write import PublishedButNotSyncedError, write_file_atomically
+from utils.atomic_write import PublishedButNotSyncedError, backup_existing_file, write_file_atomically
 
 
 def test_writes_the_full_content(tmp_path):
@@ -126,6 +126,35 @@ def test_does_not_fall_back_on_a_non_ebusy_replace_failure(tmp_path, monkeypatch
         write_file_atomically(str(target), "new content")
 
     assert target.read_text() == "old content"
+
+
+def test_backup_existing_file_copies_to_dot_bak(tmp_path):
+    """An existing target gets copied to "<path>.bak" before a
+    restore/import replaces it - a manual-recovery artifact for an
+    admin who wants to undo an already-validated, already-published
+    restore, independent of write_file_atomically()'s own crash-safety
+    guarantee (which is about not corrupting the file on a failed
+    write, not about letting someone undo a successful one)."""
+    target = tmp_path / "app.conf"
+    target.write_text("old content")
+    os.chmod(target, 0o640)
+
+    backup_existing_file(str(target))
+
+    backup_path = tmp_path / "app.conf.bak"
+    assert backup_path.read_text() == "old content"
+    assert stat.S_IMODE(os.stat(backup_path).st_mode) == 0o640
+
+
+def test_backup_existing_file_is_a_noop_when_nothing_exists_yet(tmp_path):
+    """A target with no existing file (e.g. workflows.json before its
+    very first import) has nothing to back up - no ".bak" file is
+    created, and no error is raised."""
+    target = tmp_path / "workflows.json"
+
+    backup_existing_file(str(target))
+
+    assert os.listdir(tmp_path) == []
 
 
 def test_preserves_the_existing_targets_mode_by_default(tmp_path):
