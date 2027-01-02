@@ -1016,6 +1016,7 @@ function getGuid() {
 // -----------------------------------------------------------------------------
 
 let spinnerTimeout = null;
+let spinnerFrameId = null;
 let animationTime = 300
 
 // show spinner on all clicks
@@ -1099,7 +1100,12 @@ function showSpinner(stringKey = "Loading", target = null) {
     });
   }
 
-  requestAnimationFrame(() => {
+  if (spinnerFrameId !== null) {
+    cancelAnimationFrame(spinnerFrameId);
+    spinnerFrameId = null;
+  }
+  spinnerFrameId = requestAnimationFrame(() => {
+    spinnerFrameId = null;
     spinner.addClass("visible");
     spinner.fadeIn(animationTime);
   });
@@ -1108,6 +1114,10 @@ function showSpinner(stringKey = "Loading", target = null) {
 
 function hideSpinner() {
   clearTimeout(spinnerTimeout);
+  if (spinnerFrameId !== null) {
+    cancelAnimationFrame(spinnerFrameId);
+    spinnerFrameId = null;
+  }
   const spinner = $("#loadingSpinner");
 
   if (!spinner.length) return;

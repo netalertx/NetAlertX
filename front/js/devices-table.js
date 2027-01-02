@@ -626,34 +626,263 @@ function initializeDatatable (status) {
 
 
 // -----------------------------------------------------------------------------
+const DEVICES_QUEUE_POLL_MS = 1000
+const DEVICES_QUEUE_TIMEOUT_MS = 8000
+const DEVICES_QUEUE_MAX_OVERLAY_MS = 60000
+const DEVICES_QUEUE_MAX_RETRIES = 3
+const DEVICES_QUEUE_NOTICE_ID = 'devices-queue-retry-notice'
+const devicesQueuePoll = {
+  timer: null,
+  deadlineTimer: null,
+  request: null,
+  startedAt: 0,
+  failures: 0,
+}
+
+/**
+ * Clear the active 60-second overlay deadline timer, if any.
+ */
+function clearDevicesQueueDeadline()
+{
+  if (devicesQueuePoll.deadlineTimer !== null)
+  {
+    clearTimeout(devicesQueuePoll.deadlineTimer)
+    devicesQueuePoll.deadlineTimer = null
+  }
+}
+
+/**
+ * Cancel any scheduled retry timer and abort the in-flight queue poll request.
+ */
+function stopDevicesQueuePoll()
+{
+  if (devicesQueuePoll.timer !== null)
+  {
+    clearTimeout(devicesQueuePoll.timer)
+    devicesQueuePoll.timer = null
+  }
+  if (devicesQueuePoll.request)
+  {
+    devicesQueuePoll.request.abort()
+    devicesQueuePoll.request = null
+  }
+}
+
+/**
+ * Return the current epoch timestamp in milliseconds for polling deadlines.
+ * @returns {number} Current timestamp in milliseconds.
+ */
+function devicesQueueNow()
+{
+  return Date.now()
+}
+
+/**
+ * Check whether the current polling chain has exceeded the overlay deadline.
+ * @returns {boolean} True when polling started and reached the maximum duration.
+ */
+function devicesQueueOverlayExpired()
+{
+  return devicesQueuePoll.startedAt !== 0 && devicesQueueNow() - devicesQueuePoll.startedAt >= DEVICES_QUEUE_MAX_OVERLAY_MS
+}
+
+/**
+ * Start the single 60-second deadline timer for the active polling chain.
+ */
+function ensureDevicesQueueDeadlineTimer()
+{
+  if (devicesQueuePoll.deadlineTimer !== null)
+  {
+    return
+  }
+  const remaining = DEVICES_QUEUE_MAX_OVERLAY_MS - (devicesQueueNow() - devicesQueuePoll.startedAt)
+  if (remaining <= 0)
+  {
+    finishDevicesQueueOverlay()
+    return
+  }
+  devicesQueuePoll.deadlineTimer = setTimeout(() => {
+    devicesQueuePoll.deadlineTimer = null
+    finishDevicesQueueOverlay()
+  }, remaining)
+}
+
+/**
+ * Clear the deadline timer and reset polling start time and failure count.
+ */
+function resetDevicesQueuePollState()
+{
+  clearDevicesQueueDeadline()
+  devicesQueuePoll.startedAt = 0
+  devicesQueuePoll.failures = 0
+}
+
+/**
+ * Stop polling, abort any pending request, reset state, and show the recovery notice.
+ */
+function finishDevicesQueueOverlay()
+{
+  const request = devicesQueuePoll.request
+  devicesQueuePoll.request = null
+  clearDevicesQueueDeadline()
+  if (devicesQueuePoll.timer !== null)
+  {
+    clearTimeout(devicesQueuePoll.timer)
+    devicesQueuePoll.timer = null
+  }
+  if (request)
+  {
+    request.abort()
+  }
+  devicesQueuePoll.startedAt = 0
+  devicesQueuePoll.failures = 0
+  showDevicesQueueRetryNotice()
+}
+
+/**
+ * Replace any pending poll timer or request with a delayed next poll.
+ * @param {boolean} needsReload - Whether to reload once the queue clears.
+ * @param {number} delay - Delay in milliseconds before the next poll.
+ */
+function scheduleDevicesQueuePoll(needsReload, delay)
+{
+  stopDevicesQueuePoll()
+  devicesQueuePoll.timer = setTimeout(() => handleLoadingDialog(needsReload), delay)
+}
+
+/**
+ * Remove the persistent device refresh recovery notice from the page, if present.
+ */
+function removeDevicesQueueRetryNotice()
+{
+  if (typeof document === 'undefined')
+  {
+    return
+  }
+  const existing = document.getElementById(DEVICES_QUEUE_NOTICE_ID)
+  if (existing && typeof existing.remove === 'function')
+  {
+    existing.remove()
+  }
+}
+
+/**
+ * Hide the loading spinner and show a persistent, dismissible notice with a Refresh action.
+ */
+function showDevicesQueueRetryNotice()
+{
+  hideSpinner()
+  if (typeof document === 'undefined')
+  {
+    return
+  }
+  const messageText = getString('Device_RefreshStillRunning') + ' ' + getString('Gen_RefreshToRetry')
+  if (document.getElementById(DEVICES_QUEUE_NOTICE_ID))
+  {
+    return
+  }
+
+  const notice = document.createElement('div')
+  notice.id = DEVICES_QUEUE_NOTICE_ID
+  notice.className = 'alert alert-warning alert-dismissible'
+  notice.setAttribute('role', 'status')
+
+  const closeButton = document.createElement('button')
+  closeButton.type = 'button'
+  closeButton.className = 'close'
+  closeButton.setAttribute('aria-label', getString('Gen_Close'))
+  closeButton.textContent = '\u00d7'
+  closeButton.addEventListener('click', () => removeDevicesQueueRetryNotice())
+  notice.appendChild(closeButton)
+
+  const message = document.createElement('span')
+  message.textContent = messageText + ' '
+  notice.appendChild(message)
+
+  const refreshButton = document.createElement('button')
+  refreshButton.type = 'button'
+  refreshButton.className = 'btn btn-xs btn-default'
+  refreshButton.textContent = getString('Gen_Refresh')
+  refreshButton.addEventListener('click', () => location.reload())
+  notice.appendChild(refreshButton)
+
+  const anchor = document.getElementById('tableDevicesBox')
+  if (anchor && anchor.parentNode)
+  {
+    anchor.parentNode.insertBefore(notice, anchor)
+  }
+  else if (document.body)
+  {
+    document.body.insertBefore(notice, document.body.firstChild || null)
+  }
+}
+
 /**
  * Poll execution_queue.log for a pending "update_api|devices" entry and show
  * a spinner while it's queued; reload the page once it clears if a reload
  * was requested.
+ *
+ * A request that never returns used to leave the overlay up. One chain polls
+ * at a time, each request times out, a failed request is retried a few times,
+ * and after a minute the overlay comes down with a persistent notice instead
+ * of staying up until a manual refresh.
  * @param {boolean} [needsReload=false] - Reload the page once the queue clears.
  */
 function handleLoadingDialog(needsReload = false)
 {
-  // console.log(`needsReload: ${needsReload}`);
+  if (devicesQueuePoll.startedAt === 0)
+  {
+    devicesQueuePoll.startedAt = devicesQueueNow()
+  }
+  if (devicesQueueOverlayExpired())
+  {
+    finishDevicesQueueOverlay()
+    return
+  }
+  ensureDevicesQueueDeadlineTimer()
 
-  $.get('php/server/query_logs.php?file=execution_queue.log&nocache=' + Date.now(), function(data) {
-
-    if(data.includes("update_api|devices"))
-    {
-      showSpinner("devices_old")
-
-      setTimeout(() => handleLoadingDialog(true), 1000);
-
-    } else if (needsReload)
-    {
-      location.reload();
-    }else
-    {
-      // hideSpinner();
-    }
-
+  stopDevicesQueuePoll()
+  devicesQueuePoll.request = $.ajax({
+    url: 'php/server/query_logs.php?file=execution_queue.log&nocache=' + Date.now(),
+    method: 'GET',
+    timeout: DEVICES_QUEUE_TIMEOUT_MS,
   })
-
+  devicesQueuePoll.request.done(function(data) {
+    devicesQueuePoll.request = null
+    devicesQueuePoll.failures = 0
+    if (devicesQueueOverlayExpired())
+    {
+      finishDevicesQueueOverlay()
+      return
+    }
+    if (typeof data === 'string' && data.includes('update_api|devices'))
+    {
+      showSpinner('devices_old')
+      scheduleDevicesQueuePoll(true, DEVICES_QUEUE_POLL_MS)
+    }
+    else
+    {
+      resetDevicesQueuePollState()
+      if (needsReload)
+      {
+        location.reload()
+      }
+    }
+  })
+  devicesQueuePoll.request.fail(function(jqXHR, textStatus) {
+    if (textStatus === 'abort')
+    {
+      return
+    }
+    devicesQueuePoll.request = null
+    devicesQueuePoll.failures += 1
+    if (devicesQueuePoll.failures > DEVICES_QUEUE_MAX_RETRIES || devicesQueueOverlayExpired())
+    {
+      finishDevicesQueueOverlay()
+      return
+    }
+    scheduleDevicesQueuePoll(needsReload, DEVICES_QUEUE_POLL_MS * devicesQueuePoll.failures)
+  })
 }
 
 // -----------------------------------------------------------------------------
