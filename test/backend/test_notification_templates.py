@@ -30,22 +30,26 @@ class _TableDataParser(HTMLParser):
     """Collect table body cell text by row, decoding HTML entities."""
 
     def __init__(self):
+        """Initialize table row and cell collection state."""
         super().__init__(convert_charrefs=True)
         self.rows = []
         self._row = None
         self._cell = None
 
     def handle_starttag(self, tag, attrs):
+        """Begin collecting a row or one of its data cells."""
         if tag == "tr":
             self._row = []
         elif tag == "td" and self._row is not None:
             self._cell = []
 
     def handle_data(self, data):
+        """Append text to the current data cell."""
         if self._cell is not None:
             self._cell.append(data)
 
     def handle_endtag(self, tag):
+        """Store each completed data cell and row."""
         if tag == "td" and self._cell is not None:
             self._row.append("".join(self._cell).strip())
             self._cell = None
@@ -373,6 +377,7 @@ class TestConstructNotificationsTemplates(unittest.TestCase):
 
     @patch("models.notification_instance.get_setting_value")
     def test_html_fields_selection_and_order(self, mock_setting):
+        """Verify selected field order and one-to-three-field preview output."""
         json_data = _make_json("new_devices", SAMPLE_NEW_DEVICES, NEW_DEVICE_COLUMNS)
         original = deepcopy(json_data)
         preview_cases = [
